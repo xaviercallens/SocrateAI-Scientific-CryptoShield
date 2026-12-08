@@ -33,6 +33,7 @@ from .lattice_reconciliation import benchmark_e8_and_golay_reconciliation
 from .mini_cirg import analyze_firewall_telemetry_anomalies, run_gwaya_ci_gate, scan_amcp_fleet
 from .nist_seeds import summary_dict as nist_seeds_summary
 from .patch_kit import generate_patch_kit, generate_wave2_patch_kit
+from .release_dress_rehearsal import run_v1_dress_rehearsal
 from .quantum_models import (
     GIDNEY_2025_RSA2048_REFERENCE,
     estimate_chevignard_2026,
@@ -273,6 +274,14 @@ def main(argv: Optional[List[str]] = None) -> int:
     )
     p_tel.add_argument("--log-file", type=Path, required=True, help="Path to runux-crypto-fw JSONL log file.")
 
+    p_dr = sub.add_parser(
+        "dress-rehearsal",
+        help="Wave 5 (v1.0.0): Run full end-to-end compliance dress rehearsal & emit SHA-256 sealed evidence JSON.",
+    )
+    p_dr.add_argument("--repo-root", type=Path, default=Path("."), help="Repository root path.")
+    p_dr.add_argument("--include-live-local", action="store_true", help="Include live local Rust firewall OpenSSL/IKEv2 probe.")
+    p_dr.add_argument("--out", type=Path, help="Optional path to write sealed evidence JSON.")
+
     args = parser.parse_args(argv)
 
     if args.command == "verify-seeds":
@@ -409,6 +418,19 @@ def main(argv: Optional[List[str]] = None) -> int:
             return 2
         print(json.dumps(res, indent=2))
         return 0 if res["alert_level"] != "CRITICAL_ATTACK" else 1
+
+    if args.command == "dress-rehearsal":
+        try:
+            res = run_v1_dress_rehearsal(
+                repo_root=args.repo_root,
+                include_live_local=bool(args.include_live_local),
+                evidence_out=args.out,
+            )
+        except (OSError, ValueError, RuntimeError, subprocess.CalledProcessError) as exc:
+            print(json.dumps({"verdict": "FAIL", "error": str(exc)}, indent=2))
+            return 2
+        print(json.dumps(res, indent=2))
+        return 0 if res["verdict"] == "PASS" else 1
 
     return 2
 

@@ -1381,6 +1381,99 @@ class TestWave4MiniCirgAndSdk(unittest.TestCase):
             )
 
 
+class TestWave5V1Release(unittest.TestCase):
+    """Verify Wave 5 (v1.0.0) dress rehearsal, executive deliverables, and fail-closed backup/restore round-trip."""
+
+    def test_v1_dress_rehearsal_and_deliverables(self) -> None:
+        from socrate_crypto.release_dress_rehearsal import run_v1_dress_rehearsal
+
+        with tempfile.TemporaryDirectory() as td:
+            ev_path = Path(td) / "evidence.json"
+            res = run_v1_dress_rehearsal(ROOT, include_live_local=False, evidence_out=ev_path)
+            self.assertEqual(res["verdict"], "PASS", f"Dress rehearsal failed: {res}")
+            self.assertEqual(res["pillars_passed"], res["pillars_total"])
+            self.assertEqual(len(res["evidence_bundle_sha256"]), 64)
+            self.assertTrue(ev_path.is_file())
+
+        wp = (ROOT / "deliverables/v1.0.0/SocrateAI_CryptoShield_v1.0.0_Global_Whitepaper.md").read_text(encoding="utf-8")
+        for marker in ("VERIFIED_MATH", "PEER_REVIEWED", "OFFICIAL_POLICY", "HYPOTHETICAL_STRESS_TEST"):
+            self.assertIn(marker, wp)
+        self.assertTrue((ROOT / "deliverables/v1.0.0/global_press_and_disclosure_kit.md").is_file())
+
+    def test_fast_restart_backup_and_fail_closed_restore_roundtrip(self) -> None:
+        with tempfile.TemporaryDirectory() as td:
+            t = Path(td)
+            bdir = t / "backups"
+            env = dict(**__import__("os").environ, BACKUP_DIR=str(bdir), RELEASE_TAG="v1.0.0-test")
+            proc = subprocess.run(
+                ["bash", str(ROOT / "scripts/backup_fast_restart.sh")],
+                capture_output=True, text=True, check=True, env=env,
+            )
+            self.assertIn("FAST_RESTART_BACKUP: PASS", proc.stdout)
+            archive = bdir / "latest-fast-restart.tar.gz"
+            self.assertTrue(archive.exists())
+            self.assertTrue((bdir / "latest-fast-restart.tar.gz.sha256").exists())
+
+            # Restore cleanly via symlinked latest-fast-restart.tar.gz into a fresh directory (W5-H1 cross-dir/symlink check)
+            restored = t / "restored_repo"
+            rproc = subprocess.run(
+                ["bash", str(ROOT / "scripts/restore_fast_restart.sh"), "--archive", str(archive), "--dest", str(restored)],
+                capture_output=True, text=True, check=True,
+            )
+            self.assertIn("FAST_RESTART_RESTORE: PASS", rproc.stdout)
+            self.assertTrue((restored / "src/socrate_crypto/mini_cirg.py").is_file())
+            self.assertTrue((restored / "lean/MiniCirgGateSoundness.lean").is_file())
+
+            # W5-M1: Missing outer .sha256 sidecar MUST fail closed unless --allow-missing-sidecar is passed
+            noside = t / "no_sidecar.tar.gz"
+            noside.write_bytes(archive.read_bytes())
+            mproc = subprocess.run(
+                ["bash", str(ROOT / "scripts/restore_fast_restart.sh"), "--archive", str(noside), "--dest", str(t / "no_side_dest")],
+                capture_output=True, text=True,
+            )
+            self.assertNotEqual(mproc.returncode, 0)
+            self.assertFalse((t / "no_side_dest").exists())
+
+            # W5-H1: Sidecar filename confusion (symlink pointing to tampered archive while original sits beside it) MUST FAIL
+            tampered = bdir / "evil.tar.gz"
+            tampered.write_bytes(archive.read_bytes() + b"\x00")
+            swapped = bdir / "swapped.tar.gz"
+            swapped.symlink_to(tampered)
+            (bdir / "swapped.tar.gz.sha256").write_text(
+                (bdir / "latest-fast-restart.tar.gz.sha256").read_text(encoding="utf-8"),
+                encoding="utf-8",
+            )
+            sproc = subprocess.run(
+                ["bash", str(ROOT / "scripts/restore_fast_restart.sh"), "--archive", str(swapped), "--dest", str(t / "should_not_exist")],
+                capture_output=True, text=True,
+            )
+            self.assertNotEqual(sproc.returncode, 0)
+            self.assertFalse((t / "should_not_exist").exists())
+
+            # W5-H2: Tar archive containing a symlink member MUST be rejected BEFORE extraction!
+            import hashlib, tarfile
+            sym_tar = t / "symlink_evil.tar.gz"
+            with tarfile.open(sym_tar, "w:gz") as tf:
+                ti = tarfile.TarInfo("SocrateAI-CryptoShield-fast-restart/bin/runux-crypto-fw")
+                ti.type = tarfile.SYMTYPE
+                ti.linkname = "/bin/sh"
+                tf.addfile(ti)
+            (t / "symlink_evil.tar.gz.sha256").write_text(
+                f"{hashlib.sha256(sym_tar.read_bytes()).hexdigest()}  symlink_evil.tar.gz\n",
+                encoding="utf-8",
+            )
+            eproc = subprocess.run(
+                ["bash", str(ROOT / "scripts/restore_fast_restart.sh"), "--archive", str(sym_tar), "--dest", str(t / "sym_dest")],
+                capture_output=True, text=True,
+            )
+            self.assertNotEqual(eproc.returncode, 0)
+            self.assertFalse((t / "sym_dest").exists())
+
+            # W5-M2: Public backup script has zero hardcoded personal GCP project ID
+            bsh = (ROOT / "scripts/backup_fast_restart.sh").read_text(encoding="utf-8")
+            self.assertNotIn("gen-lang-client-", bsh)
+
+
 class TestSkillSelftests(unittest.TestCase):
     """Run every Antigravity skill helper script's --selftest cleanly."""
 

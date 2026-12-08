@@ -1,0 +1,80 @@
+{
+  "release": "v1.0.0",
+  "suite": "SocrateAI-Scientific-CryptoShield-v1.0.0-Dress-Rehearsal",
+  "generated_utc": "2026-12-08T17:59:47Z",
+  "verdict": "PASS",
+  "pillars_total": 8,
+  "pillars_passed": 8,
+  "pillars": [
+    {
+      "pillar": "1_nist_seed_provenance",
+      "epistemic_tag": "VERIFIED_MATH",
+      "passed": true,
+      "summary": "10/10 seeds & FIPS SHA-1 verified"
+    },
+    {
+      "pillar": "2_curve_risk_and_ai_math",
+      "epistemic_tag": "PEER_REVIEWED",
+      "passed": true,
+      "summary": "15 curves ranked (#1 BN254), 16 algos audited (RH/GRH direct break=0.0)"
+    },
+    {
+      "pillar": "3_lean4_constructive_proofs",
+      "epistemic_tag": "VERIFIED_MATH",
+      "passed": true,
+      "files_checked": 5,
+      "summary": "5 Lean 4 files checked (0 warnings, 0 sorryAx, 0 Classical.choice, 0 custom axioms)"
+    },
+    {
+      "pillar": "4_defensive_attack_simulations",
+      "epistemic_tag": "VERIFIED_MATH",
+      "passed": true,
+      "summary": "10/10 attacks reproduced & defeated by patches"
+    },
+    {
+      "pillar": "5_minicirg_gwaya_autoevolve_sarif_cbom",
+      "epistemic_tag": "OFFICIAL_POLICY",
+      "passed": true,
+      "summary": "verdict=PASS, negative_controls=5/5, sarif=2.1.0, cbom=1.6"
+    },
+    {
+      "pillar": "6_rust_no_std_and_sdk_embed",
+      "epistemic_tag": "OFFICIAL_POLICY",
+      "passed": true,
+      "summary": "Rust cargo test (6/6) & sdk/rust_embed_example PASS"
+    },
+    {
+      "pillar": "7_live_local_rust_firewall_validation",
+      "epistemic_tag": "OFFICIAL_POLICY",
+      "passed": true,
+      "summary": "9/9 live local OpenSSL 3.x (incl. HRR+CCS) & UDP IKEv2 probes PASS"
+    },
+    {
+      "pillar": "8_artifact_sha256_integrity_manifest",
+      "epistemic_tag": "VERIFIED_MATH",
+      "passed": true,
+      "summary": "18/18 core Lean/Rust/SDK/v1.0.0 artifacts hashed with SHA-256"
+    }
+  ],
+  "artifact_sha256": {
+    "lean/ChevignardLegendre.lean": "e03f44c5c97a075d46ba2bc0f580be8115f05717e594055763b691be27ebd75c",
+    "lean/SemaevS3Root.lean": "736e0853629ae2570d5270014f05695bdd115f9d7d8887161ca1ea2b27ac7263",
+    "lean/CMjZero.lean": "49d5c9e98228432c8b01c50dba9796c595d7c1b4029b1aa2a6aea57c618e1c9a",
+    "lean/GolayLeechReconciliation.lean": "4d79eea47efe461d49efea4ff239a1a42b0d57a5d47a40fa8c71bbe2d68f7ad9",
+    "lean/MiniCirgGateSoundness.lean": "eac20fd8f61f7c5eba465b90c353770c7e500e7f45ca5085969b90a4528cb949",
+    "patches/wave3/runux_kernel/src/lib.rs": "0cb5551b6b3eb5d9058ebb6b3017ebb41056bd55abc2aa81261103d737e43d48",
+    "patches/wave3/runux_kernel/src/pp26_4956_ebpf_guard.rs": "377faa773d83cf0ed413a0ce8a38228fced212352e1aff29ca9d7176a0f3c17d",
+    "patches/wave3/runux_kernel/src/esp_rfc8784_ppk.rs": "7af37949014bfa9d4319bb6d681b0fe6e1772173b5991d66b395099469b3efdd",
+    "patches/wave3/runux_kernel/src/bin/runux_crypto_fw.rs": "5cbb87460825b1718ca5d3bb1350a9e38cab47972914b2d772db171905076bd2",
+    "sdk/rust_embed_example/src/main.rs": "7d1ec922d06240d782743ccb4efaf2d5696bb14bf1827ff14fd1b7079c06f569",
+    "sdk/github-action/cryptoshield-gate-template.yml": "e7de3e4edfdd15a565efb33f1eaf1b211c7eabc947e2d7f215e584c4bbbaf74c",
+    "sdk/docker/Dockerfile.runux-crypto-fw": "3b9008021708c488c371c66af4658eccc43d14bc374c5fb28d34fc2925a6e7dc",
+    "sdk/docker/docker-compose.quickstart.yml": "4289ed276993402ac9ab276361587d0545a79e363520ae6ad42f65c36f563f7f",
+    "examples/community_quickstart_demo.py": "4b1d660a64031d16df455e29baa8ab73ee2c0f08265d46390e5188eeee9b3c0e",
+    "deliverables/v1.0.0/SocrateAI_CryptoShield_v1.0.0_Global_Whitepaper.md": "7d105c7d533c698cf7e8875d9331301c305a95b9d81443de6833984905fc0ac7",
+    "deliverables/v1.0.0/global_press_and_disclosure_kit.md": "53fce09c806191f013b04228bead0aa7301bbf470647cb4a17fadc9f5703e449",
+    "scripts/backup_fast_restart.sh": "08f7a72407d7f2dad60401da4c8275492fa231ea1cafbf6f6dce2600d36eef02",
+    "scripts/restore_fast_restart.sh": "d52a34e4c504a03ca1b3124b6b729658818faa413483d3ef00166a44f0c1d173"
+  },
+  "evidence_bundle_sha256": "46124582562ed801a0f2c54b68a74864edc3e638a16fee9cc76a6d98b949b752"
+}
