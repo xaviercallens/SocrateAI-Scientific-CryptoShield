@@ -1,0 +1,81 @@
+name: SocrateAI CryptoShield CI (Mini-CIRG + Lean 4 + Rust Firewall)
+
+on:
+  push:
+    branches: [main, "wave/**"]
+  pull_request:
+    branches: [main, "wave/**"]
+
+permissions:
+  contents: read
+  security-events: write
+
+jobs:
+  cryptoshield-verify:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Set up Python 3.11
+        uses: actions/setup-python@v5
+        with:
+          python-version: "3.11"
+
+      - name: Install pinned dependencies
+        run: python3 -m pip install "numpy>=1.26,<3.0"
+
+      - name: Set up Rust stable toolchain
+        uses: dtolnay/rust-toolchain@stable
+
+      - name: Install Lean 4 (elan) and verify all 5 constructive 0-sorry proofs (strict axiom allowlist)
+        run: |
+          curl -sSf https://raw.githubusercontent.com/leanprover/elan/master/elan-init.sh | sh -s -- -y --default-toolchain leanprover/lean4:v4.36.0
+          export PATH="$HOME/.elan/bin:$PATH"
+          python3 - <<'PY'
+          import pathlib, sys
+          sys.path.insert(0, "src")
+          from socrate_crypto.mini_cirg import _verify_lean_dir_zero_sorry
+          res = _verify_lean_dir_zero_sorry(pathlib.Path("lean"))
+          print(res)
+          assert res["passed"] and res["files_checked"] >= 5, f"Lean check failed: {res}"
+          PY
+
+      - name: Run Python unit & regression tests (fail on SyntaxWarning)
+        env:
+          PYTHONPATH: src
+        run: |
+          export PATH="$HOME/.elan/bin:$PATH"
+          python3 -W error::SyntaxWarning -m unittest discover -s tests -v
+
+      - name: Run Rust zero-unsafe #[no_std] & firewall unit tests + release build + embed example
+        run: |
+          cargo test --manifest-path patches/wave3/runux_kernel/Cargo.toml
+          cargo build --release --manifest-path patches/wave3/runux_kernel/Cargo.toml
+          cargo run --manifest-path sdk/rust_embed_example/Cargo.toml
+
+      - name: Run live local OpenSSL 3.x + UDP IKEv2 intelligent firewall validation
+        env:
+          CARGO_BIN: cargo
+        run: bash deploy/local_validate_firewall.sh
+
+      - name: Run Mini-CIRG GWAYA Fail-Closed Gate + SARIF 2.1.0 + CycloneDX 1.6 CBOM
+        env:
+          PYTHONPATH: src
+        run: |
+          python3 -m socrate_crypto.cli gwaya-gate \
+            --dir patches/wave1/p0_webpki_tls \
+            --sarif-out cryptoshield.sarif \
+            --cbom-out cryptoshield.cbom.json
+
+      - name: Upload SARIF 2.1.0 to GitHub Code Scanning
+        if: always() && hashFiles('cryptoshield.sarif') != ''
+        uses: github/codeql-action/upload-sarif@v3
+        with:
+          sarif_file: cryptoshield.sarif
+          category: socrateai-cryptoshield-minicirg
+
+      - name: Run 60-second Community Quickstart Showcase
+        env:
+          PYTHONPATH: src
+        run: python3 examples/community_quickstart_demo.py

@@ -434,7 +434,17 @@ def audit_bn254_directory(target_dir: Path) -> Dict[str, Any]:
     if not target_dir.exists():
         raise FileNotFoundError(f"Target directory not found: {target_dir}")
 
+    ignore_dirs = {".git", ".venv", "__pycache__", "node_modules", "target", ".pytest_cache"}
+    root_resolved = target_dir.resolve()
     for path in sorted(target_dir.rglob("*")):
+        rel_path = path.relative_to(target_dir)
+        if any(part in ignore_dirs for part in rel_path.parts):
+            continue
+        if path.is_symlink():
+            try:
+                path.resolve().relative_to(root_resolved)
+            except (ValueError, OSError, RuntimeError):
+                continue
         if not path.is_file() or path.suffix.lower() not in SCANNABLE_EXTS:
             continue
         files_scanned += 1

@@ -37,6 +37,14 @@ from socrate_crypto.lattice_reconciliation import (
     golay24_encode,
     is_in_e8,
 )
+from socrate_crypto.mini_cirg import (
+    analyze_firewall_telemetry_anomalies,
+    detect_timing_leakage_welch,
+    export_sarif_210,
+    run_autoevolve_negative_controls,
+    run_gwaya_ci_gate,
+    scan_amcp_fleet,
+)
 from socrate_crypto.nist_seeds import (
     generate_drand48_seed,
     summary_dict as nist_seeds_summary,
@@ -309,7 +317,7 @@ class TestWave1Deliverables(unittest.TestCase):
         res = run_all_attack_simulations()
         self.assertTrue(res["all_attacks_reproduced"])
         self.assertTrue(res["all_patches_verified"])
-        self.assertEqual(len(res["simulations"]), 8)
+        self.assertEqual(len(res["simulations"]), 10)
 
     def test_patch_kit_generation_and_cyclonedx_cbom(self) -> None:
         with tempfile.TemporaryDirectory() as td:
@@ -1000,6 +1008,377 @@ class TestWave3Deliverables(unittest.TestCase):
         self.assertIn("<<'REMOTE_EOF'", gcp_sh)
         self.assertIn("firewall-rules update", gcp_sh)
         self.assertNotIn(":/tmp/", gcp_sh)
+
+
+class TestWave4MiniCirgAndSdk(unittest.TestCase):
+    """Verify Wave 4 Mini-CIRG (GWAYA, AutoevolveAI, AMCP, Dudect/Telemetry), Lean 4 proof & OSS SDK."""
+
+    def test_lean4_wave4_minicirg_gate_soundness_constructive(self) -> None:
+        lean_bin = Path.home() / ".elan/bin/lean"
+        if not lean_bin.exists():
+            self.skipTest("lean binary not installed")
+        proc = subprocess.run(
+            [str(lean_bin), str(ROOT / "lean/MiniCirgGateSoundness.lean")],
+            capture_output=True, text=True, check=True,
+        )
+        out = proc.stdout + proc.stderr
+        self.assertNotIn("sorryAx", out)
+        self.assertNotIn("Classical.choice", out)
+        self.assertNotIn("warning:", out)
+        for thm in (
+            "gate_fail_closed_on_critical",
+            "gate_fail_closed_on_neg_control_failure",
+            "evalGate_merge_homomorphism",
+            "dudect_threshold_symmetric",
+        ):
+            self.assertIn(thm, proc.stdout)
+
+    def test_minicirg_gwaya_sarif_autoevolve_and_blinding(self) -> None:
+        with self.assertRaises(ValueError):
+            run_gwaya_ci_gate()
+
+        with tempfile.TemporaryDirectory() as td:
+            t = Path(td)
+            vuln = t / "vuln"
+            vuln.mkdir()
+            (vuln / "nginx.conf").write_text("ssl_protocols TLSv1.2;\nssl_ecdh_curve prime256v1;\n", encoding="utf-8")
+            (vuln / "Groth16.sol").write_text(
+                "contract V { function v() external view { assembly { pop(staticcall(sub(gas(), 2000), 8, 0, 0, 0, 0x20)) } } }\n",
+                encoding="utf-8",
+            )
+            sarif_p = t / "out.sarif"
+            cbom_p = t / "out.cbom.json"
+            r_fail = run_gwaya_ci_gate(target_dir=vuln, sarif_out=sarif_p, cbom_out=cbom_p)
+            self.assertEqual(r_fail["verdict"], "FAIL")
+            self.assertEqual(r_fail["exit_code"], 1)
+            self.assertTrue(r_fail["negative_controls"]["all_controls_passed"])
+            self.assertGreaterEqual(r_fail["severity_counts"]["CRITICAL"] + r_fail["severity_counts"]["HIGH"], 2)
+
+            # Verify valid OASIS SARIF 2.1.0 structure & zero host path leaks
+            sarif = json.loads(sarif_p.read_text(encoding="utf-8"))
+            self.assertEqual(sarif["version"], "2.1.0")
+            run0 = sarif["runs"][0]
+            rule_ids = {r["id"] for r in run0["tool"]["driver"]["rules"]}
+            self.assertGreater(len(run0["results"]), 0)
+            for res in run0["results"]:
+                self.assertIn(res["ruleId"], rule_ids)
+                uri = res["locations"][0]["physicalLocation"]["artifactLocation"]["uri"]
+                self.assertFalse(uri.startswith("/"), f"Host path leaked in SARIF URI: {uri}")
+
+            # Clean repo passes; blinding fault & disabled negative controls MUST fail closed!
+            clean = t / "clean"
+            clean.mkdir()
+            (clean / "nginx.conf").write_text("ssl_protocols TLSv1.3;\nssl_ecdh_curve X25519MLKEM768:secp384r1;\n", encoding="utf-8")
+            r_pass = run_gwaya_ci_gate(target_dir=clean)
+            self.assertEqual(r_pass["verdict"], "PASS")
+            self.assertEqual(r_pass["exit_code"], 0)
+
+            r_blind = run_gwaya_ci_gate(target_dir=clean, inject_blinding_fault=True)
+            self.assertEqual(r_blind["verdict"], "FAIL")
+            r_dis = run_gwaya_ci_gate(target_dir=clean, run_neg_controls=False)
+            self.assertEqual(r_dis["verdict"], "FAIL")
+
+    def test_amcp_fleet_monotone_fail_closed(self) -> None:
+        with self.assertRaises(ValueError):
+            scan_amcp_fleet({"targets": []})
+
+        with tempfile.TemporaryDirectory() as td:
+            t = Path(td)
+            c1 = t / "svc1"; c1.mkdir()
+            (c1 / "nginx.conf").write_text("ssl_protocols TLSv1.3;\nssl_ecdh_curve secp384r1;\n", encoding="utf-8")
+            c2 = t / "svc2"; c2.mkdir()
+            (c2 / "nginx.conf").write_text("ssl_protocols TLSv1.2;\nssl_ecdh_curve prime256v1;\n", encoding="utf-8")
+
+            f_ok = scan_amcp_fleet({"targets": [{"name": "svc1", "dir": str(c1)}]})
+            self.assertEqual(f_ok["fleet_verdict"], "PASS")
+            self.assertEqual(f_ok["fleet_readiness_pct"], 100.0)
+
+            f_mix = scan_amcp_fleet({"targets": [{"name": "svc1", "dir": str(c1)}, {"name": "svc2", "dir": str(c2)}]})
+            self.assertEqual(f_mix["fleet_verdict"], "FAIL")
+            self.assertEqual(f_mix["targets_passing"], 1)
+
+            # Missing target path MUST fail closed (never silently skipped)
+            f_miss = scan_amcp_fleet({"targets": [{"name": "ghost", "dir": str(t / "does_not_exist")}]})
+            self.assertEqual(f_miss["fleet_verdict"], "FAIL")
+            self.assertGreaterEqual(f_miss["aggregate_severity_counts"]["CRITICAL"], 1)
+
+    def test_dudect_welch_and_telemetry_anomaly_pipeline(self) -> None:
+        import numpy as np
+
+        rng = np.random.default_rng(7)
+        a = rng.normal(500.0, 5.0, size=150)
+        b_ct = rng.normal(500.0, 5.0, size=150)
+        b_leak = rng.normal(530.0, 5.0, size=150)
+        self.assertFalse(detect_timing_leakage_welch(a, b_ct)["leak_detected"])
+        self.assertTrue(detect_timing_leakage_welch(a, b_leak)["leak_detected"])
+
+        # Zero-variance edge cases: same mean -> no leak; different mean -> leak (no NaN/Inf JSON)
+        z_same = detect_timing_leakage_welch([100.0] * 20, [100.0] * 20)
+        self.assertFalse(z_same["leak_detected"])
+        self.assertEqual(z_same["t_statistic"], 0.0)
+        z_diff = detect_timing_leakage_welch([100.0] * 20, [105.0] * 20)
+        self.assertTrue(z_diff["leak_detected"])
+        self.assertTrue(z_diff["infinite_t_zero_variance"])
+        json.dumps(z_diff, allow_nan=False)
+
+        with self.assertRaises(ValueError):
+            detect_timing_leakage_welch([1.0, 2.0], [1.0, 2.0])
+        with self.assertRaises(ValueError):
+            detect_timing_leakage_welch([float("nan")] * 15, [1.0] * 15)
+
+        clean_logs = [json.dumps({"ts": i, "proto": "tls", "verdict": "ALLOW", "reason": "PP26_4956_COMPLIANT"}) for i in range(15)]
+        self.assertEqual(analyze_firewall_telemetry_anomalies(clean_logs)["alert_level"], "NORMAL")
+        spray_logs = clean_logs[:2] + [
+            json.dumps({"ts": 100, "proto": "tls", "verdict": "DROP", "reason": "DuplicateTlsExtension"}),
+            json.dumps({"ts": 101, "proto": "tls", "verdict": "DROP", "reason": "UNEXPECTED_PIPELINED_CLIENT_BYTES"}),
+            json.dumps({"ts": 102, "proto": "ikev2", "verdict": "DROP", "reason": "ForbiddenIkeDhGroup"}),
+        ]
+        self.assertEqual(analyze_firewall_telemetry_anomalies(spray_logs)["alert_level"], "CRITICAL_ATTACK")
+        self.assertEqual(analyze_firewall_telemetry_anomalies(["not-json{"])["alert_level"], "ELEVATED")
+
+    def test_community_sdk_rust_embed_and_quickstart_demo(self) -> None:
+        proc = subprocess.run(
+            [sys.executable, str(ROOT / "examples/community_quickstart_demo.py")],
+            capture_output=True, text=True, check=True,
+        )
+        self.assertIn("COMMUNITY QUICKSTART DEMO: PASS", proc.stdout)
+
+        cargo_bin = Path.home() / ".cargo/bin/cargo"
+        if cargo_bin.exists():
+            rproc = subprocess.run(
+                [str(cargo_bin), "run", "--quiet", "--manifest-path", str(ROOT / "sdk/rust_embed_example/Cargo.toml")],
+                capture_output=True, text=True, check=True,
+            )
+            self.assertIn("RUST_EMBED_EXAMPLE: PASS", rproc.stdout)
+
+    def test_wave4_loop1_redteam_regressions(self) -> None:
+        """Regression suite locking all 15 Wave 4 Loop 1 Red-Team findings (C1-C3, H1-H5, M1-M5, L1-L2)."""
+        with tempfile.TemporaryDirectory() as td:
+            t = Path(td)
+
+            # W4-L1-C1: SARIF preserves nested subdir URI, real line numbers, summary/remediation, rule severity escalation & custody fields
+            sub = t / "nested" / "sub"
+            sub.mkdir(parents=True)
+            (sub / "nginx.conf").write_text("\n\n\nssl_protocols TLSv1.2;\n", encoding="utf-8")
+            (sub / "Bridge.sol").write_text(
+                "contract B { function v() external view { assembly { pop(staticcall(sub(gas(), 2000), 8, 0, 0, 0, 0x20)) } } }\n",
+                encoding="utf-8",
+            )
+            sarif_p = t / "nested.sarif"
+            r_nested = run_gwaya_ci_gate(target_dir=t / "nested", sarif_out=sarif_p)
+            self.assertEqual(r_nested["verdict"], "FAIL")
+            sarif = json.loads(sarif_p.read_text(encoding="utf-8"))
+            results = sarif["runs"][0]["results"]
+            uris = {r["locations"][0]["physicalLocation"]["artifactLocation"]["uri"] for r in results}
+            self.assertIn("sub/nginx.conf", uris)
+            self.assertIn("sub/Bridge.sol", uris)
+            nginx_res = [r for r in results if r["ruleId"] == "tls-legacy-protocol"][0]
+            self.assertEqual(nginx_res["locations"][0]["physicalLocation"]["region"]["startLine"], 4)
+            self.assertIn("partialFingerprints", nginx_res)
+            self.assertNotEqual(nginx_res["message"]["text"], "[HIGH] tls-legacy-protocol: tls-legacy-protocol")
+
+            # Rule severity escalation & bool line rejection
+            esc = export_sarif_210([
+                {"rule_id": "same-rule", "severity": "HIGH", "summary": "leaf", "location": "a/b.conf:2"},
+                {"rule_id": "same-rule", "severity": "CRITICAL", "summary": "ca", "file": "a/c.conf", "line": True},
+            ])
+            self.assertEqual(esc["runs"][0]["tool"]["driver"]["rules"][0]["properties"]["security-severity"], "9.0")
+            self.assertEqual(esc["runs"][0]["results"][1]["locations"][0]["physicalLocation"]["region"]["startLine"], 1)
+
+            # W4-L1-C2: Repo with ONLY a Chrome 164-violating P-256 CA .pem inside --dir MUST FAIL; empty dir MUST FAIL
+            pem_dir = t / "pem_only"
+            pem_dir.mkdir()
+            subprocess.run(["openssl", "ecparam", "-name", "prime256v1", "-genkey", "-noout", "-out", str(pem_dir / "k.key")], check=True, capture_output=True)
+            subprocess.run(["openssl", "req", "-new", "-x509", "-key", str(pem_dir / "k.key"), "-out", str(pem_dir / "ca.pem"), "-days", "1", "-subj", "/CN=BadCA"], check=True, capture_output=True)
+            r_pem_dir = run_gwaya_ci_gate(target_dir=pem_dir)
+            self.assertEqual(r_pem_dir["verdict"], "FAIL")
+            self.assertGreaterEqual(r_pem_dir["severity_counts"]["CRITICAL"], 1)
+
+            empty_dir = t / "empty_dir"
+            empty_dir.mkdir()
+            r_empty = run_gwaya_ci_gate(target_dir=empty_dir)
+            self.assertEqual(r_empty["verdict"], "FAIL")
+            self.assertTrue(any(f["rule_id"] == "minicirg-no-scannable-artifacts" for f in r_empty["findings"]))
+
+            # W4-L1-M3 & W4-L1-C1/L2: Custody-only scan writes CBOM & preserves script_or_account_type/summary
+            cust_p = t / "custody.json"
+            cust_p.write_text(json.dumps({"accounts": [
+                {"chain": "bitcoin", "address": "bc1p" + "q" * 58, "balance_usd": 1_000_000}
+            ]}), encoding="utf-8")
+            cbom_c = t / "custody.cbom.json"
+            r_cust = run_gwaya_ci_gate(custody_manifest=cust_p, cbom_out=cbom_c)
+            self.assertEqual(r_cust["verdict"], "FAIL")
+            self.assertTrue(cbom_c.is_file())
+            self.assertNotIn("None", r_cust["findings"][0]["title"])
+
+            # W4-L1-M1: Optional timing_traces & lean_dir wired into run_gwaya_ci_gate
+            clean_dir = t / "clean_timing"
+            clean_dir.mkdir()
+            (clean_dir / "nginx.conf").write_text("ssl_protocols TLSv1.3;\nssl_ecdh_curve secp384r1;\n", encoding="utf-8")
+            r_tleak = run_gwaya_ci_gate(target_dir=clean_dir, timing_traces=([100.0] * 20, [150.0] * 20))
+            self.assertEqual(r_tleak["verdict"], "FAIL")
+            self.assertFalse(r_tleak["timing_leak_free"])
+
+            # W4-L1-H1: Dudect handles extreme finite inputs without overflow/NaN & rejects bool/str/negative
+            ext_res = detect_timing_leakage_welch([1e308] * 12, [1e307] * 12)
+            self.assertTrue(ext_res["leak_detected"])
+            json.dumps(ext_res, allow_nan=False)
+            high_thr = detect_timing_leakage_welch([100.0] * 15, [105.0] * 15, threshold=1000.0)
+            self.assertTrue(high_thr["leak_detected"])
+            self.assertGreater(high_thr["abs_t_statistic"], 1000.0)
+            for bad in ([True] * 15, ["100.0"] * 15, [-5.0] * 15):
+                with self.assertRaises(ValueError):
+                    detect_timing_leakage_welch(bad, [100.0] * 15)  # type: ignore[arg-type]
+
+            # W4-L1-H2: Telemetry dilution resistance, 1-line malformed bypass fix, bogus verdict fix & unmapped reasons
+            allow_flood = [json.dumps({"ts": i, "proto": "tls", "verdict": "ALLOW", "reason": "OK"}) for i in range(1000)]
+            down_burst = [json.dumps({"ts": i, "proto": "tls", "verdict": "DROP", "reason": "ForbiddenLegacyGroup"}) for i in range(15)]
+            self.assertEqual(analyze_firewall_telemetry_anomalies(allow_flood + down_burst)["alert_level"], "CRITICAL_ATTACK")
+            one_smug = [json.dumps({"ts": 1, "proto": "tls", "verdict": "DROP", "reason": "UNEXPECTED_PIPELINED_CLIENT_BYTES"})]
+            self.assertEqual(analyze_firewall_telemetry_anomalies(allow_flood + one_smug)["alert_level"], "ELEVATED")
+            self.assertEqual(analyze_firewall_telemetry_anomalies(["bad{"] * 25 + allow_flood[:1])["alert_level"], "CRITICAL_ATTACK")
+            bogus_ver = [json.dumps({"verdict": "BOGUS"}) for _ in range(50)] + [json.dumps({"proto": "tls", "verdict": "DROP", "reason": "MalformedPacket"})]
+            res_bogus = analyze_firewall_telemetry_anomalies(bogus_ver)
+            self.assertEqual(res_bogus["total_events"], 1)
+            self.assertEqual(res_bogus["alert_level"], "CRITICAL_ATTACK")
+            with self.assertRaises(ValueError):
+                analyze_firewall_telemetry_anomalies([], baseline_drop_ratio=True)  # type: ignore[arg-type]
+
+            # W4-L1-H4: AMCP non-string dir, path traversal & duplicate target names fail closed cleanly
+            f_bad = scan_amcp_fleet(
+                {
+                    "targets": [
+                        {"name": "badtype", "dir": 12345},
+                        {"name": "escape", "dir": "../../etc"},
+                        {"name": "dup", "dir": "clean_timing"},
+                        {"name": "dup", "dir": "clean_timing"},
+                    ]
+                },
+                base_dir=t,
+            )
+            self.assertEqual(f_bad["fleet_verdict"], "FAIL")
+            self.assertEqual(f_bad["targets"][0]["verdict"], "FAIL")
+            self.assertIn("traversal", f_bad["targets"][1]["error"].lower())
+            self.assertIn("DUPLICATE_TARGET_NAME", f_bad["targets"][3]["error"])
+
+            # W4-L1-M5: Symlink escaping target_dir is ignored safely
+            outside = t / "outside.conf"
+            outside.write_text("ssl_protocols TLSv1.0;\n", encoding="utf-8")
+            sym_dir = t / "sym_repo"
+            sym_dir.mkdir()
+            (sym_dir / "nginx.conf").write_text("ssl_protocols TLSv1.3;\nssl_ecdh_curve secp384r1;\n", encoding="utf-8")
+            (sym_dir / "escape.conf").symlink_to(outside)
+            r_sym = run_gwaya_ci_gate(target_dir=sym_dir)
+            self.assertEqual(r_sym["verdict"], "PASS")
+
+            # W4-L1-M2: CLI exits cleanly (code 2 + JSON) on missing file without traceback
+            cproc = subprocess.run(
+                [sys.executable, "-m", "socrate_crypto.cli", "analyze-telemetry", "--log-file", str(t / "missing.jsonl")],
+                capture_output=True, text=True, env={"PYTHONPATH": str(ROOT / "src")},
+            )
+            self.assertEqual(cproc.returncode, 2)
+            self.assertIn("error", json.loads(cproc.stdout))
+
+            # W4-L1-C3 & W4-L1-H3 & W4-L1-M4: Docker, compose & pinned GH workflow checks
+            self.assertTrue((ROOT / ".dockerignore").is_file())
+            self.assertIn("extra_hosts:", (ROOT / "sdk/docker/docker-compose.quickstart.yml").read_text(encoding="utf-8"))
+            self.assertIn("HEALTHCHECK", (ROOT / "sdk/docker/Dockerfile.runux-crypto-fw").read_text(encoding="utf-8"))
+            tpl = (ROOT / "sdk/github-action/cryptoshield-gate-template.yml").read_text(encoding="utf-8")
+            self.assertIn("CRYPTOSHIELD_REF", tpl)
+            self.assertIn("hashFiles('cryptoshield.sarif')", tpl)
+
+    def test_wave4_loop2_redteam_regressions(self) -> None:
+        """Regression suite locking all 10 Wave 4 Loop 2 Red-Team findings (C1, H1-H5, M1-M4)."""
+        from socrate_crypto.mini_cirg import _verify_lean_dir_zero_sorry
+
+        with tempfile.TemporaryDirectory() as td:
+            t = Path(td)
+
+            # W4-L2-H1: Custom Lean `axiom cheat : False` MUST FAIL even with 0 sorryAx/0 Classical.choice
+            lean_cheat_dir = t / "lean_cheat" / "nested"
+            lean_cheat_dir.mkdir(parents=True)
+            (lean_cheat_dir / "Cheat.lean").write_text(
+                "axiom cheat : False\ntheorem bogus : 1 = 2 := False.elim cheat\n",
+                encoding="utf-8",
+            )
+            l_bad = _verify_lean_dir_zero_sorry(t / "lean_cheat")
+            self.assertFalse(l_bad["passed"])
+            # Real repo lean/ directory (5 constructive proofs) MUST PASS
+            if (Path.home() / ".elan/bin/lean").exists():
+                l_ok = _verify_lean_dir_zero_sorry(ROOT / "lean")
+                self.assertTrue(l_ok["passed"])
+                self.assertEqual(l_ok["files_checked"], 5)
+
+            # W4-L2-H2: Ancestor dir named `target` MUST NOT skip PEMs or configs inside target_dir!
+            under_target = t / "target" / "my_service"
+            under_target.mkdir(parents=True)
+            subprocess.run(["openssl", "ecparam", "-name", "prime256v1", "-genkey", "-noout", "-out", str(under_target / "k.key")], check=True, capture_output=True)
+            subprocess.run(["openssl", "req", "-new", "-x509", "-key", str(under_target / "k.key"), "-out", str(under_target / "ca.pem"), "-days", "1", "-subj", "/CN=TargetCA"], check=True, capture_output=True)
+            r_tgt = run_gwaya_ci_gate(target_dir=under_target)
+            self.assertEqual(r_tgt["verdict"], "FAIL")
+            self.assertGreaterEqual(len(r_tgt["sub_reports"]["discovered_pem_audits"]), 1)
+
+            # W4-L2-H3: Circular symlinks MUST NOT crash any scanner with RuntimeError
+            loop_dir = t / "loop_repo"
+            loop_dir.mkdir()
+            (loop_dir / "ok.conf").write_text("ssl_protocols TLSv1.3;\nssl_ecdh_curve secp384r1;\n", encoding="utf-8")
+            (loop_dir / "loop_a.conf").symlink_to(loop_dir / "loop_b.conf")
+            (loop_dir / "loop_b.conf").symlink_to(loop_dir / "loop_a.conf")
+            (loop_dir / "loop_c.pem").symlink_to(loop_dir / "loop_d.pem")
+            (loop_dir / "loop_d.pem").symlink_to(loop_dir / "loop_c.pem")
+            r_loop = run_gwaya_ci_gate(target_dir=loop_dir)
+            self.assertEqual(r_loop["verdict"], "PASS")
+
+            # W4-L2-H4: High-offset monotonic timestamps (1e16 vs 1e16+2.0) MUST detect 100% deterministic leak!
+            hi_res = detect_timing_leakage_welch([1e16] * 15, [1e16 + 2.0] * 15)
+            self.assertTrue(hi_res["leak_detected"])
+            self.assertTrue(hi_res["infinite_t_zero_variance"])
+
+            # W4-L2-H5: Multi-bucket split dilution (36 attack drops + 10,000 ALLOW) MUST trigger CRITICAL_ATTACK
+            allow_10k = [json.dumps({"ts": i, "proto": "tls", "verdict": "ALLOW", "reason": "OK"}) for i in range(10000)]
+            split_36 = (
+                [json.dumps({"proto": "tls", "verdict": "DROP", "reason": "ForbiddenLegacyGroup"}) for _ in range(9)]
+                + [json.dumps({"proto": "ikev2", "verdict": "DROP", "reason": "ForbiddenIkeDhGroup"}) for _ in range(9)]
+                + [json.dumps({"proto": "tls", "verdict": "DROP", "reason": "MAX_CONCURRENT_CONNS"}) for _ in range(9)]
+                + [json.dumps({"proto": "tls", "verdict": "DROP", "reason": "UnknownReason"}) for _ in range(9)]
+            )
+            self.assertEqual(analyze_firewall_telemetry_anomalies(allow_10k + split_36)["alert_level"], "CRITICAL_ATTACK")
+
+            # W4-L2-M1: Custody CBOM has serialNumber, timestamp & accurate exposed_accounts=1
+            cust_p = t / "cust2.json"
+            cust_p.write_text(json.dumps({"accounts": [
+                {"chain": "bitcoin", "address": "bc1p" + "q" * 58, "balance_usd": 500_000}
+            ]}), encoding="utf-8")
+            cbom_p = t / "cust2.cbom.json"
+            run_gwaya_ci_gate(custody_manifest=cust_p, cbom_out=cbom_p)
+            cb = json.loads(cbom_p.read_text(encoding="utf-8"))
+            self.assertTrue(cb["serialNumber"].startswith("urn:uuid:"))
+            self.assertIn("timestamp", cb["metadata"])
+            props = {p["name"]: p["value"] for p in cb["components"][0]["properties"]}
+            self.assertEqual(props["socrateai:exposed_accounts"], "1")
+
+            # W4-L2-M2: Corrupt explicit --pem fails closed cleanly (exit 1, valid JSON, zero Python traceback)
+            bad_pem = t / "corrupt.pem"
+            bad_pem.write_text("-----BEGIN CERTIFICATE-----\nNOT_BASE64!!!\n-----END CERTIFICATE-----\n", encoding="utf-8")
+            cproc = subprocess.run(
+                [sys.executable, "-m", "socrate_crypto.cli", "gwaya-gate", "--pem", str(bad_pem)],
+                capture_output=True, text=True, env={"PYTHONPATH": str(ROOT / "src")},
+            )
+            self.assertEqual(cproc.returncode, 1)
+            self.assertNotIn("Traceback", cproc.stderr)
+            self.assertEqual(json.loads(cproc.stdout)["verdict"], "FAIL")
+
+            # W4-L2-M3: Template uses git fetch + FETCH_HEAD (works for tags AND 40-char commit SHAs)
+            tpl = (ROOT / "sdk/github-action/cryptoshield-gate-template.yml").read_text(encoding="utf-8")
+            self.assertIn("FETCH_HEAD", tpl)
+            self.assertNotIn("git clone --depth 1 --branch", tpl)
+
+            # W4-L2-M4: SARIF normalizes Windows backslashes to POSIX forward slashes
+            win_s = export_sarif_210([{"rule_id": "win-test", "severity": "HIGH", "summary": "x", "location": r"sub\dir\nginx.conf:17"}])
+            self.assertEqual(
+                win_s["runs"][0]["results"][0]["locations"][0]["physicalLocation"]["artifactLocation"]["uri"],
+                "sub/dir/nginx.conf",
+            )
 
 
 class TestSkillSelftests(unittest.TestCase):

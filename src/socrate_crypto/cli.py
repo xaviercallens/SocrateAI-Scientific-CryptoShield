@@ -14,6 +14,7 @@ from __future__ import annotations
 
 import argparse
 import json
+import subprocess
 import sys
 from dataclasses import asdict
 from pathlib import Path
@@ -29,6 +30,7 @@ from .classical_models import (
 )
 from .curves import CURVE_CATALOG
 from .lattice_reconciliation import benchmark_e8_and_golay_reconciliation
+from .mini_cirg import analyze_firewall_telemetry_anomalies, run_gwaya_ci_gate, scan_amcp_fleet
 from .nist_seeds import summary_dict as nist_seeds_summary
 from .patch_kit import generate_patch_kit, generate_wave2_patch_kit
 from .quantum_models import (
@@ -249,6 +251,28 @@ def main(argv: Optional[List[str]] = None) -> int:
         help="Wave 3: Benchmark E_8 Conway-Sloane Voronoi reconciliation & Golay G_24 [24,12,8] decoding.",
     )
 
+    p_gwaya = sub.add_parser(
+        "gwaya-gate",
+        help="Wave 4 Mini-CIRG: Fail-closed CI/CD cryptographic release gate with SARIF 2.1.0 & AutoevolveAI negative controls.",
+    )
+    p_gwaya.add_argument("--dir", type=Path, help="Code/config/contract directory to scan.")
+    p_gwaya.add_argument("--pem", type=Path, help="X.509 PEM certificate chain to audit.")
+    p_gwaya.add_argument("--custody-manifest", type=Path, help="Offline secp256k1 custody manifest JSON.")
+    p_gwaya.add_argument("--sarif-out", type=Path, help="Write OASIS SARIF 2.1.0 JSON for GitHub Code Scanning.")
+    p_gwaya.add_argument("--cbom-out", type=Path, help="Write CycloneDX 1.6 CBOM JSON.")
+
+    p_fleet = sub.add_parser(
+        "amcp-fleet",
+        help="Wave 4 Mini-CIRG: Scan a multi-repo/service fleet JSON manifest with monotone fail-closed verdict.",
+    )
+    p_fleet.add_argument("--manifest", type=Path, required=True, help="Path to AMCP fleet JSON manifest.")
+
+    p_tel = sub.add_parser(
+        "analyze-telemetry",
+        help="Wave 4 Mini-CIRG: Detect downgrade sprays & smuggling anomalies in runux-crypto-fw JSONL logs.",
+    )
+    p_tel.add_argument("--log-file", type=Path, required=True, help="Path to runux-crypto-fw JSONL log file.")
+
     args = parser.parse_args(argv)
 
     if args.command == "verify-seeds":
@@ -348,6 +372,43 @@ def main(argv: Optional[List[str]] = None) -> int:
         res = benchmark_e8_and_golay_reconciliation()
         print(json.dumps(res, indent=2))
         return 0
+
+    if args.command == "gwaya-gate":
+        if not args.dir and not args.pem and not args.custody_manifest:
+            parser.error("Provide at least one of --dir, --pem, or --custody-manifest")
+        try:
+            res = run_gwaya_ci_gate(
+                target_dir=args.dir,
+                pem_path=args.pem,
+                custody_manifest=args.custody_manifest,
+                sarif_out=args.sarif_out,
+                cbom_out=args.cbom_out,
+            )
+        except (OSError, ValueError, RuntimeError, subprocess.CalledProcessError, json.JSONDecodeError) as exc:
+            print(json.dumps({"gate": "SocrateAI-MiniCIRG-GWAYA", "verdict": "FAIL", "error": str(exc)}, indent=2))
+            return 2
+        print(json.dumps(res, indent=2))
+        return int(res["exit_code"])
+
+    if args.command == "amcp-fleet":
+        try:
+            manifest_data = json.loads(args.manifest.read_text(encoding="utf-8"))
+            res = scan_amcp_fleet(manifest_data, base_dir=args.manifest.parent)
+        except (OSError, ValueError, UnicodeDecodeError, json.JSONDecodeError) as exc:
+            print(json.dumps({"scanner": "SocrateAI-MiniCIRG-AMCP-Fleet", "fleet_verdict": "FAIL", "error": str(exc)}, indent=2))
+            return 2
+        print(json.dumps(res, indent=2))
+        return 0 if res["fleet_verdict"] == "PASS" else 1
+
+    if args.command == "analyze-telemetry":
+        try:
+            lines = args.log_file.read_text(encoding="utf-8").splitlines()
+            res = analyze_firewall_telemetry_anomalies(lines)
+        except (OSError, ValueError, UnicodeDecodeError) as exc:
+            print(json.dumps({"alert_level": "ERROR", "error": str(exc)}, indent=2))
+            return 2
+        print(json.dumps(res, indent=2))
+        return 0 if res["alert_level"] != "CRITICAL_ATTACK" else 1
 
     return 2
 

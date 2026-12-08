@@ -17,7 +17,7 @@ use runux_pp26_4956_crypto_guard::pp26_4956_ebpf_guard::{
 };
 use std::env;
 use std::io::{self, Read, Write};
-use std::net::{Shutdown, SocketAddr, TcpListener, TcpStream, UdpSocket};
+use std::net::{Shutdown, SocketAddr, TcpListener, TcpStream, ToSocketAddrs, UdpSocket};
 use std::sync::atomic::{AtomicU64, AtomicUsize, Ordering};
 use std::sync::Arc;
 use std::thread;
@@ -478,8 +478,23 @@ fn run_health_server(listener: TcpListener, cfg: Arc<Config>, metrics: Arc<Metri
 
 fn parse_socket_arg(flag: &str, val: Option<&String>) -> Result<SocketAddr, String> {
     let raw = val.ok_or_else(|| format!("missing value for {flag}"))?;
-    raw.parse::<SocketAddr>()
-        .map_err(|_| format!("invalid socket address for {flag}: {raw}"))
+    if let Ok(addr) = raw.parse::<SocketAddr>() {
+        return Ok(addr);
+    }
+    // Support DNS hostnames (e.g. host.docker.internal:9443 in Docker Compose) cleanly (W4-L1-C3)
+    let mut resolved = raw
+        .to_socket_addrs()
+        .map_err(|_| format!("invalid socket address or unresolvable host for {flag}: {raw}"))?;
+    let mut fallback: Option<SocketAddr> = None;
+    for addr in &mut resolved {
+        if addr.is_ipv4() {
+            return Ok(addr);
+        }
+        if fallback.is_none() {
+            fallback = Some(addr);
+        }
+    }
+    fallback.ok_or_else(|| format!("no socket addresses resolved for {flag}: {raw}"))
 }
 
 fn parse_args_from(args: &[String]) -> Result<Config, String> {
@@ -594,11 +609,12 @@ mod tests {
         let cfg = parse_args_from(&s(&[
             "bin",
             "--tls-listen", "127.0.0.1:8443",
-            "--tls-upstream", "127.0.0.1:9443",
+            "--tls-upstream", "localhost:9443",
             "--require-hybrid-pqc",
         ])).unwrap();
         assert!(cfg.require_hybrid_pqc);
         assert!(cfg.ppk_mandatory);
+        assert_eq!(cfg.tls_upstream.unwrap().port(), 9443);
     }
 
     #[test]

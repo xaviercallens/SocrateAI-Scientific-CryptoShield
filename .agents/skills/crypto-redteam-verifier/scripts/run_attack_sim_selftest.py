@@ -61,7 +61,13 @@ def run_selftest() -> int:
     lean_files_checked = 0
     lean_bin = shutil.which("lean") or str(Path.home() / ".elan/bin/lean")
     if Path(lean_bin).exists():
-        for fname in ("ChevignardLegendre.lean", "SemaevS3Root.lean", "CMjZero.lean", "GolayLeechReconciliation.lean"):
+        for fname in (
+            "ChevignardLegendre.lean",
+            "SemaevS3Root.lean",
+            "CMjZero.lean",
+            "GolayLeechReconciliation.lean",
+            "MiniCirgGateSoundness.lean",
+        ):
             lf = repo_root / "lean" / fname
             if lf.exists():
                 proc = subprocess.run([lean_bin, str(lf)], capture_output=True, text=True, check=True)

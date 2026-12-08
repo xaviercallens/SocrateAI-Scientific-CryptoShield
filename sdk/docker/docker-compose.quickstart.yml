@@ -1,0 +1,32 @@
+# Quickstart sidecar deployment: drop `runux-crypto-fw` in front of ANY existing TLS service.
+# Build from repository root:
+#   docker compose -f sdk/docker/docker-compose.quickstart.yml up --build
+
+services:
+  runux-crypto-fw:
+    build:
+      context: ../..
+      dockerfile: sdk/docker/Dockerfile.runux-crypto-fw
+    read_only: true
+    security_opt:
+      - no-new-privileges:true
+    cap_drop:
+      - ALL
+    extra_hosts:
+      - "host.docker.internal:host-gateway"
+    ports:
+      - "8443:8443/tcp"
+      - "8500:8500/udp"
+      - "127.0.0.1:8080:8080/tcp"
+    command:
+      - "--tls-listen"
+      - "0.0.0.0:8443"
+      - "--tls-upstream"
+      - "${TLS_UPSTREAM:-host.docker.internal:9443}"
+      - "--ike-listen"
+      - "0.0.0.0:8500"
+      - "--ike-upstream"
+      - "${IKE_UPSTREAM:-host.docker.internal:9500}"
+      - "--health-listen"
+      - "0.0.0.0:8080"
+    restart: unless-stopped

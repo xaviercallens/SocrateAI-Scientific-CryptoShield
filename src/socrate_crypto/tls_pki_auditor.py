@@ -101,7 +101,7 @@ CONFIG_AUDIT_RULES: Sequence[Tuple[str, str, str, str, str, str]] = (
         "crypto-deprecated-dh-ike",
         "HIGH",
         "NSA PP-26-4956 Action 2",
-        r"\b(?:modp(?:768|1024|1536|2048)|dh_group_(?:1|2|5|14|2[234])|group(?:1|2|5|14|2[234])|diffie-hellman-group(?:1|2|5|14)-sha\d+|diffie-hellman-group-exchange-sha1|ssh-dss|ssh-rsa)\b",
+        r"\b(?:modp(?:768|1024|1536|2048)|ffdhe2048|dh_group_(?:1|2|5|14|2[234])|group(?:1|2|5|14|2[234])|diffie-hellman-group(?:1|2|5|14)-sha\d+|diffie-hellman-group-exchange-sha1|ssh-dss|ssh-rsa)\b",
         "Deprecated Diffie-Hellman / IKE group or legacy SSH RSA/DSA algorithm detected.",
         "Disable deprecated DH/IKE/SSH algorithms; enforce TLS 1.3 / ECP-384 / MODP-4096 / rsa-sha2-512.",
     ),
@@ -485,10 +485,17 @@ def audit_config_directory(target_dir: Path, ignore_dirs: Optional[Sequence[str]
     ]
     rfc10024_re = re.compile(r"\b(?:X25519MLKEM768|SecP256r1MLKEM768|SecP384r1MLKEM1024)\b", re.IGNORECASE)
 
+    root_resolved = target_dir.resolve()
     for path in sorted(target_dir.rglob("*")):
-        if not path.is_file():
+        rel = path.relative_to(target_dir)
+        if any(part in skip for part in rel.parts):
             continue
-        if any(part in skip for part in path.parts):
+        if path.is_symlink():
+            try:
+                path.resolve().relative_to(root_resolved)
+            except (ValueError, OSError, RuntimeError):
+                continue
+        if not path.is_file():
             continue
         if not _is_scannable_file(path):
             continue
@@ -497,7 +504,6 @@ def audit_config_directory(target_dir: Path, ignore_dirs: Optional[Sequence[str]
         except OSError:
             continue
         files_scanned += 1
-        rel = path.relative_to(target_dir)
 
         for lineno, line in enumerate(text.splitlines(), start=1):
             active = _strip_line_comment(line)

@@ -1,0 +1,53 @@
+# Drop-in GitHub Actions workflow for ANY open-source repository.
+# Copy this file to `.github/workflows/cryptoshield.yml` in your project to block
+# Chrome 164 P-256 CA chains, NSA PP-26-4956 weak TLS/IKE configs, and BN254 exposure on every PR.
+#
+# Supply-chain hardening: pin CRYPTOSHIELD_REF to an immutable release tag or 40-char commit SHA.
+
+name: CryptoShield Mini-CIRG Gate
+
+on:
+  pull_request:
+  push:
+    branches: [main]
+
+permissions:
+  contents: read
+  security-events: write
+
+env:
+  CRYPTOSHIELD_REF: "v0.4.0-wave4"
+
+jobs:
+  minicirg-gate:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.11"
+
+      - name: Install pinned SocrateAI CryptoShield release (supports tag or 40-char commit SHA)
+        run: |
+          python3 -m pip install "numpy>=1.26,<3.0"
+          git init /tmp/cryptoshield
+          git -C /tmp/cryptoshield fetch --depth 1 \
+            https://github.com/xaviercallens/SocrateAI-Scientific-CryptoShield.git "${CRYPTOSHIELD_REF}"
+          git -C /tmp/cryptoshield checkout --detach FETCH_HEAD
+
+      - name: Run Fail-Closed GWAYA Gate (with AutoevolveAI Negative Controls)
+        env:
+          PYTHONPATH: /tmp/cryptoshield/src
+        run: |
+          python3 -m socrate_crypto.cli gwaya-gate \
+            --dir . \
+            --sarif-out cryptoshield.sarif \
+            --cbom-out cryptoshield.cbom.json
+
+      - name: Upload SARIF 2.1.0 to GitHub Security Tab
+        if: always() && hashFiles('cryptoshield.sarif') != ''
+        uses: github/codeql-action/upload-sarif@v3
+        with:
+          sarif_file: cryptoshield.sarif
+          category: socrateai-cryptoshield
