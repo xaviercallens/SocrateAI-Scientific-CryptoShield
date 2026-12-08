@@ -54,6 +54,7 @@ VALID_EPISTEMIC_TIERS = frozenset({
     "VERIFIED_MATH",
     "PEER_REVIEWED",
     "OFFICIAL_POLICY",
+    "COMMUNITY_TELEMETRY",
     "HYPOTHETICAL_STRESS_TEST",
 })
 
@@ -115,6 +116,63 @@ def read_regular_file_bounded(path: Path, max_bytes: int = MAX_FEED_BYTES) -> by
     if len(data) > max_bytes:
         raise ValueError(f"File exceeds maximum safe size ({max_bytes} bytes)")
     return data
+
+
+def read_regular_file_tail_lines(path: Path, max_bytes: int = 4 * 1024 * 1024) -> List[str]:
+    """Bounded seek-from-end line reader for regular non-symlink logs (CWE-675 safe, discards truncated first line)."""
+    if path.is_symlink():
+        raise ValueError(f"Refusing symlink log path: {path.name}")
+    flags = os.O_RDONLY | getattr(os, "O_NOFOLLOW", 0)
+    try:
+        fd = os.open(str(path), flags)
+    except OSError as exc:
+        raise ValueError(f"Unable to open regular file {path.name}: {exc}") from exc
+    fd_owned = True
+    try:
+        st = os.fstat(fd)
+        if not stat.S_ISREG(st.st_mode):
+            raise ValueError(f"Path is not a regular file: {path.name}")
+        size = st.st_size
+        fh = os.fdopen(fd, "rb")
+        fd_owned = False
+        with fh:
+            truncated_head = size > max_bytes
+            if truncated_head:
+                fh.seek(size - max_bytes)
+            raw = fh.read(max_bytes)
+    finally:
+        if fd_owned:
+            try:
+                os.close(fd)
+            except OSError:
+                pass
+    if truncated_head:
+        nl = raw.find(b"\n")
+        raw = raw[nl + 1 :] if nl != -1 else b""
+    return [ln for ln in raw.decode("utf-8", errors="ignore").splitlines() if ln.strip()]
+
+
+def atomic_write_json(dest_path: Path, doc: Any, *, mode: int = 0o644) -> None:
+    """Atomically write strict RFC 8259 JSON to a non-symlink regular destination."""
+    if dest_path.is_symlink():
+        raise ValueError(f"Refusing to overwrite symlink: {dest_path.name}")
+    _assert_no_lone_surrogates(doc)
+    payload = json.dumps(doc, indent=2, ensure_ascii=False, allow_nan=False) + "\n"
+    dest_path.parent.mkdir(parents=True, exist_ok=True)
+    fd, tmp_name = tempfile.mkstemp(prefix=".cryptoshield_json_", suffix=".tmp", dir=str(dest_path.parent))
+    try:
+        with os.fdopen(fd, "w", encoding="utf-8") as fh:
+            fh.write(payload)
+            fh.flush()
+            os.fsync(fh.fileno())
+        os.chmod(tmp_name, mode)
+        os.replace(tmp_name, dest_path)
+    except Exception:
+        try:
+            os.unlink(tmp_name)
+        except OSError:
+            pass
+        raise
 
 
 def canonical_feed_bytes(feed_doc: Dict[str, Any]) -> bytes:

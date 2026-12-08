@@ -1,4 +1,4 @@
-"""SocrateAI CryptoShield — Turnkey Web GUI & Intelligent Shield Console (`v1.3.0`).
+"""SocrateAI CryptoShield — Turnkey Web GUI & Intelligent Shield Console (`v1.4.0`).
 
 Zero-dependency (Python 3.11 stdlib) hardened web interface designed for small businesses
 (PME/startups) and small open-source projects to:
@@ -37,7 +37,9 @@ from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 from typing import Any, Dict, FrozenSet, List, Optional, Sequence, Tuple
 
+from .crowd_intel import build_github_issue_share_bundle, build_sanitized_attack_report
 from .industry_plan_b import generate_industry_remediation_plan
+from .jepa_sec_gwaya import JepaSecTinyEngine, list_open_weights_models
 from .mini_cirg import analyze_firewall_telemetry_anomalies
 from .risk_engine import rank_all_curves
 from .standard_matcher import (
@@ -51,6 +53,7 @@ from .threat_feed import (
     build_default_threat_feed,
     correlate_telemetry_with_feed,
     load_threat_feed,
+    read_regular_file_tail_lines,
     strict_json_loads,
     verify_threat_feed,
 )
@@ -84,34 +87,8 @@ def _is_loopback_host(host: str) -> bool:
 
 
 def _read_telemetry_tail_lines(path: Path, max_bytes: int = MAX_TELEMETRY_TAIL_BYTES) -> List[str]:
-    """Bounded seek-from-end reader for JSONL telemetry logs (rejects symlinks, avoids CWE-675 double-close & discards truncated first line)."""
-    if path.is_symlink():
-        raise ValueError(f"Refusing symlink telemetry log: {path.name}")
-    flags = os.O_RDONLY | getattr(os, "O_NOFOLLOW", 0)
-    fd = os.open(str(path), flags)
-    fd_owned = True
-    try:
-        st = os.fstat(fd)
-        if not stat.S_ISREG(st.st_mode):
-            raise ValueError(f"Telemetry log is not a regular file: {path.name}")
-        size = st.st_size
-        fh = os.fdopen(fd, "rb")
-        fd_owned = False  # Ownership transferred to `fh` (prevents CWE-675 double-close)
-        with fh:
-            truncated_head = size > max_bytes
-            if truncated_head:
-                fh.seek(size - max_bytes)
-            raw = fh.read(max_bytes)
-    finally:
-        if fd_owned:
-            try:
-                os.close(fd)
-            except OSError:
-                pass
-    if truncated_head:
-        nl = raw.find(b"\n")
-        raw = raw[nl + 1 :] if nl != -1 else b""
-    return [ln for ln in raw.decode("utf-8", errors="ignore").splitlines() if ln.strip()]
+    """Bounded seek-from-end reader for JSONL telemetry logs (delegates to shared CWE-675-safe helper)."""
+    return read_regular_file_tail_lines(path, max_bytes=max_bytes)
 
 
 class ShieldState:
@@ -138,6 +115,10 @@ class ShieldState:
         self.hmac_key = hmac_key
         self.auth_token = auth_token
         self._cached_scan: Optional[Dict[str, Any]] = None
+        self._jepa_engine = JepaSecTinyEngine()
+        # C1: Per-instance high-entropy anonymous reporter seed (never shared globally across shields)
+        import secrets as _secrets
+        self._node_reporter_seed = _secrets.token_hex(16)
 
         if self.feed_path is not None and self.feed_path.exists():
             self._feed_doc, self._feed_summary = load_threat_feed(self.feed_path, hmac_key=self.hmac_key)
@@ -213,6 +194,7 @@ class ShieldState:
         }
         feed_doc, _ = self.get_feed()
         correlated = correlate_telemetry_with_feed(report, feed_doc)
+        jepa_score = self._jepa_engine.score_telemetry_report(report)
         recent_events: List[Dict[str, Any]] = []
         for ln in lines[-25:]:
             try:
@@ -224,9 +206,31 @@ class ShieldState:
         return {
             "source": source,
             "report": report,
+            "jepa_sec": jepa_score,
             "correlated_feed_alerts": correlated,
             "recent_events": list(reversed(recent_events)),
         }
+
+    def get_ai_models_status(self, *, telemetry: Optional[Dict[str, Any]] = None) -> Dict[str, Any]:
+        tel = telemetry if telemetry is not None else self.get_telemetry()
+        return {
+            "live_jepa_sec": tel["jepa_sec"],
+            "models": list_open_weights_models(),
+        }
+
+    def prepare_crowd_share_bundle(self, *, reporter_seed: Optional[str] = None) -> Dict[str, Any]:
+        tel = self.get_telemetry()
+        # M2: Never share synthetic built-in DEMO_SAMPLE events as real community threat telemetry!
+        if tel.get("source") != "LIVE_FIREWALL_LOG":
+            raise ValueError(
+                "Refusing to build a CrowdShield report from built-in DEMO_SAMPLE telemetry; attach --telemetry-log with live runux-crypto-fw events"
+            )
+        report_doc = build_sanitized_attack_report(
+            tel["report"],
+            reporter_seed=reporter_seed or self._node_reporter_seed,
+            jepa_engine=self._jepa_engine,
+        )
+        return build_github_issue_share_bundle(report_doc)
 
     def get_scan(self, *, force_refresh: bool = False) -> Dict[str, Any]:
         if self.scan_dir is None:
@@ -269,7 +273,7 @@ class ShieldState:
 
         return {
             "product": "SocrateAI-CryptoShield",
-            "version": "1.3.0-shield-gui",
+            "version": "1.4.0-crowd-shield-jepa",
             "posture": posture,
             "chrome_164_cutoff_date": CHROME_164_CUTOFF.isoformat(),
             "chrome_164_days_remaining": chrome_days,
@@ -332,6 +336,7 @@ INDEX_HTML = """<!DOCTYPE html>
     <button class="tab active" data-tab="overview" type="button" id="tab-btn-overview">Shield &amp; Live Alerts</button>
     <button class="tab" data-tab="scanner" type="button" id="tab-btn-scanner">Risk Scan &amp; Standard Matcher</button>
     <button class="tab" data-tab="feed" type="button" id="tab-btn-feed">Threat-Intel Feed (Leaks &amp; AI)</button>
+    <button class="tab" data-tab="crowd" type="button" id="tab-btn-crowd">CrowdShield &amp; JEPA-Sec / GWAYA AI</button>
     <button class="tab" data-tab="deploy" type="button" id="tab-btn-deploy">1-Click Protection Guide</button>
   </nav>
 
@@ -417,7 +422,29 @@ INDEX_HTML = """<!DOCTYPE html>
       </div>
     </section>
 
-    <!-- TAB 4: 1-CLICK DEPLOYMENT GUIDE -->
+    <!-- TAB 4: CROWDSHIELD & JEPA-SEC / GWAYA OPEN-WEIGHTS AI -->
+    <section id="panel-crowd" class="panel">
+      <div class="two-col">
+        <div class="card">
+          <div class="card-head">
+            <h2 id="h-crowd-title">Open-Source CrowdShield (Zero-PII Collective Sharing via GitHub)</h2>
+            <button id="crowd-prepare-btn" class="btn btn-primary" type="button">Prepare Sanitized Report</button>
+          </div>
+          <p class="muted small" id="p-crowd-help">Opt-in only (zero automatic phone-home). Strips all raw IPs, keys &amp; payloads, seals with SHA-256, and prepares a reviewable GitHub Issue / PR payload for Byzantine quorum aggregation across all CryptoShield nodes.</p>
+          <div id="crowd-report-box" class="result-box"></div>
+        </div>
+        <div class="card">
+          <h2 id="h-jepa-live">Live JEPA-Sec Micro Latent Anomaly Engine (&lt; 4 MB CPU)</h2>
+          <div id="jepa-live-box"></div>
+        </div>
+      </div>
+      <div class="card">
+        <h2 id="h-ai-catalog">Lightweight Open-Weights Models: GWAYA &amp; JEPA-Sec (Defense, Analysis, Both &amp; Adaptation)</h2>
+        <div id="ai-models-grid" class="feed-grid"></div>
+      </div>
+    </section>
+
+    <!-- TAB 5: 1-CLICK DEPLOYMENT GUIDE -->
     <section id="panel-deploy" class="panel">
       <div class="card">
         <h2 id="h-deploy-title">Turnkey Deployment for Small Companies &amp; Open-Source Projects</h2>
@@ -590,6 +617,7 @@ const I18N = {
     tabOverview: "Shield & Live Alerts",
     tabScanner: "Risk Scan & Standard Matcher",
     tabFeed: "Threat-Intel Feed (Leaks & AI)",
+    tabCrowd: "CrowdShield & JEPA-Sec / GWAYA AI",
     tabDeploy: "1-Click Protection Guide",
     refresh: "Refresh",
     wireAlerts: "Correlated Firewall Alerts (runux-crypto-fw)",
@@ -600,6 +628,9 @@ const I18N = {
     repoScan: "Workspace Plan B Diagnosis (Read-Only)",
     feedTitle: "Updatable Threat-Intel Feed (Leaks, AI Discoveries & Wire Attacks)",
     feedUpdate: "Apply Verified Threat-Feed Update (SHA-256 + Anti-Rollback)",
+    crowdTitle: "Open-Source CrowdShield (Zero-PII Collective Sharing via GitHub)",
+    jepaLive: "Live JEPA-Sec Micro Latent Anomaly Engine (< 4 MB CPU)",
+    aiCatalog: "Lightweight Open-Weights Models: GWAYA & JEPA-Sec (Defense, Analysis, Both & Adaptation)",
     deployTitle: "Turnkey Deployment for Small Companies & Open-Source Projects",
   },
   fr: {
@@ -607,6 +638,7 @@ const I18N = {
     tabOverview: "Bouclier & Alertes Live",
     tabScanner: "Scan & Matching Standards",
     tabFeed: "Flux Menaces (Leaks, IA & Attaques)",
+    tabCrowd: "CrowdShield & IA JEPA-Sec / GWAYA",
     tabDeploy: "Déploiement 1-Clic",
     refresh: "Actualiser",
     wireAlerts: "Alertes Pare-feu Corrélées (runux-crypto-fw)",
@@ -617,6 +649,9 @@ const I18N = {
     repoScan: "Diagnostic Plan B du Projet (Lecture Seule)",
     feedTitle: "Flux de Menaces Dynamique (Leaks, Découvertes IA & Attaques)",
     feedUpdate: "Appliquer une Mise à Jour de Flux Vérifiée (SHA-256 + Anti-Rollback)",
+    crowdTitle: "CrowdShield Open Source (Partage Collectif Zéro-PII via GitHub)",
+    jepaLive: "Moteur d'Anomalie Latente JEPA-Sec Micro Live (< 4 Mo CPU)",
+    aiCatalog: "Modèles Légers Open-Weights : GWAYA & JEPA-Sec (Défense, Analyse, Hybride & Adaptation)",
     deployTitle: "Déploiement Clés en Main pour PME & Projets Open Source",
   }
 };
@@ -685,6 +720,7 @@ function applyLang() {
   document.getElementById("tab-btn-overview").textContent = t.tabOverview;
   document.getElementById("tab-btn-scanner").textContent = t.tabScanner;
   document.getElementById("tab-btn-feed").textContent = t.tabFeed;
+  document.getElementById("tab-btn-crowd").textContent = t.tabCrowd;
   document.getElementById("tab-btn-deploy").textContent = t.tabDeploy;
   document.getElementById("refresh-all").textContent = t.refresh;
   document.getElementById("h-wire-alerts").textContent = t.wireAlerts;
@@ -695,6 +731,9 @@ function applyLang() {
   document.getElementById("h-repo-scan").textContent = t.repoScan;
   document.getElementById("h-feed-title").textContent = t.feedTitle;
   document.getElementById("h-feed-update").textContent = t.feedUpdate;
+  document.getElementById("h-crowd-title").textContent = t.crowdTitle;
+  document.getElementById("h-jepa-live").textContent = t.jepaLive;
+  document.getElementById("h-ai-catalog").textContent = t.aiCatalog;
   document.getElementById("h-deploy-title").textContent = t.deployTitle;
 }
 
@@ -863,15 +902,53 @@ function renderFeedList() {
   }
 }
 
+function renderAiModels(aiData, liveJepaOverride) {
+  const jBox = document.getElementById("jepa-live-box");
+  clear(jBox);
+  const j = liveJepaOverride || aiData.live_jepa_sec || {};
+  const jCard = el("div", "item-card");
+  const jMeta = el("div", "item-meta");
+  const jBadge = j.verdict === "NORMAL_LATENT_MANIFOLD" ? "PROTECTED" : (j.verdict === "ELEVATED_ANOMALY" ? "HIGH" : "CRITICAL");
+  jMeta.appendChild(el("span", severityBadgeClass(jBadge), j.verdict || "UNKNOWN"));
+  jMeta.appendChild(el("span", "badge badge-info", j.epistemic_tag || "HYPOTHETICAL_STRESS_TEST"));
+  jMeta.appendChild(el("strong", "", "Energy E = " + j.prediction_energy + " (EMA updates: " + j.ema_updates_applied + ")"));
+  jCard.appendChild(jMeta);
+  jCard.appendChild(el("div", "small muted", j.guardrail_note || ""));
+  jBox.appendChild(jCard);
+
+  const grid = document.getElementById("ai-models-grid");
+  clear(grid);
+  for (const m of aiData.models || []) {
+    const card = el("div", "item-card");
+    const meta = el("div", "item-meta");
+    meta.appendChild(el("span", "badge badge-ok", m.family));
+    meta.appendChild(el("span", "badge badge-warn", m.mode));
+    meta.appendChild(el("span", "badge badge-info", m.ram_footprint_mb + " MB RAM · " + m.cpu_latency_ms + " ms"));
+    card.appendChild(meta);
+    card.appendChild(el("strong", "", m.model_id + " (" + m.runtime_status + ")"));
+    card.appendChild(el("p", "small muted", m.description));
+    card.appendChild(el("div", "small", "Guardrail: " + m.guardrail_guarantee));
+    card.appendChild(el("div", "small muted", "Target: " + m.hardware_target));
+    grid.appendChild(card);
+  }
+}
+
+let cachedAiModels = null;
+
 async function refreshAll() {
   try {
-    const [ov, scan, feed] = await Promise.all([
+    const reqs = [
       apiGet("/api/overview"),
       apiGet("/api/scan"),
       apiGet("/api/threat-feed"),
-    ]);
+    ];
+    if (!cachedAiModels) reqs.push(apiGet("/api/ai-models"));
+    const results = await Promise.all(reqs);
+    const ov = results[0], scan = results[1], feed = results[2];
+    if (results[3]) cachedAiModels = results[3];
     renderOverview(ov);
     renderScan(scan);
+    renderAiModels(cachedAiModels || {}, (ov.telemetry && ov.telemetry.jepa_sec) || null);
     cachedFeedEntries = (feed.feed && feed.feed.entries) || [];
     const s = feed.verification || {};
     document.getElementById("feed-meta").textContent =
@@ -997,6 +1074,31 @@ document.addEventListener("DOMContentLoaded", () => {
     }
   });
 
+  document.getElementById("crowd-prepare-btn").addEventListener("click", async () => {
+    const box = document.getElementById("crowd-report-box");
+    clear(box);
+    try {
+      const res = await apiPost("/api/crowd/prepare-report", {});
+      const card = el("div", "item-card");
+      card.appendChild(el("div", "badge badge-ok", "Sanitized Report Ready (ZERO PII · Opt-In Only)"));
+      card.appendChild(el("div", "small", "PR Path: " + res.pr_target_path));
+      const parsedUrl = new URL(res.github_new_issue_url);
+      if (parsedUrl.protocol === "https:" && parsedUrl.hostname === "github.com") {
+        const link = document.createElement("a");
+        link.href = parsedUrl.toString();
+        link.target = "_blank";
+        link.rel = "noopener noreferrer";
+        link.className = "btn btn-secondary";
+        link.textContent = "Open Pre-Filled GitHub Threat Report (Opt-In)";
+        card.appendChild(link);
+      }
+      card.appendChild(el("pre", "code", JSON.stringify(res.report, null, 2)));
+      box.appendChild(card);
+    } catch (err) {
+      box.appendChild(el("div", "badge badge-crit", "Crowd Report Error: " + err.message));
+    }
+  });
+
   refreshAll();
 });
 """
@@ -1085,7 +1187,7 @@ def create_shield_http_server(
     allowed_host_holder: List[FrozenSet[str]] = [frozenset()]
 
     class CryptoShieldHandler(BaseHTTPRequestHandler):
-        server_version = "SocrateAI-CryptoShield/1.3"
+        server_version = "SocrateAI-CryptoShield/1.4"
         sys_version = ""
         timeout = HTTP_SOCKET_TIMEOUT_SEC
 
@@ -1230,6 +1332,9 @@ def create_shield_http_server(
                 if path == "/api/scan":
                     self._send_json(HTTPStatus.OK, state.get_scan(force_refresh=False))
                     return
+                if path == "/api/ai-models":
+                    self._send_json(HTTPStatus.OK, state.get_ai_models_status())
+                    return
                 if path == "/api/standards":
                     qs = urllib.parse.parse_qs(parsed.query)
                     q = qs.get("q", [None])[0]
@@ -1281,6 +1386,14 @@ def create_shield_http_server(
                     self._send_json(HTTPStatus.BAD_REQUEST, {"error": str(exc)})
                     return
                 self._send_json(HTTPStatus.OK, receipt)
+                return
+            if path == "/api/crowd/prepare-report":
+                try:
+                    bundle = state.prepare_crowd_share_bundle()
+                except ValueError as exc:
+                    self._send_json(HTTPStatus.BAD_REQUEST, {"error": str(exc)})
+                    return
+                self._send_json(HTTPStatus.OK, bundle)
                 return
 
             self._send_json(HTTPStatus.NOT_FOUND, {"error": "Not found"})

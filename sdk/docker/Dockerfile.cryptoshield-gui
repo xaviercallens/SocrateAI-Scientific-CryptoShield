@@ -11,6 +11,7 @@ RUN useradd --create-home --uid 10001 --shell /usr/sbin/nologin cryptoshield
 WORKDIR /app
 COPY --chown=cryptoshield:cryptoshield src/ /app/src/
 COPY --chown=cryptoshield:cryptoshield feeds/ /app/feeds/
+COPY --chown=cryptoshield:cryptoshield models/ /app/models/
 COPY --chown=cryptoshield:cryptoshield patches/ /app/patches/
 
 # Writable volume mount point for verified threat-feed updates; read-only telemetry mount point

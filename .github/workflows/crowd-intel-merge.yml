@@ -1,0 +1,90 @@
+# CrowdShield Open-Source Collective Defense Verification Workflow
+# Validates community-submitted sanitized attack reports (`crowd_reports/*.json`)
+# Fail-closed checks:
+#   1. Anti-Sybil PR provenance (3-dot merge-base diff): if ANY path touches `crowd_reports/`,
+#      the PR MUST add (`A`) at most 1 new `crowd_reports/*.json` file and touch NO other files
+#      (blocks report overwrite/deletion and mixing with `feeds/`, `models/`, `src/`, `.github/`).
+#   2. Unconditional flat directory hygiene: no subdirectories, symlinks, hidden or non-.json files.
+#   3. Zero-PII, SHA-256 integrity, immutable protected-standard allowlist & quorum dry-run.
+name: CrowdShield Collective Threat-Intel Gate
+
+on:
+  pull_request:
+    paths:
+      - "crowd_reports/**"
+      - "feeds/cryptoshield_threat_feed_v1.json"
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  verify-crowd-intel:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4.2.2
+        with:
+          fetch-depth: 0
+
+      - name: Setup Python 3.11
+        uses: actions/setup-python@a26af69be951a213d495a4c3e4e4022e16d87065 # v5.6.0
+        with:
+          python-version: "3.11"
+
+      - name: Enforce anti-Sybil PR provenance (3-dot merge-base, single Added report only)
+        if: github.event_name == 'pull_request'
+        env:
+          BASE_SHA: ${{ github.event.pull_request.base.sha }}
+          HEAD_SHA: ${{ github.event.pull_request.head.sha }}
+        run: |
+          python3 - <<'PY'
+          import os, subprocess, sys
+          lines = subprocess.check_output(
+              ["git", "diff", "--name-status", f"{os.environ['BASE_SHA']}...{os.environ['HEAD_SHA']}"],
+              text=True,
+          ).splitlines()
+          entries = [ln.split("\t") for ln in lines if ln.strip()]
+          crowd_entries = [e for e in entries if any(p.startswith("crowd_reports/") for p in e[1:])]
+          if crowd_entries:
+              if len(entries) != 1 or len(crowd_entries) != 1:
+                  sys.exit(f"FAIL: Community crowd_reports PR must touch exactly 1 file (no mixing with feeds/models/src/.github): {entries}")
+              status, path = crowd_entries[0][0], crowd_entries[0][1]
+              if status != "A":
+                  sys.exit(f"FAIL: Community crowd_reports PR may only ADD ('A') a new report (cannot modify/delete/rename): {status} {path}")
+              if "/" in path[len("crowd_reports/"):] or not path.endswith(".json"):
+                  sys.exit(f"FAIL: Report must be a flat crowd_reports/<name>.json file: {path}")
+          print("Anti-Sybil PR provenance check: PASS")
+          PY
+
+      - name: Unconditional flat crowd_reports/ directory hygiene check
+        run: |
+          python3 - <<'PY'
+          import sys
+          from pathlib import Path
+          cdir = Path("crowd_reports")
+          if cdir.exists():
+              if cdir.is_symlink() or not cdir.is_dir():
+                  sys.exit("FAIL: crowd_reports/ must be a non-symlink directory")
+              for item in cdir.iterdir():
+                  if item.name.startswith(".") or item.is_symlink() or not item.is_file() or item.suffix != ".json":
+                      sys.exit(f"FAIL: Forbidden entry in crowd_reports/: {item}")
+          print("Flat crowd_reports/ hygiene check: PASS")
+          PY
+
+      - name: Verify sealed community threat feed & open JEPA-Sec weights
+        run: |
+          PYTHONPATH=src python3 -m socrate_crypto.cli threat-feed --feed feeds/cryptoshield_threat_feed_v1.json --verify
+          PYTHONPATH=src python3 -m socrate_crypto.cli jepa-sec --weights models/jepa_sec_micro_open_weights_v1.json
+
+      - name: Validate community crowd_reports (Zero-PII, SHA-256 & Byzantine Quorum Dry-Run)
+        run: |
+          if [ -d crowd_reports ] && find crowd_reports -maxdepth 1 -type f -name '*.json' | grep -q .; then
+            PYTHONPATH=src python3 -m socrate_crypto.cli crowd-report \
+              --aggregate crowd_reports \
+              --into-feed feeds/cryptoshield_threat_feed_v1.json \
+              --min-quorum 2
+          else
+            echo "No community crowd_reports/*.json present in this PR."
+          fi

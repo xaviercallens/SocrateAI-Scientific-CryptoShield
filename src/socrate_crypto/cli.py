@@ -30,10 +30,22 @@ from .classical_models import (
     simulate_semaev_s3_toy_curve,
 )
 from .curves import CURVE_CATALOG
+from .crowd_intel import (
+    DEFAULT_COMMUNITY_REPO,
+    aggregate_crowd_reports_into_feed,
+    build_github_issue_share_bundle,
+    build_sanitized_attack_report,
+    submit_report_to_github_issue,
+)
 from .industry_plan_b import (
     audit_live_tls_endpoint,
     generate_industry_plan_b_kit,
     generate_industry_remediation_plan,
+)
+from .jepa_sec_gwaya import (
+    JepaSecTinyEngine,
+    build_default_jepa_sec_weights,
+    list_open_weights_models,
 )
 from .lattice_reconciliation import benchmark_e8_and_golay_reconciliation
 from .mini_cirg import analyze_firewall_telemetry_anomalies, run_gwaya_ci_gate, scan_amcp_fleet
@@ -60,10 +72,12 @@ from .standard_matcher import (
 from .threat_feed import (
     MAX_FEED_BYTES,
     apply_threat_feed_update,
+    atomic_write_json,
     build_default_threat_feed,
     fetch_and_apply_remote_feed,
     load_threat_feed,
     read_regular_file_bounded,
+    read_regular_file_tail_lines,
     strict_json_loads,
 )
 from .tls_pki_auditor import audit_config_directory, audit_pem_chain
@@ -358,6 +372,32 @@ def main(argv: Optional[List[str]] = None) -> int:
     p_feed.add_argument("--export-default", type=Path, help="Write the built-in sealed default threat feed JSON to a file.")
     p_feed.add_argument("--feed-hmac-env", help="Optional environment variable holding >=32-char HMAC-SHA384 feed verification secret.")
 
+    p_jepa = sub.add_parser(
+        "jepa-sec",
+        help="Open-Weights JEPA-Sec & GWAYA Edge AI (v1.4.0): Inspect lightweight models, score firewall telemetry, test bounded EMA adaptation, or export sealed open weights.",
+    )
+    p_jepa.add_argument("--models", action="store_true", help="List the 4 lightweight open-weights GWAYA / JEPA-Sec model profiles.")
+    p_jepa.add_argument("--mode", help="Optional filter for --models (DEFENSE, ANALYSIS, ANALYSIS_AND_DEFENSE, ADAPTATION).")
+    p_jepa.add_argument("--telemetry-log", type=Path, help="Path to runux-crypto-fw JSONL telemetry log to score with JEPA-Sec.")
+    p_jepa.add_argument("--weights", type=Path, help="Optional custom SHA-256-sealed JEPA-Sec open-weights JSON path.")
+    p_jepa.add_argument("--export-weights", type=Path, help="Write the default SHA-256-sealed open-weights JSON to a file.")
+
+    p_crowd = sub.add_parser(
+        "crowd-report",
+        help="CrowdShield Collective Defense (v1.4.0): Generate zero-PII GitHub attack reports or run Byzantine quorum aggregation into the community threat feed.",
+    )
+    p_crowd.add_argument("--telemetry-log", type=Path, help="Path to runux-crypto-fw JSONL telemetry log to build a zero-PII attack report.")
+    p_crowd.add_argument("--out", type=Path, help="Optional output file path for the sanitized AttackReport v1.0 JSON.")
+    p_crowd.add_argument("--repo", default=DEFAULT_COMMUNITY_REPO, help="Target GitHub repository slug (owner/repo).")
+    p_crowd.add_argument("--reporter-seed-env", help="Optional env var holding a per-node secret reporter seed (random ephemeral if omitted).")
+    p_crowd.add_argument("--publish-github-env", help="Optional env var with GitHub token for opt-in Issue submission (requires --confirm-publish).")
+    p_crowd.add_argument("--confirm-publish", action="store_true", help="Explicit human confirmation required before any remote GitHub API POST.")
+    p_crowd.add_argument("--aggregate", type=Path, help="Directory of community AttackReport JSON files to verify & quorum-aggregate.")
+    p_crowd.add_argument("--into-feed", type=Path, default=Path("feeds/cryptoshield_threat_feed_v1.json"), help="Target threat feed JSON for --aggregate.")
+    p_crowd.add_argument("--feed-hmac-env", help="Optional environment variable holding >=32-char HMAC-SHA384 feed verification/signing secret.")
+    p_crowd.add_argument("--min-quorum", type=int, default=2, help="Minimum distinct anonymous shields required to promote a crowd alert (default: 2).")
+    p_crowd.add_argument("--write-feed", action="store_true", help="Atomically write promoted quorum alerts into --into-feed.")
+
     args = parser.parse_args(argv)
 
     if args.command == "verify-seeds":
@@ -641,6 +681,79 @@ def main(argv: Optional[List[str]] = None) -> int:
         finally:
             srv.server_close()
         return 0
+
+    if args.command == "jepa-sec":
+        try:
+            if args.export_weights is not None:
+                wdoc = build_default_jepa_sec_weights()
+                atomic_write_json(args.export_weights, wdoc)
+                print(json.dumps({"exported": str(args.export_weights), "model_id": wdoc["model_id"], "weights_sha256": wdoc["weights_sha256"]}, indent=2))
+                return 0
+            # M4: Verify custom --weights even when --telemetry-log is omitted!
+            if args.weights is not None and args.telemetry_log is None and not args.models:
+                engine = JepaSecTinyEngine.from_file(args.weights)
+                print(json.dumps(engine.verification, indent=2))
+                return 0
+            if args.models or args.telemetry_log is None:
+                print(json.dumps({"models": list_open_weights_models(mode=args.mode)}, indent=2))
+                return 0
+            engine = JepaSecTinyEngine.from_file(args.weights) if args.weights is not None else JepaSecTinyEngine()
+            lines = read_regular_file_tail_lines(args.telemetry_log, 4 * 1024 * 1024)
+            tel_rep = analyze_firewall_telemetry_anomalies(lines)
+            score = engine.score_telemetry_report(tel_rep)
+            print(json.dumps(score, indent=2))
+            return 0 if score["verdict"] == "NORMAL_LATENT_MANIFOLD" else 1
+        except (OSError, ValueError, UnicodeDecodeError, RecursionError, json.JSONDecodeError) as exc:
+            print(json.dumps({"engine": "JEPA-Sec", "error": str(exc)}, indent=2))
+            return 2
+
+    if args.command == "crowd-report":
+        hmac_key = None
+        if args.feed_hmac_env:
+            raw_k = os.environ.get(args.feed_hmac_env, "")
+            if len(raw_k.encode("utf-8")) < 32:
+                print(json.dumps({"crowd_intel": "SocrateAI-CrowdShield", "error": f"Environment variable {args.feed_hmac_env} must contain >= 32 bytes"}, indent=2))
+                return 2
+            hmac_key = raw_k.encode("utf-8")
+        try:
+            if args.aggregate is not None:
+                res = aggregate_crowd_reports_into_feed(
+                    args.aggregate,
+                    args.into_feed,
+                    min_quorum=args.min_quorum,
+                    hmac_key=hmac_key,
+                    write_update=bool(args.write_feed),
+                )
+                print(json.dumps(res, indent=2))
+                return 0 if res["rejected_reports_count"] == 0 else 1
+            if args.telemetry_log is None:
+                parser.error("Provide --telemetry-log (to create a report) or --aggregate <dir>")
+            reporter_seed: Optional[str] = None
+            if args.reporter_seed_env:
+                reporter_seed = os.environ.get(args.reporter_seed_env, "")
+                if len(reporter_seed.strip()) < 16:
+                    raise ValueError(f"Environment variable {args.reporter_seed_env} must contain >= 16 chars")
+            lines = read_regular_file_tail_lines(args.telemetry_log, 4 * 1024 * 1024)
+            tel_rep = analyze_firewall_telemetry_anomalies(lines)
+            report_doc = build_sanitized_attack_report(tel_rep, reporter_seed=reporter_seed)
+            if args.out is not None:
+                atomic_write_json(args.out, report_doc)
+            if args.publish_github_env:
+                gh_tok = os.environ.get(args.publish_github_env, "")
+                pub = submit_report_to_github_issue(
+                    report_doc,
+                    github_token=gh_tok,
+                    repo_slug=args.repo,
+                    confirm_publish=bool(args.confirm_publish),
+                )
+                print(json.dumps(pub, indent=2))
+                return 0
+            bundle = build_github_issue_share_bundle(report_doc, repo_slug=args.repo)
+            print(json.dumps(bundle, indent=2))
+            return 0
+        except (OSError, ValueError, UnicodeDecodeError, RecursionError, json.JSONDecodeError) as exc:
+            print(json.dumps({"crowd_intel": "SocrateAI-CrowdShield", "error": str(exc)}, indent=2))
+            return 2
 
     return 2
 

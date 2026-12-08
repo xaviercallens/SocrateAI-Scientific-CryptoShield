@@ -2313,6 +2313,249 @@ class TestShieldGuiAndThreatFeed(unittest.TestCase):
         self.assertIn("SHIELD_QUICKSTART_PREFLIGHT: PASS", proc.stdout)
 
 
+class TestCrowdShieldAndJepaSec(unittest.TestCase):
+    """Verify v1.4.0 CrowdShield Open-Source Collective Defense & Lightweight Open-Weights JEPA-Sec / GWAYA AI."""
+
+    def test_jepa_sec_weights_scoring_and_poisoning_resistant_ema(self) -> None:
+        from socrate_crypto.jepa_sec_gwaya import (
+            JepaSecTinyEngine,
+            build_default_jepa_sec_weights,
+            list_open_weights_models,
+            verify_jepa_weights,
+        )
+
+        # 1. All 4 lightweight open-weights model modes present (Defense, Analysis, Both, Adaptation)
+        models = list_open_weights_models()
+        self.assertEqual(len(models), 4)
+        self.assertEqual({m["mode"] for m in models}, {"DEFENSE", "ANALYSIS", "ANALYSIS_AND_DEFENSE", "ADAPTATION"})
+        with self.assertRaises(ValueError):
+            list_open_weights_models(mode="INVALID_MODE")
+
+        # 2. Sealed open weights file verifies cleanly; tampering MUST fail closed
+        eng = JepaSecTinyEngine.from_file(ROOT / "models/jepa_sec_micro_open_weights_v1.json")
+        self.assertTrue(eng.verification["verified"])
+        bad_w = build_default_jepa_sec_weights()
+        bad_w["b_ctx"][0] = 9.99
+        with self.assertRaises(ValueError):
+            verify_jepa_weights(bad_w)
+
+        # 3. Clean benign traffic (including high-volume n=1000..10^6 — H3!) -> NORMAL; attack burst -> ANOMALY
+        for n_clean in (40, 1000, 100_000):
+            clean_rep = {"total_events": n_clean, "allowed": n_clean, "dropped": 0, "malformed_lines": 0, "drop_reasons": {}}
+            s_c = eng.score_telemetry_report(clean_rep)
+            self.assertEqual(s_c["verdict"], "NORMAL_LATENT_MANIFOLD", f"False positive on clean n={n_clean}: {s_c}")
+            self.assertFalse(s_c["recommend_crowd_share"])
+
+        clean_rep = {"total_events": 40, "allowed": 40, "dropped": 0, "malformed_lines": 0, "drop_reasons": {}}
+        atk_rep = {
+            "total_events": 20, "allowed": 2, "dropped": 18, "malformed_lines": 0,
+            "drop_reasons": {"ForbiddenLegacyGroup": 8, "DuplicateTlsExtension": 6, "ForbiddenIkeDhGroup": 4},
+        }
+        s_clean = eng.score_telemetry_report(clean_rep)
+        s_atk = eng.score_telemetry_report(atk_rep)
+        self.assertIn(s_atk["verdict"], ("ELEVATED_ANOMALY", "CRITICAL_NOVEL_ANOMALY"))
+        self.assertTrue(s_atk["recommend_crowd_share"])
+        self.assertGreater(s_atk["prediction_energy"], s_clean["prediction_energy"])
+
+        # 4. H2 Regressions: reject negative counts, bool, drop_reasons with dropped=0, negative max_ema_drift_l2, NaN, post-init mutation
+        for bad_ema in (
+            {"total_events": 100, "dropped": -5, "malformed_lines": 0, "drop_reasons": {}},
+            {"total_events": True, "dropped": False, "malformed_lines": 0, "drop_reasons": {}},
+        ):
+            with self.assertRaises(ValueError):
+                eng.adapt_on_benign_window(bad_ema)
+        self.assertFalse(eng.adapt_on_benign_window({"total_events": 10, "dropped": 0, "malformed_lines": 0, "drop_reasons": {"ForbiddenLegacyGroup": 2}})["adapted"])
+        self.assertFalse(eng.adapt_on_benign_window({"total_events": 10, "dropped": 0, "malformed_lines": 0, "alert_level": "ELEVATED", "drop_reasons": {}})["adapted"])
+        # L2-M2: allowed=0 with total_events=100 MUST refuse EMA adaptation!
+        self.assertFalse(eng.adapt_on_benign_window({"total_events": 100, "allowed": 0, "dropped": 0, "malformed_lines": 0, "drop_reasons": {}})["adapted"])
+
+        bad_drift = build_default_jepa_sec_weights()
+        bad_drift["max_ema_drift_l2"] = -10.0
+        bad_drift["weights_sha256"] = __import__("socrate_crypto.jepa_sec_gwaya", fromlist=["compute_weights_sha256"]).compute_weights_sha256(bad_drift)
+        with self.assertRaises(ValueError):
+            verify_jepa_weights(bad_drift)
+
+        with self.assertRaises(ValueError):
+            eng.encode_context([float("nan")] * 8)
+
+        # Post-init deep copy isolation
+        w_mut = build_default_jepa_sec_weights()
+        eng_iso = JepaSecTinyEngine(w_mut)
+        w_mut["elevated_energy_threshold"] = 99999.0
+        self.assertEqual(eng_iso.score_telemetry_report(atk_rep)["thresholds"]["elevated"], 0.18)
+
+        # Benign EMA adapts & clamps cleanly on n=1000 clean traffic too (H3!)
+        r_refuse = eng.adapt_on_benign_window(atk_rep)
+        self.assertFalse(r_refuse["adapted"])
+        r_ok = eng.adapt_on_benign_window({"total_events": 1000, "allowed": 1000, "dropped": 0, "malformed_lines": 0, "drop_reasons": {}})
+        self.assertTrue(r_ok["adapted"])
+        self.assertLessEqual(r_ok["current_ema_drift_l2"], r_ok["max_ema_drift_l2"])
+        eng.rollback_to_signed_baseline()
+        self.assertEqual(eng.score_telemetry_report(clean_rep)["ema_updates_applied"], 0)
+
+    def test_crowd_shield_zero_pii_anti_poisoning_quorum_and_gui_api(self) -> None:
+        import threading
+        import urllib.request
+        from socrate_crypto.crowd_intel import (
+            aggregate_crowd_reports_into_feed,
+            anonymize_source_subnet,
+            build_github_issue_share_bundle,
+            build_sanitized_attack_report,
+            submit_report_to_github_issue,
+            verify_crowd_attack_report,
+        )
+        from socrate_crypto.shield_gui import create_shield_http_server
+        from socrate_crypto.threat_feed import build_default_threat_feed, load_threat_feed
+
+        # 1. Zero-PII report generation, high-entropy salt & IPv4-mapped IPv6 normalization (C1, C2, H6)
+        tel = {
+            "total_events": 12, "allowed": 2, "dropped": 10, "malformed_lines": 0,
+            "alert_level": "CRITICAL_ATTACK",
+            "drop_reasons": {"ForbiddenLegacyGroup": 6, "DuplicateTlsExtension": 4},
+        }
+        secret_salt = "high-entropy-salt-2026-secret-key"
+        # C2 / L2-M1: Public dates, ISO timestamps, whitespace & low-entropy salts MUST reject fail-closed!
+        for bad_salt in ("2026-12-08", "2026-12-08T21:54:35Z", " " * 20, "aaaaaaaaaaaaaaaaaaaa"):
+            with self.assertRaises(ValueError):
+                anonymize_source_subnet("203.0.113.42", bad_salt)
+            with self.assertRaises(ValueError):
+                build_sanitized_attack_report(tel, subnet_salt=bad_salt)
+        # L2-M2: Impossible calendar timestamp MUST fail closed!
+        bad_ts = json.loads(json.dumps(build_sanitized_attack_report(tel)))
+        bad_ts["observed_utc"] = "9999-99-99T99:99:99Z"
+        with self.assertRaises(ValueError):
+            verify_crowd_attack_report(bad_ts)
+        self.assertEqual(
+            anonymize_source_subnet("203.0.113.42", secret_salt),
+            anonymize_source_subnet("::ffff:203.0.113.42", secret_salt),
+        )
+        # C1: Default omission of reporter_seed generates distinct per-node IDs (no global collapse)
+        rep_auto1 = build_sanitized_attack_report(tel)
+        rep_auto2 = build_sanitized_attack_report(tel)
+        self.assertNotEqual(rep_auto1["reporter_anon_id"], rep_auto2["reporter_anon_id"])
+        self.assertEqual(rep_auto1["epistemic_tier"], "COMMUNITY_TELEMETRY")
+
+        rep_a = build_sanitized_attack_report(tel, reporter_seed="sme-node-alpha-secret", subnet_salt=secret_salt, raw_source_ips=["203.0.113.42"])
+        rep_b = build_sanitized_attack_report(tel, reporter_seed="sme-node-beta-secret", subnet_salt=secret_salt, raw_source_ips=["198.51.100.7"])
+        self.assertNotIn("203.0.113.42", json.dumps(rep_a))
+        self.assertEqual(rep_a["attack_fingerprint"], rep_b["attack_fingerprint"])
+        self.assertNotEqual(rep_a["reporter_anon_id"], rep_b["reporter_anon_id"])
+
+        # 2. C2/C3/H4/H5 Regressions: case/alias protected standards, raw IPv6, extra PII keys, repo traversal, markdown injection
+        for bad_std in ("NIST-P384", "nist-p384", "NIST-P384 ", "secp384r1", "X25519MLKEM768", "ML-KEM-1024", "tls-1.3"):
+            poison = json.loads(json.dumps(rep_a))
+            poison["affected_standards"] = [bad_std]
+            with self.assertRaises(ValueError, msg=f"Should block protected standard {bad_std!r}"):
+                verify_crowd_attack_report(poison)
+
+        for bad_mut in (
+            {"anonymized_source_buckets": ["203.0.113.42"]},
+            {"anonymized_source_buckets": ["2001:db8:85a3::8a2e:370:7334"]},
+            {"extra_pii": "alice@corp.example"},
+            {"jepa_sec_verdict": "NORMAL` <img src=x> `"},
+            {"jepa_sec_prediction_energy": 1e300},
+        ):
+            mut = json.loads(json.dumps(rep_a))
+            mut.update(bad_mut)
+            with self.assertRaises(ValueError):
+                verify_crowd_attack_report(mut)
+
+        for bad_slug in ("../..", "owner/..", "../user", "owner/repo/extra"):
+            with self.assertRaises(ValueError):
+                build_github_issue_share_bundle(rep_a, repo_slug=bad_slug)
+
+        # Opt-in publish guardrail: refuses remote POST without confirm_publish=True
+        with self.assertRaises(ValueError):
+            submit_report_to_github_issue(rep_a, github_token="ghp_dummy_token_12345", confirm_publish=False)
+
+        # 3. Byzantine Quorum & H1 Majority/Median Defense: 1 rogue CRITICAL/B5 cannot override 2 honest HIGH/B1!
+        with tempfile.TemporaryDirectory() as td:
+            t = Path(td)
+            feed_p = t / "feed.json"
+            feed_p.write_text(json.dumps(build_default_threat_feed(), indent=2) + "\n", encoding="utf-8")
+            rdir = t / "reports"
+            rdir.mkdir()
+            (rdir / "a.json").write_text(json.dumps(rep_a), encoding="utf-8")
+
+            q1 = aggregate_crowd_reports_into_feed(rdir, feed_p, min_quorum=2, write_update=True)
+            self.assertEqual(q1["promoted_count"], 0)
+            self.assertFalse(q1["feed_updated"])
+
+            # Duplicate from SAME reporter ignored (doesn't inflate drops or reach quorum)
+            (rdir / "a_dup.json").write_text(json.dumps(rep_a), encoding="utf-8")
+            q1b = aggregate_crowd_reports_into_feed(rdir, feed_p, min_quorum=2, write_update=True)
+            self.assertEqual(q1b["promoted_count"], 0)
+            self.assertEqual(q1b["duplicate_reporter_files_ignored"], 1)
+
+            (rdir / "b.json").write_text(json.dumps(rep_b), encoding="utf-8")
+            q2 = aggregate_crowd_reports_into_feed(rdir, feed_p, min_quorum=2, write_update=True)
+            self.assertEqual(q2["promoted_count"], 1)
+            self.assertTrue(q2["feed_updated"])
+            updated_doc, updated_sum = load_threat_feed(feed_p)
+            self.assertTrue(updated_sum["verified"])
+            crowd_entries = [e for e in updated_doc["entries"] if e["id"].startswith("CS-CROWD-")]
+            self.assertEqual(len(crowd_entries), 1)
+            self.assertEqual(crowd_entries[0]["epistemic_tier"], "COMMUNITY_TELEMETRY")
+
+        # 4. Live GUI endpoints (/api/ai-models & POST /api/crowd/prepare-report)
+        # M2: Demo-only GUI MUST refuse sharing DEMO_SAMPLE (400); Live telemetry GUI succeeds (200)!
+        bundle = build_github_issue_share_bundle(rep_a)
+        self.assertIn("https://github.com/", bundle["github_new_issue_url"])
+        self.assertLessEqual(len(bundle["github_new_issue_url"]), 7500)
+
+        with tempfile.TemporaryDirectory() as td_gui:
+            live_log = Path(td_gui) / "events.jsonl"
+            live_log.write_text(
+                '{"ts":1,"proto":"tls","verdict":"DROP","reason":"ForbiddenLegacyGroup"}\n'
+                '{"ts":2,"proto":"tls","verdict":"DROP","reason":"DuplicateTlsExtension"}\n',
+                encoding="utf-8",
+            )
+            srv_demo = create_shield_http_server(host="127.0.0.1", port=0)
+            p_demo = srv_demo.server_address[1]
+            th_d = threading.Thread(target=srv_demo.serve_forever, daemon=True)
+            th_d.start()
+            try:
+                import urllib.error
+                req_d = urllib.request.Request(
+                    f"http://127.0.0.1:{p_demo}/api/crowd/prepare-report",
+                    data=b"{}",
+                    headers={"Content-Type": "application/json", "X-CryptoShield-Request": "1"},
+                    method="POST",
+                )
+                with self.assertRaises(urllib.error.HTTPError) as ctx_demo:
+                    urllib.request.urlopen(req_d, timeout=5)
+                self.assertEqual(ctx_demo.exception.code, 400)
+            finally:
+                srv_demo.shutdown(); srv_demo.server_close(); th_d.join(timeout=3)
+
+            srv = create_shield_http_server(host="127.0.0.1", port=0, telemetry_log=live_log)
+            port = srv.server_address[1]
+            th = threading.Thread(target=srv.serve_forever, daemon=True)
+            th.start()
+            base = f"http://127.0.0.1:{port}"
+            try:
+                with urllib.request.urlopen(base + "/api/ai-models", timeout=5) as r:
+                    ai = json.loads(r.read().decode("utf-8"))
+                    self.assertEqual(len(ai["models"]), 4)
+                    self.assertIn("prediction_energy", ai["live_jepa_sec"])
+
+                req_c = urllib.request.Request(
+                    base + "/api/crowd/prepare-report",
+                    data=b"{}",
+                    headers={"Content-Type": "application/json", "X-CryptoShield-Request": "1"},
+                    method="POST",
+                )
+                with urllib.request.urlopen(req_c, timeout=5) as r:
+                    cr = json.loads(r.read().decode("utf-8"))
+                    self.assertTrue(cr["opt_in_only"])
+                    self.assertEqual(cr["report"]["epistemic_tier"], "COMMUNITY_TELEMETRY")
+                    self.assertEqual(cr["report"]["privacy_guarantee"], "ZERO_PII_ZERO_RAW_IPS_ZERO_PAYLOADS")
+            finally:
+                srv.shutdown()
+                srv.server_close()
+                th.join(timeout=3)
+
+
 class TestSkillSelftests(unittest.TestCase):
     """Run every Antigravity skill helper script's --selftest cleanly."""
 
