@@ -2010,6 +2010,309 @@ class TestStandardAlgorithmMatcher(unittest.TestCase):
         self.assertEqual(p_bad_ws.returncode, 2)
 
 
+class TestShieldGuiAndThreatFeed(unittest.TestCase):
+    """Verify v1.3.0 Turnkey SME/OSS Web GUI, Updatable Threat-Intel Feed & Quickstart Security."""
+
+    def test_threat_feed_integrity_hmac_anti_rollback_and_ssrf(self) -> None:
+        from socrate_crypto.threat_feed import (
+            _validate_public_https_url,
+            apply_threat_feed_update,
+            build_default_threat_feed,
+            correlate_telemetry_with_feed,
+            load_threat_feed,
+            seal_threat_feed,
+            verify_threat_feed,
+        )
+
+        # 1. Committed feeds/cryptoshield_threat_feed_v1.json MUST verify cleanly
+        doc, summary = load_threat_feed(ROOT / "feeds/cryptoshield_threat_feed_v1.json")
+        self.assertTrue(summary["verified"])
+        self.assertGreaterEqual(summary["entry_count"], 10)
+        self.assertIn("AI_MATH_DISCOVERY", summary["categories"])
+        self.assertIn("LEAK_OR_BREACH", summary["categories"])
+        self.assertIn("WIRE_ATTACK_SIGNATURE", summary["categories"])
+
+        # 2. Tampering MUST fail SHA-256 check
+        tampered = json.loads(json.dumps(doc))
+        tampered["entries"][0]["severity"] = "LOW"
+        with self.assertRaises(ValueError):
+            verify_threat_feed(tampered)
+
+        # 3. HMAC-SHA384 signing & monotonic anti-rollback persistence
+        key = b"K" * 48
+        with tempfile.TemporaryDirectory() as td:
+            dest = Path(td) / "active_feed.json"
+            v1 = seal_threat_feed(build_default_threat_feed(), hmac_key=key)
+            r1 = apply_threat_feed_update(v1, dest, hmac_key=key)
+            self.assertTrue(r1["updated"])
+            self.assertTrue(r1["hmac_verified"])
+
+            # Unsigned or forged HMAC MUST reject when operator hmac_key is set
+            with self.assertRaises(ValueError):
+                apply_threat_feed_update(build_default_threat_feed(), dest, hmac_key=key)
+
+            # Higher sequence number succeeds; lower sequence number MUST fail anti-rollback!
+            v2_raw = json.loads(json.dumps(v1))
+            v2_raw["sequence_number"] = int(v1["sequence_number"]) + 1
+            v2 = seal_threat_feed(v2_raw, hmac_key=key)
+            r2 = apply_threat_feed_update(v2, dest, hmac_key=key)
+            self.assertEqual(r2["new_sequence"], v2["sequence_number"])
+
+            with self.assertRaises(ValueError):
+                apply_threat_feed_update(v1, dest, hmac_key=key)
+
+        # 4. SSRF protection (H1 / L2-M2): scheme, loopback, metadata, RFC1918, NAT64, multicast, creds, port 0, control chars & spaces
+        from socrate_crypto.threat_feed import _format_http_host_header, _is_strictly_public_ip, strict_json_loads
+        import ipaddress as _ipaddr
+        self.assertEqual(_format_http_host_header("2606:4700:4700::1111", 8443), "[2606:4700:4700::1111]:8443")
+        self.assertEqual(_format_http_host_header("2606:4700:4700::1111", 443), "[2606:4700:4700::1111]")
+        for bad_ip in ("127.0.0.1", "10.0.0.1", "169.254.169.254", "224.0.0.1", "ff0e::1", "64:ff9b::127.0.0.1", "64:ff9b::169.254.169.254", "::ffff:127.0.0.1"):
+            self.assertFalse(_is_strictly_public_ip(_ipaddr.ip_address(bad_ip)), f"Should block {bad_ip}")
+        self.assertTrue(_is_strictly_public_ip(_ipaddr.ip_address("1.1.1.1")))
+        for bad_url in (
+            "http://example.com/feed.json",
+            "file:///etc/passwd",
+            "https://127.0.0.1/feed.json",
+            "https://169.254.169.254/latest/meta-data/",
+            "https://10.0.0.1/feed.json",
+            "https://[64:ff9b::127.0.0.1]/feed.json",
+            "https://user:pass@example.com/feed.json",
+            "https://1.1.1.1:0/feed.json",
+            "https://1.1.1.1/feed.json\r\nX-Evil: 1",
+            "https://1.1.1.1/foo bar",
+        ):
+            with self.assertRaises(ValueError):
+                _validate_public_https_url(bad_url)
+
+        # M3: Strict RFC 8259 JSON rejects NaN/Infinity & lone UTF-16 surrogates
+        for bad_json in ('{"a": NaN}', '{"a": Infinity}', '{"a": "\\uD800"}'):
+            with self.assertRaises(ValueError):
+                strict_json_loads(bad_json)
+
+        # H4: Same-sequence content substitution & feed_id swap MUST reject!
+        same_seq_mut = json.loads(json.dumps(doc))
+        same_seq_mut["entries"] = same_seq_mut["entries"][:1]
+        same_seq_mut = seal_threat_feed(same_seq_mut)
+        with self.assertRaises(ValueError):
+            verify_threat_feed(same_seq_mut, current_sequence=doc["sequence_number"], current_sha256=doc["feed_sha256"])
+
+        swap_fid = json.loads(json.dumps(doc))
+        swap_fid["feed_id"] = "attacker-feed"
+        swap_fid["sequence_number"] += 5
+        swap_fid = seal_threat_feed(swap_fid)
+        with self.assertRaises(ValueError):
+            verify_threat_feed(swap_fid, current_sequence=doc["sequence_number"], expected_feed_id=doc["feed_id"])
+
+        # M1: CLI threat-feed --verify on missing file MUST fail closed (exit 2)!
+        p_miss = subprocess.run(
+            [sys.executable, "-m", "socrate_crypto.cli", "threat-feed", "--feed", "/tmp/nonexistent_cs_feed_999.json", "--verify"],
+            capture_output=True, text=True, env={"PYTHONPATH": str(ROOT / "src")},
+        )
+        self.assertEqual(p_miss.returncode, 2)
+
+        # C1: Zero-dependency stdlib startup check (simulate numpy unavailable!)
+        p_nonp = subprocess.run(
+            [sys.executable, "-c", "import sys; sys.modules['numpy'] = None; import socrate_crypto.cli, socrate_crypto.shield_gui, socrate_crypto.threat_feed; print('ZERO_NUMPY_OK')"],
+            capture_output=True, text=True, env={"PYTHONPATH": str(ROOT / "src")}, check=True,
+        )
+        self.assertIn("ZERO_NUMPY_OK", p_nonp.stdout)
+
+        # 5. H3/L2: Telemetry correlation reads `drop_reasons` (exact match, ignores bool) and returns live alerts!
+        corr = correlate_telemetry_with_feed(
+            {"drop_reasons": {"ForbiddenLegacyGroup": 4, "ForbiddenIkeDhGroup": 2, "MalformedPacket": True}},
+            doc,
+        )
+        self.assertGreaterEqual(len(corr), 2)
+        self.assertTrue(any(c["feed_entry_id"] == "CS-POL-2026-007" for c in corr))
+        self.assertFalse(any(c["feed_entry_id"] == "CS-ATK-2026-009" for c in corr))
+
+    def test_shield_gui_live_http_csp_csrf_auth_and_feed_update(self) -> None:
+        import threading
+        import urllib.error
+        import urllib.request
+        from socrate_crypto.shield_gui import APP_JS, create_shield_http_server
+        from socrate_crypto.threat_feed import build_default_threat_feed, seal_threat_feed
+
+        # Zero innerHTML in frontend JS (immune to DOM XSS)
+        self.assertNotIn("innerHTML", APP_JS)
+
+        # Off-loopback binding OR weak/empty auth_token even on loopback MUST fail closed! (H5)
+        with self.assertRaises(ValueError):
+            create_shield_http_server(host="0.0.0.0", port=0)
+        with self.assertRaises(ValueError):
+            create_shield_http_server(host="0.0.0.0", port=0, auth_token="too-short")
+        with self.assertRaises(ValueError):
+            create_shield_http_server(host="127.0.0.1", port=0, auth_token="")
+        with self.assertRaises(ValueError):
+            create_shield_http_server(host="127.0.0.1", port=0, auth_token="short")
+
+        with tempfile.TemporaryDirectory() as td:
+            t = Path(td)
+            proj = t / "sme_app"
+            proj.mkdir()
+            (proj / "nginx.conf").write_text("ssl_protocols TLSv1.2;\nssl_ecdh_curve prime256v1;\n", encoding="utf-8")
+            feed_file = t / "feed.json"
+            token = "S" * 32
+
+            srv = create_shield_http_server(
+                host="127.0.0.1",
+                port=0,
+                scan_dir=proj,
+                feed_path=feed_file,
+                auth_token=token,
+            )
+            port = srv.server_address[1]
+            th = threading.Thread(target=srv.serve_forever, daemon=True)
+            th.start()
+            base = f"http://127.0.0.1:{port}"
+            try:
+                # 1. Static HTML/CSS/JS served with strict CSP (zero unsafe-inline!)
+                with urllib.request.urlopen(base + "/", timeout=5) as resp:
+                    csp = resp.headers.get("Content-Security-Policy", "")
+                    self.assertIn("default-src 'none'", csp)
+                    self.assertNotIn("unsafe-inline", csp)
+                    self.assertEqual(resp.headers.get("X-Frame-Options"), "DENY")
+                    self.assertIn(b"SocrateAI CryptoShield", resp.read())
+
+                # 2. Auth enforcement: missing Bearer token -> 401
+                with self.assertRaises(urllib.error.HTTPError) as ctx_401:
+                    urllib.request.urlopen(base + "/api/overview", timeout=5)
+                self.assertEqual(ctx_401.exception.code, 401)
+
+                # 3. Authorized GET /api/overview (verify H3 live correlated_feed_alerts > 0 & dropped > 0!), /api/standards
+                auth_h = {"Authorization": f"Bearer {token}"}
+                with urllib.request.urlopen(urllib.request.Request(base + "/api/overview", headers=auth_h), timeout=5) as r:
+                    ov = json.loads(r.read().decode("utf-8"))
+                    self.assertEqual(ov["scan_summary"]["p0_findings"], 2)
+                    self.assertGreater(ov["threat_feed"]["entry_count"], 5)
+                    self.assertGreater(ov["telemetry"]["report"]["dropped"], 0)
+                    self.assertGreater(len(ov["telemetry"]["correlated_feed_alerts"]), 0)
+
+                # H2: DNS-rebinding Host header MUST be rejected (403) even on GET /!
+                import http.client
+                conn_rebind = http.client.HTTPConnection("127.0.0.1", port, timeout=5)
+                conn_rebind.request("GET", "/api/overview", headers={"Host": f"evil.example:{port}", **auth_h})
+                resp_rebind = conn_rebind.getresponse()
+                self.assertEqual(resp_rebind.status, 403)
+                conn_rebind.close()
+
+                # L1: Transfer-Encoding smuggling attempt MUST be rejected (400) & 405 error has CSP JSON!
+                conn_smug = http.client.HTTPConnection("127.0.0.1", port, timeout=5)
+                conn_smug.request("POST", "/api/scan/refresh", body=b"{}", headers={**auth_h, "X-CryptoShield-Request": "1", "Transfer-Encoding": "chunked"})
+                self.assertEqual(conn_smug.getresponse().status, 400)
+                conn_smug.close()
+
+                conn_405 = http.client.HTTPConnection("127.0.0.1", port, timeout=5)
+                conn_405.request("DELETE", "/api/overview", headers=auth_h)
+                r405 = conn_405.getresponse()
+                self.assertEqual(r405.status, 501)
+                self.assertIn("default-src 'none'", r405.getheader("Content-Security-Policy", ""))
+                conn_405.close()
+
+                # L2-M1: ISO-8859-1 non-ASCII digit '\xb2' ('²') in Content-Length MUST return 400 (never crash!)
+                import socket as _sock
+                with _sock.create_connection(("127.0.0.1", port), timeout=5) as s_badcl:
+                    s_badcl.sendall(
+                        f"POST /api/scan/refresh HTTP/1.1\r\nHost: 127.0.0.1:{port}\r\n"
+                        f"Authorization: Bearer {token}\r\nX-CryptoShield-Request: 1\r\n"
+                        f"Content-Length: ".encode("ascii") + b"\xb2\r\n\r\n"
+                    )
+                    resp_badcl = s_badcl.recv(512)
+                    self.assertIn(b"400 Bad Request", resp_badcl)
+
+                # H4: First-boot rollback to seq=1 on fresh feed_path MUST be rejected (400)!
+                rb1_raw = build_default_threat_feed()
+                rb1_raw["sequence_number"] = 1
+                rb1 = seal_threat_feed(rb1_raw)
+                req_rb1 = urllib.request.Request(
+                    base + "/api/threat-feed/update",
+                    data=json.dumps(rb1).encode("utf-8"),
+                    headers={**auth_h, "Content-Type": "application/json", "X-CryptoShield-Request": "1"},
+                    method="POST",
+                )
+                with self.assertRaises(urllib.error.HTTPError) as ctx_rb1:
+                    urllib.request.urlopen(req_rb1, timeout=5)
+                self.assertEqual(ctx_rb1.exception.code, 400)
+
+                with urllib.request.urlopen(urllib.request.Request(base + "/api/standards?q=0x0017", headers=auth_h), timeout=5) as r:
+                    st = json.loads(r.read().decode("utf-8"))
+                    self.assertTrue(st["matched"])
+                    self.assertEqual(st["match"]["canonical_name"], "NIST-P256")
+
+                # 4. CSRF defense: POST without X-CryptoShield-Request -> 403
+                bad_post = urllib.request.Request(
+                    base + "/api/scan/refresh",
+                    data=b"{}",
+                    headers={**auth_h, "Content-Type": "application/json"},
+                    method="POST",
+                )
+                with self.assertRaises(urllib.error.HTTPError) as ctx_403:
+                    urllib.request.urlopen(bad_post, timeout=5)
+                self.assertEqual(ctx_403.exception.code, 403)
+
+                # Cross-origin POST -> 403
+                xorig_post = urllib.request.Request(
+                    base + "/api/scan/refresh",
+                    data=b"{}",
+                    headers={**auth_h, "Content-Type": "application/json", "X-CryptoShield-Request": "1", "Origin": "https://evil.example"},
+                    method="POST",
+                )
+                with self.assertRaises(urllib.error.HTTPError) as ctx_xo:
+                    urllib.request.urlopen(xorig_post, timeout=5)
+                self.assertEqual(ctx_xo.exception.code, 403)
+
+                # 5. Live POST /api/cbom/check & /api/threat-feed/update (valid + anti-rollback rejected)
+                cbom_body = (ROOT / "reports/wave1_sample_cbom.json").read_bytes()
+                req_cbom = urllib.request.Request(
+                    base + "/api/cbom/check",
+                    data=cbom_body,
+                    headers={**auth_h, "Content-Type": "application/json", "X-CryptoShield-Request": "1"},
+                    method="POST",
+                )
+                with urllib.request.urlopen(req_cbom, timeout=5) as r:
+                    cb_res = json.loads(r.read().decode("utf-8"))
+                    self.assertTrue(cb_res["action_required"])
+                    self.assertEqual(cb_res["matched_count"], 5)
+
+                new_feed = build_default_threat_feed()
+                new_feed["sequence_number"] += 10
+                sealed_new = seal_threat_feed(new_feed)
+                req_upd = urllib.request.Request(
+                    base + "/api/threat-feed/update",
+                    data=json.dumps(sealed_new).encode("utf-8"),
+                    headers={**auth_h, "Content-Type": "application/json", "X-CryptoShield-Request": "1"},
+                    method="POST",
+                )
+                with urllib.request.urlopen(req_upd, timeout=5) as r:
+                    upd_res = json.loads(r.read().decode("utf-8"))
+                    self.assertTrue(upd_res["updated"])
+                    self.assertTrue(upd_res["persisted"])
+                    self.assertEqual(upd_res["new_sequence"], sealed_new["sequence_number"])
+
+                # Anti-rollback via HTTP POST -> 400
+                stale_feed = build_default_threat_feed()
+                req_stale = urllib.request.Request(
+                    base + "/api/threat-feed/update",
+                    data=json.dumps(stale_feed).encode("utf-8"),
+                    headers={**auth_h, "Content-Type": "application/json", "X-CryptoShield-Request": "1"},
+                    method="POST",
+                )
+                with self.assertRaises(urllib.error.HTTPError) as ctx_rb:
+                    urllib.request.urlopen(req_stale, timeout=5)
+                self.assertEqual(ctx_rb.exception.code, 400)
+            finally:
+                srv.shutdown()
+                srv.server_close()
+                th.join(timeout=3)
+
+        # 6. Verify turnkey quickstart script preflight mode
+        proc = subprocess.run(
+            ["bash", str(ROOT / "deploy/shield_quickstart.sh"), "--check-only"],
+            capture_output=True, text=True, check=True,
+        )
+        self.assertIn("SHIELD_QUICKSTART_PREFLIGHT: PASS", proc.stdout)
+
+
 class TestSkillSelftests(unittest.TestCase):
     """Run every Antigravity skill helper script's --selftest cleanly."""
 

@@ -12,7 +12,8 @@ RUN cargo test --manifest-path runux_kernel/Cargo.toml --release \
 FROM debian:bookworm-slim
 RUN apt-get update && apt-get install -y --no-install-recommends curl ca-certificates \
  && rm -rf /var/lib/apt/lists/* \
- && groupadd --gid 65532 runux && useradd --uid 65532 --gid 65532 --no-create-home --shell /usr/sbin/nologin runux
+ && groupadd --gid 65532 runux && useradd --uid 65532 --gid 65532 --no-create-home --shell /usr/sbin/nologin runux \
+ && mkdir -p /var/log/runux-crypto-fw && chown 65532:65532 /var/log/runux-crypto-fw && chmod 0755 /var/log/runux-crypto-fw
 COPY --from=builder /build/runux_kernel/target/release/runux-crypto-fw /usr/local/bin/runux-crypto-fw
 USER 65532:65532
 EXPOSE 8443/tcp 8500/udp 8080/tcp

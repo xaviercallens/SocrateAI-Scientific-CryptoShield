@@ -13,8 +13,6 @@ from __future__ import annotations
 import math
 from typing import Any, Dict, List, Tuple
 
-import numpy as np
-
 # Exact systematic generator matrix G = [I_12 | B] matching lean/GolayLeechReconciliation.lean
 GOLAY_G_ROWS: Tuple[int, ...] = (
     0x800DC5,
@@ -112,8 +110,10 @@ def golay24_decode(word24: int) -> Tuple[int, int, int]:
 MAX_E8_COORD: float = float(1 << 50)
 
 
-def _nearest_d8(x: np.ndarray) -> np.ndarray:
+def _nearest_d8(x: Any) -> Any:
     """Conway-Sloane O(8) exact nearest lattice point in D_8 = {z in Z^8 : sum(z) even}."""
+    import numpy as np
+
     z = np.rint(x).astype(np.int64)
     if int(np.sum(z)) % 2 != 0:
         # Flip the coordinate furthest from its rounded integer in the direction of x
@@ -123,12 +123,14 @@ def _nearest_d8(x: np.ndarray) -> np.ndarray:
     return z
 
 
-def e8_nearest_point(x: np.ndarray) -> np.ndarray:
+def e8_nearest_point(x: Any) -> Any:
     """Conway-Sloane (1982) exact O(8) nearest-point Voronoi quantizer for E_8 = D_8 U (D_8 + 1/2).
 
     Returns a float64 vector u in E_8 (equivalently 2*u in 2*E_8 subset Z^8).
     Rejects non-8D, non-finite, or |x_i| > 2^50 inputs to prevent int64 overflow & ULP loss.
     """
+    import numpy as np
+
     arr = np.asarray(x, dtype=np.float64)
     if arr.shape != (8,) or not np.all(np.isfinite(arr)):
         raise ValueError("Input vector must be finite float64 of shape (8,)")
@@ -143,6 +145,8 @@ def e8_nearest_point(x: np.ndarray) -> np.ndarray:
 
 def is_in_e8(u: Any) -> bool:
     """Verify u in E_8 <=> v = 2*u in Z^8 has uniform coordinate parity and sum(v) % 4 == 0."""
+    import numpy as np
+
     try:
         arr = np.asarray(u, dtype=np.float64)
     except (TypeError, ValueError):
@@ -175,6 +179,8 @@ def benchmark_e8_and_golay_reconciliation(
     """
     if trials < 1 or not math.isfinite(noise_sigma) or noise_sigma < 0.0:
         raise ValueError("trials must be >= 1 and noise_sigma must be finite >= 0")
+
+    import numpy as np
 
     rng = np.random.default_rng(seed)
 

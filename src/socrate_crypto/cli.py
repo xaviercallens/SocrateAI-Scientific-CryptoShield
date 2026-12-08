@@ -14,6 +14,7 @@ from __future__ import annotations
 
 import argparse
 import json
+import os
 import subprocess
 import sys
 from dataclasses import asdict
@@ -49,11 +50,21 @@ from .quantum_models import (
 from .risk_engine import rank_all_curves, to_markdown_table
 from .runux_policy import generate_wave3_patch_kit
 from .secp256k1_custody import audit_secp256k1_custody_file
+from .shield_gui import create_shield_http_server
 from .standard_matcher import (
     match_cbom_to_plan_b,
     match_standard_algorithm,
     propose_standard_migration_matrix,
     standard_matrix_to_markdown,
+)
+from .threat_feed import (
+    MAX_FEED_BYTES,
+    apply_threat_feed_update,
+    build_default_threat_feed,
+    fetch_and_apply_remote_feed,
+    load_threat_feed,
+    read_regular_file_bounded,
+    strict_json_loads,
 )
 from .tls_pki_auditor import audit_config_directory, audit_pem_chain
 
@@ -323,6 +334,30 @@ def main(argv: Optional[List[str]] = None) -> int:
     p_std.add_argument("--workstream", help="Filter Plan B standard matrix by workstream (B1, B2, B3, B4, B5, COMPLIANT).")
     p_std.add_argument("--json", action="store_true", help="Output machine-readable JSON.")
 
+    p_gui = sub.add_parser(
+        "shield-gui",
+        help="Turnkey SME/OSS Web GUI (v1.3.0): Intelligent Firewall Alerts, Plan B Risk Scan, 42-Profile Matcher & Updatable Threat Feed.",
+    )
+    p_gui.add_argument("--host", default="127.0.0.1", help="Bind host (default: 127.0.0.1; non-loopback requires --auth-token-env).")
+    p_gui.add_argument("--port", type=int, default=8484, help="HTTP port (default: 8484).")
+    p_gui.add_argument("--scan-dir", type=Path, help="Read-only repository/config directory to diagnose inside the GUI.")
+    p_gui.add_argument("--telemetry-log", type=Path, help="Path to runux-crypto-fw JSONL telemetry log for live wire alerts.")
+    p_gui.add_argument("--feed", type=Path, help="Path to active threat-intelligence feed JSON (read/updated atomically).")
+    p_gui.add_argument("--auth-token-env", help="Environment variable holding a >=24-char Bearer token (required off-loopback).")
+    p_gui.add_argument("--allowed-hosts", help="Comma-separated extra Host header values permitted for LAN/reverse-proxy access.")
+    p_gui.add_argument("--feed-hmac-env", help="Optional environment variable holding >=32-char HMAC-SHA384 feed verification secret.")
+
+    p_feed = sub.add_parser(
+        "threat-feed",
+        help="Updatable Threat-Intel Feed (v1.3.0): Verify, apply, fetch (HTTPS SSRF-hardened), or export CryptoShield threat feeds.",
+    )
+    p_feed.add_argument("--feed", type=Path, default=Path("feeds/cryptoshield_threat_feed_v1.json"), help="Active threat-feed JSON path.")
+    p_feed.add_argument("--verify", action="store_true", help="Verify schema, SHA-256 digest & epistemic tags of --feed.")
+    p_feed.add_argument("--apply", type=Path, help="Verify and atomically apply a local threat-feed JSON update onto --feed.")
+    p_feed.add_argument("--fetch-url", help="Fetch an HTTPS threat-feed JSON (SSRF-hardened, no redirects) and apply onto --feed.")
+    p_feed.add_argument("--export-default", type=Path, help="Write the built-in sealed default threat feed JSON to a file.")
+    p_feed.add_argument("--feed-hmac-env", help="Optional environment variable holding >=32-char HMAC-SHA384 feed verification secret.")
+
     args = parser.parse_args(argv)
 
     if args.command == "verify-seeds":
@@ -528,6 +563,83 @@ def main(argv: Optional[List[str]] = None) -> int:
             print(json.dumps(matrix, indent=2))
         else:
             print(standard_matrix_to_markdown(matrix))
+        return 0
+
+    if args.command == "threat-feed":
+        hmac_key: Optional[bytes] = None
+        if args.feed_hmac_env:
+            raw_k = os.environ.get(args.feed_hmac_env, "")
+            if len(raw_k.encode("utf-8")) < 32:
+                print(json.dumps({"error": f"Environment variable {args.feed_hmac_env} must contain >= 32 bytes"}, indent=2))
+                return 2
+            hmac_key = raw_k.encode("utf-8")
+        try:
+            if args.export_default is not None:
+                if args.export_default.is_symlink():
+                    raise ValueError(f"Refusing to overwrite symlink: {args.export_default}")
+                doc = build_default_threat_feed()
+                args.export_default.parent.mkdir(parents=True, exist_ok=True)
+                args.export_default.write_text(
+                    json.dumps(doc, indent=2, ensure_ascii=False, allow_nan=False) + "\n",
+                    encoding="utf-8",
+                )
+                print(json.dumps({"exported": str(args.export_default), "sequence_number": doc["sequence_number"], "feed_sha256": doc["feed_sha256"]}, indent=2))
+                return 0
+            if args.apply is not None:
+                raw_bytes = read_regular_file_bounded(args.apply, MAX_FEED_BYTES)
+                incoming = strict_json_loads(raw_bytes.decode("utf-8"))
+                receipt = apply_threat_feed_update(incoming, args.feed, hmac_key=hmac_key)
+                print(json.dumps(receipt, indent=2))
+                return 0
+            if args.fetch_url is not None:
+                receipt = fetch_and_apply_remote_feed(args.fetch_url, args.feed, hmac_key=hmac_key)
+                print(json.dumps(receipt, indent=2))
+                return 0
+            # M1: Always pass args.feed explicitly so missing files fail closed (exit 2)
+            _doc, summary = load_threat_feed(args.feed, hmac_key=hmac_key)
+            print(json.dumps(summary, indent=2))
+            return 0
+        except (OSError, ValueError, UnicodeDecodeError, RecursionError, json.JSONDecodeError) as exc:
+            print(json.dumps({"verified": False, "error": str(exc)}, indent=2))
+            return 2
+
+    if args.command == "shield-gui":
+        auth_token: Optional[str] = None
+        if args.auth_token_env:
+            auth_token = os.environ.get(args.auth_token_env, "")
+            if len(auth_token) < 24 or auth_token != auth_token.strip():
+                print(json.dumps({"server": "SocrateAI-CryptoShield-GUI", "error": f"Environment variable {args.auth_token_env} must contain a >= 24-char token without leading/trailing whitespace"}, indent=2))
+                return 2
+        hmac_key = None
+        if args.feed_hmac_env:
+            raw_k = os.environ.get(args.feed_hmac_env, "")
+            if len(raw_k.encode("utf-8")) < 32:
+                print(json.dumps({"error": f"Environment variable {args.feed_hmac_env} must contain >= 32 bytes"}, indent=2))
+                return 2
+            hmac_key = raw_k.encode("utf-8")
+        extra_hosts = [h.strip() for h in (args.allowed_hosts or "").split(",") if h.strip()]
+        try:
+            srv = create_shield_http_server(
+                host=args.host,
+                port=args.port,
+                scan_dir=args.scan_dir,
+                telemetry_log=args.telemetry_log,
+                feed_path=args.feed,
+                hmac_key=hmac_key,
+                auth_token=auth_token,
+                allowed_hosts=extra_hosts or None,
+            )
+        except (OSError, ValueError) as exc:
+            print(json.dumps({"server": "SocrateAI-CryptoShield-GUI", "error": str(exc)}, indent=2))
+            return 2
+        bound_host, bound_port = srv.server_address[:2]
+        print(f"SocrateAI CryptoShield Web GUI listening on http://{bound_host}:{bound_port} (Ctrl+C to stop)")
+        try:
+            srv.serve_forever()
+        except KeyboardInterrupt:
+            pass
+        finally:
+            srv.server_close()
         return 0
 
     return 2

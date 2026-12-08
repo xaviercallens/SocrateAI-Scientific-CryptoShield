@@ -25,8 +25,6 @@ from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any, Dict, List, Optional, Sequence, Tuple
 
-import numpy as np
-
 from .bn254_migration import audit_bn254_directory
 from .cbom import build_cyclonedx_cbom
 from .runux_policy import (
@@ -54,7 +52,9 @@ _LOCATION_LINE_RE = re.compile(r"^(.*):([0-9]+)$")
 # Pillar 4A: Dudect Welch's t-test Constant-Time Leakage Detector (ePrint 2016/1123)
 # ---------------------------------------------------------------------------
 
-def _validate_timing_trace(seq: Sequence[Any], label: str) -> np.ndarray:
+def _validate_timing_trace(seq: Sequence[Any], label: str) -> Any:
+    import numpy as np
+
     if isinstance(seq, (str, bytes)) or not hasattr(seq, "__len__"):
         raise ValueError(f"{label} must be a 1-D numeric sequence")
     cleaned: List[float] = []
@@ -84,6 +84,8 @@ def detect_timing_leakage_welch(
     """
     if isinstance(threshold, bool) or not isinstance(threshold, (int, float)) or not math.isfinite(threshold) or threshold <= 0.0:
         raise ValueError("threshold must be a finite positive number")
+    import numpy as np
+
     arr_a = _validate_timing_trace(class_a_ns, "class_a_ns")
     arr_b = _validate_timing_trace(class_b_ns, "class_b_ns")
 
@@ -423,6 +425,8 @@ def run_autoevolve_negative_controls(inject_blinding_fault: bool = False) -> Dic
         })
 
         # Control 5: Dudect Welch's t-test detects 50ns leak & passes constant-time null
+        import numpy as np
+
         rng = np.random.default_rng(20261208)
         base_a = rng.normal(1000.0, 5.0, size=200)
         base_b_ct = rng.normal(1000.0, 5.0, size=200)

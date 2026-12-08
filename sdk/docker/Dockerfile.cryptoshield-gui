@@ -1,0 +1,27 @@
+# Turnkey, zero-dependency hardened image for SocrateAI CryptoShield Web GUI & Risk Console
+# Note: Production deployments should pin base image SHA-256 digests (`@sha256:...`).
+FROM python:3.11-slim
+
+ENV PYTHONDONTWRITEBYTECODE=1 \
+    PYTHONUNBUFFERED=1 \
+    PYTHONPATH=/app/src
+
+RUN useradd --create-home --uid 10001 --shell /usr/sbin/nologin cryptoshield
+
+WORKDIR /app
+COPY --chown=cryptoshield:cryptoshield src/ /app/src/
+COPY --chown=cryptoshield:cryptoshield feeds/ /app/feeds/
+COPY --chown=cryptoshield:cryptoshield patches/ /app/patches/
+
+# Writable volume mount point for verified threat-feed updates; read-only telemetry mount point
+RUN mkdir -p /var/lib/cryptoshield /var/log/runux-crypto-fw && \
+    chown -R cryptoshield:cryptoshield /var/lib/cryptoshield /var/log/runux-crypto-fw
+
+USER cryptoshield
+EXPOSE 8484
+
+HEALTHCHECK --interval=20s --timeout=3s --start-period=5s --retries=3 \
+  CMD ["python3", "-c", "import urllib.request; r = urllib.request.urlopen('http://127.0.0.1:8484/', timeout=2); assert r.status == 200"]
+
+ENTRYPOINT ["python3", "-m", "socrate_crypto.cli", "shield-gui"]
+CMD ["--host", "127.0.0.1", "--port", "8484", "--feed", "/var/lib/cryptoshield/threat_feed.json", "--telemetry-log", "/var/log/runux-crypto-fw/events.jsonl"]
