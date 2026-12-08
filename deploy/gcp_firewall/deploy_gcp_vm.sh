@@ -13,6 +13,7 @@ PROJECT="${GCP_PROJECT:-$(gcloud config get-value project 2>/dev/null || echo 'Y
 ZONE="${GCP_ZONE:-us-central1-a}"
 VM_NAME="${GCP_VM_NAME:-runux-crypto-fw-vm}"
 MACHINE_TYPE="${GCP_MACHINE_TYPE:-e2-micro}"
+PROVISIONING_MODEL="${GCP_PROVISIONING_MODEL:-SPOT}"
 FW_RULE="allow-runux-crypto-fw-validation"
 APPLY=false
 
@@ -44,7 +45,7 @@ fi
 echo "=== SocrateAI RunuX Intelligent Firewall — Low-Cost GCP VM Plan ==="
 echo "  Project:      $PROJECT"
 echo "  Zone:         $ZONE"
-echo "  VM Name:      $VM_NAME ($MACHINE_TYPE, 10GB pd-standard, Debian 12)"
+echo "  VM Name:      $VM_NAME ($MACHINE_TYPE, $PROVISIONING_MODEL, 10GB pd-standard, Debian 12)"
 echo "  Source CIDR:  ${CALLER_IP}/32 (strict single-IP validation rule)"
 echo "  Binary:       $FW_BIN"
 echo "  Mode:         $([[ "$APPLY" == "true" ]] && echo 'APPLY (LIVE GCP MUTATION)' || echo 'DRY-RUN (no cloud changes)')"
@@ -54,7 +55,7 @@ if [[ "$APPLY" != "true" ]]; then
   echo "[DRY-RUN] Commands that will run with --apply:"
   echo "  1) cargo build --release --manifest-path patches/wave3/runux_kernel/Cargo.toml"
   echo "  2) gcloud compute firewall-rules create/update $FW_RULE --project=$PROJECT --target-tags=runux-crypto-fw --source-ranges=${CALLER_IP}/32 --allow=tcp:8443,udp:8500,tcp:8080"
-  echo "  3) gcloud compute instances create $VM_NAME --project=$PROJECT --zone=$ZONE --machine-type=$MACHINE_TYPE --image-family=debian-12 --image-project=debian-cloud --boot-disk-size=10GB --boot-disk-type=pd-standard --tags=runux-crypto-fw"
+  echo "  3) gcloud compute instances create $VM_NAME --project=$PROJECT --zone=$ZONE --machine-type=$MACHINE_TYPE --provisioning-model=$PROVISIONING_MODEL --instance-termination-action=STOP --image-family=debian-12 --image-project=debian-cloud --boot-disk-size=10GB --boot-disk-type=pd-standard --tags=runux-crypto-fw"
   echo "  4) gcloud compute scp $FW_BIN $SVC_FILE ${VM_NAME}:~/runux-stage/ --project=$PROJECT --zone=$ZONE"
   echo "  5) Install /usr/local/bin/runux-crypto-fw + hardened systemd services (DynamicUser=yes) + P-384 test backend on VM"
   echo ""
@@ -76,7 +77,8 @@ if gcloud compute firewall-rules describe "$FW_RULE" --project="$PROJECT" >/dev/
     --project="$PROJECT" \
     --rules=tcp:8443,udp:8500,tcp:8080 \
     --source-ranges="${CALLER_IP}/32" \
-    --target-tags=runux-crypto-fw
+    --target-tags=runux-crypto-fw \
+    --enable-logging
 else
   gcloud compute firewall-rules create "$FW_RULE" \
     --project="$PROJECT" \
@@ -86,7 +88,13 @@ else
     --action=ALLOW \
     --rules=tcp:8443,udp:8500,tcp:8080 \
     --source-ranges="${CALLER_IP}/32" \
-    --target-tags=runux-crypto-fw
+    --target-tags=runux-crypto-fw \
+    --enable-logging
+fi
+
+SPOT_ARGS=()
+if [[ "$PROVISIONING_MODEL" == "SPOT" ]]; then
+  SPOT_ARGS=(--provisioning-model=SPOT --instance-termination-action=STOP)
 fi
 
 gcloud compute instances describe "$VM_NAME" --project="$PROJECT" --zone="$ZONE" >/dev/null 2>&1 || \
@@ -94,6 +102,8 @@ gcloud compute instances describe "$VM_NAME" --project="$PROJECT" --zone="$ZONE"
     --project="$PROJECT" \
     --zone="$ZONE" \
     --machine-type="$MACHINE_TYPE" \
+    "${SPOT_ARGS[@]}" \
+    --shielded-secure-boot \
     --image-family=debian-12 \
     --image-project=debian-cloud \
     --boot-disk-size=10GB \
@@ -139,7 +149,7 @@ CERT_DIR="${STATE_DIRECTORY:-/var/lib/runux-test}"
 if [[ ! -f "$CERT_DIR/server.pem" ]]; then
   openssl ecparam -name secp384r1 -genkey -noout -out "$CERT_DIR/server.key"
   chmod 0600 "$CERT_DIR/server.key"
-  openssl req -new -x509 -key "$CERT_DIR/server.key" -out "$CERT_DIR/server.pem" -days 7 -subj "/CN=runux-gcp-e2-micro"
+  openssl req -new -x509 -sha384 -key "$CERT_DIR/server.key" -out "$CERT_DIR/server.pem" -days 7 -subj "/CN=runux-gcp-e2-micro"
 fi
 openssl s_server -accept 127.0.0.1:9443 -cert "$CERT_DIR/server.pem" -key "$CERT_DIR/server.key" -tls1_3 -groups P-384:P-256:X25519 -www >/dev/null 2>&1 &
 PID1=$!

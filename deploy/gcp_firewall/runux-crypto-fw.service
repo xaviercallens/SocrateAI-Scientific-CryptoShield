@@ -1,31 +1,44 @@
 [Unit]
-Description=RunuX NSA PP-26-4956 / RFC 8784 Intelligent Cryptographic Firewall
+Description=SocrateAI RunuX Zero-Unsafe Intelligent Cryptographic Firewall (NSA PP-26-4956 + RFC 8784)
 After=network-online.target
 Wants=network-online.target
 
 [Service]
 Type=simple
 DynamicUser=yes
+NoNewPrivileges=yes
+CapabilityBoundingSet=
+AmbientCapabilities=
+PrivateTmp=yes
+PrivateDevices=yes
+ProtectSystem=strict
+ProtectHome=yes
+ProtectKernelTunables=yes
+ProtectKernelModules=yes
+ProtectKernelLogs=yes
+ProtectControlGroups=yes
+ProtectClock=yes
+ProtectHostname=yes
+ProtectProc=invisible
+ProcSubset=pid
+RestrictNamespaces=yes
+RestrictRealtime=yes
+RestrictSUIDSGID=yes
+RestrictAddressFamilies=AF_INET AF_INET6
+LockPersonality=yes
+MemoryDenyWriteExecute=yes
+SystemCallFilter=@system-service
+SystemCallFilter=~@privileged @resources @mount @reboot @swap @clock @module @raw-io @obsolete
+SystemCallArchitectures=native
+UMask=0077
+MemoryMax=128M
+CPUQuota=50%
 ExecStart=/usr/local/bin/runux-crypto-fw \
   --tls-listen 0.0.0.0:8443 --tls-upstream 127.0.0.1:9443 \
   --ike-listen 0.0.0.0:8500 --ike-upstream 127.0.0.1:9500 \
   --health-listen 0.0.0.0:8080
 Restart=on-failure
-RestartSec=2s
-
-# Hardened Linux systemd sandbox (ideal for low-cost GCP e2-micro 1 GB RAM VM)
-NoNewPrivileges=yes
-ProtectSystem=strict
-ProtectHome=yes
-PrivateTmp=yes
-ProtectKernelTunables=yes
-ProtectKernelModules=yes
-ProtectControlGroups=yes
-RestrictNamespaces=yes
-LockPersonality=yes
-MemoryDenyWriteExecute=yes
-MemoryMax=128M
-CPUQuota=50%
+RestartSec=2
 
 [Install]
 WantedBy=multi-user.target

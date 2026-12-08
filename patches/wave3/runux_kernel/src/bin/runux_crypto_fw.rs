@@ -26,8 +26,10 @@ use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 const MAX_TLS_RECORD_LEN: usize = 16_384;
 const MAX_CONCURRENT_CONNS: usize = 256;
 const MAX_IKE_INFLIGHT: usize = 64;
+const MAX_HEALTH_CONNS: usize = 8;
 const IO_TIMEOUT: Duration = Duration::from_secs(5);
 const IKE_UPSTREAM_TIMEOUT: Duration = Duration::from_secs(1);
+const HEALTH_IO_TIMEOUT: Duration = Duration::from_secs(1);
 
 /// RFC 8446 §D.4 Middlebox Compatibility dummy ChangeCipherSpec record (6 bytes exact).
 const DUMMY_CCS_RECORD: [u8; 6] = [0x14, 0x03, 0x03, 0x00, 0x01, 0x01];
@@ -51,6 +53,7 @@ struct Metrics {
     ike_dropped: AtomicU64,
     active_conns: AtomicUsize,
     ike_inflight: AtomicUsize,
+    health_conns: AtomicUsize,
 }
 
 impl Metrics {
@@ -62,6 +65,7 @@ impl Metrics {
             ike_dropped: AtomicU64::new(0),
             active_conns: AtomicUsize::new(0),
             ike_inflight: AtomicUsize::new(0),
+            health_conns: AtomicUsize::new(0),
         }
     }
 }
@@ -77,6 +81,13 @@ struct IkeInflightGuard(Arc<Metrics>);
 impl Drop for IkeInflightGuard {
     fn drop(&mut self) {
         self.0.ike_inflight.fetch_sub(1, Ordering::AcqRel);
+    }
+}
+
+struct HealthConnGuard(Arc<Metrics>);
+impl Drop for HealthConnGuard {
+    fn drop(&mut self) {
+        self.0.health_conns.fetch_sub(1, Ordering::AcqRel);
     }
 }
 
@@ -189,6 +200,18 @@ fn handle_tls_client(
         metrics.tls_dropped.fetch_add(1, Ordering::Relaxed);
         log_event("tls", "client", peer, "DROP", &format!("{:?}", ch_dec.reason));
         return;
+    }
+
+    // Reject pipelined/coalesced trailing client records before ServerHello (LIVE-RT-M1; blocks 0-RTT/smuggling)
+    if client.set_nonblocking(true).is_ok() {
+        let mut peek_byte = [0u8; 1];
+        let has_pipelined = matches!(client.peek(&mut peek_byte), Ok(n) if n > 0);
+        let _ = client.set_nonblocking(false);
+        if has_pipelined {
+            metrics.tls_dropped.fetch_add(1, Ordering::Relaxed);
+            log_event("tls", "client", peer, "DROP", "UNEXPECTED_PIPELINED_CLIENT_BYTES");
+            return;
+        }
     }
 
     // 2. Connect upstream within remaining deadline & forward ClientHello
@@ -395,8 +418,8 @@ fn run_ike_proxy(sock: UdpSocket, upstream: SocketAddr, cfg: Arc<Config>, metric
 }
 
 fn health_route_response(req_str: &str, cfg: &Config, metrics: &Metrics) -> (&'static str, String) {
-    let first_line = req_str.lines().next().unwrap_or("");
-    if first_line.starts_with("GET /metrics ") {
+    let first_line = req_str.lines().next().unwrap_or("").trim_end_matches('\r');
+    if matches!(first_line, "GET /metrics HTTP/1.1" | "GET /metrics HTTP/1.0") {
         (
             "200 OK",
             format!(
@@ -412,7 +435,7 @@ fn health_route_response(req_str: &str, cfg: &Config, metrics: &Metrics) -> (&'s
                 cfg.ppk_mandatory,
             ),
         )
-    } else if first_line.starts_with("GET /healthz ") {
+    } else if matches!(first_line, "GET /healthz HTTP/1.1" | "GET /healthz HTTP/1.0") {
         (
             "200 OK",
             "{\"status\":\"ok\",\"service\":\"runux-crypto-fw\"}".to_string(),
@@ -426,20 +449,30 @@ fn run_health_server(listener: TcpListener, cfg: Arc<Config>, metrics: Arc<Metri
     let listen = listener.local_addr().map(|a| a.to_string()).unwrap_or_default();
     eprintln!("{{\"ts\":{},\"event\":\"health_listening\",\"addr\":\"{}\"}}", unix_ts(), listen);
     for conn in listener.incoming().flatten() {
-        let mut s = conn;
-        let _ = s.set_read_timeout(Some(Duration::from_secs(2)));
-        let _ = s.set_write_timeout(Some(Duration::from_secs(2)));
-        let mut req = [0u8; 512];
-        let n = s.read(&mut req).unwrap_or(0);
-        let req_str = core::str::from_utf8(&req[..n]).unwrap_or("");
-        let (status, body) = health_route_response(req_str, &cfg, &metrics);
-        let resp = format!(
-            "HTTP/1.1 {}\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{}",
-            status,
-            body.len(),
-            body
-        );
-        let _ = s.write_all(resp.as_bytes());
+        // Bounded concurrent health workers defeat single-socket HoL blocking (LIVE-RT-M2)
+        if metrics.health_conns.fetch_add(1, Ordering::AcqRel) >= MAX_HEALTH_CONNS {
+            metrics.health_conns.fetch_sub(1, Ordering::AcqRel);
+            continue;
+        }
+        let cfg_c = Arc::clone(&cfg);
+        let met_c = Arc::clone(&metrics);
+        thread::spawn(move || {
+            let _guard = HealthConnGuard(Arc::clone(&met_c));
+            let mut s = conn;
+            let _ = s.set_read_timeout(Some(HEALTH_IO_TIMEOUT));
+            let _ = s.set_write_timeout(Some(HEALTH_IO_TIMEOUT));
+            let mut req = [0u8; 512];
+            let n = s.read(&mut req).unwrap_or(0);
+            let req_str = core::str::from_utf8(&req[..n]).unwrap_or("");
+            let (status, body) = health_route_response(req_str, &cfg_c, &met_c);
+            let resp = format!(
+                "HTTP/1.1 {}\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{}",
+                status,
+                body.len(),
+                body
+            );
+            let _ = s.write_all(resp.as_bytes());
+        });
     }
 }
 
@@ -584,7 +617,8 @@ mod tests {
         let cfg = parse_args_from(&s(&["bin", "--health-listen", "127.0.0.1:8080"])).unwrap();
         let m = Metrics::new();
         assert_eq!(health_route_response("GET /healthz HTTP/1.1\r\n", &cfg, &m).0, "200 OK");
-        assert_eq!(health_route_response("GET /metrics HTTP/1.1\r\n", &cfg, &m).0, "200 OK");
+        assert_eq!(health_route_response("GET /metrics HTTP/1.0\r\n", &cfg, &m).0, "200 OK");
+        assert_eq!(health_route_response("GET /metrics JUNK_NO_HTTP\r\n", &cfg, &m).0, "404 Not Found");
         assert_eq!(health_route_response("GET /secret HTTP/1.1\r\n", &cfg, &m).0, "404 Not Found");
         assert_eq!(health_route_response("POST /healthz HTTP/1.1\r\n", &cfg, &m).0, "404 Not Found");
     }
