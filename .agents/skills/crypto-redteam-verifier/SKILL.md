@@ -14,13 +14,13 @@ description: >-
 
 ## Capabilities
 
-- **Defensive Attack Simulation (`socrate_crypto.attack_sim`):** Reproduces ECDSA nonce-reuse key recovery, invalid-curve CRT leakage, total ECC key compromise vs. 256-bit PSK/PPK mixing, and hidden `P-256` intermediate CA Chrome 164 traps—proving every emergency patch defeats its corresponding attack.
-- **Trail of Bits Low-Level Checks:** Consult [references/trailofbits_crypto_checks.md](./references/trailofbits_crypto_checks.md) for constant-time scalar-multiplication checks, secret zeroization audits (C/Rust), Lean 4 axiom/zero-`sorry` audits, and post-patch regression checks.
+- **Defensive Attack Simulation (`socrate_crypto.attack_sim`):** Reproduces ECDSA nonce-reuse key recovery, invalid-curve CRT leakage, total ECC key compromise vs. 256-bit PSK/PPK mixing, hidden `P-256` intermediate CA Chrome 164 traps, `BN254` midnight 2x epoch-burst vs. rolling 24h guard, and `secp256k1` mempool front-running vs. Commit-Reveal Vault—proving every emergency patch defeats its corresponding attack.
+- **Trail of Bits Low-Level Checks:** Consult [references/trailofbits_crypto_checks.md](./references/trailofbits_crypto_checks.md) for constant-time scalar-multiplication checks, secret zeroization audits (C/Rust), Solidity precompile/commit-reveal safety, Lean 4 axiom/zero-`sorry` audits, and post-patch regression checks.
 - **3-Loop Adversarial Closed-Loop Verification:** Runs 3 sequential Attack -> Report -> Fix -> Re-Verify iterations with an independent red-team subagent before tagging any daily wave release.
 
 ## Executable Self-Test & Attack Suite
 
-1. Run the skill self-test (executes all 4 defensive attack simulations + Lean 4 axiom check + patch-kit self-audit):
+1. Run the skill self-test (executes all 6 defensive attack simulations + Lean 4 axiom check + patch-kit self-audit):
    ```bash
    python3 .agents/skills/crypto-redteam-verifier/scripts/run_attack_sim_selftest.py --selftest
    ```
@@ -28,9 +28,9 @@ description: >-
    ```bash
    PYTHONPATH=src python3 -m socrate_crypto attack-sim
    ```
-3. Verify Lean 4 proofs have **0 `sorry`** and **0 custom axioms**:
+3. Verify all Lean 4 proofs have **0 `sorry`**, **0 warnings**, and **0 `Classical.choice`**:
    ```bash
-   lean lean/ChevignardLegendre.lean
+   lean lean/ChevignardLegendre.lean && lean lean/SemaevS3Root.lean && lean lean/CMjZero.lean
    ```
 
 ## Safety Boundaries

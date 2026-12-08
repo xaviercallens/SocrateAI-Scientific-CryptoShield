@@ -1,0 +1,77 @@
+{
+  "schema": "socrateai.bn254_migration_checklist/v2",
+  "epistemic_classification": {
+    "bn254_risk": "PEER_REVIEWED (Botrel ePrint 2026/2831: 2^95.4 scalar ops)",
+    "eip2537_status": "OFFICIAL_POLICY (Ethereum Pectra Final, live May 7, 2025)",
+    "pp26_4956": "OFFICIAL_POLICY (NSA PP-26-4956 Dec 2, 2026 flags all pairing curves)"
+  },
+  "phases": [
+    {
+      "phase": "0_IMMEDIATE_CONTAINMENT_HOURS",
+      "actions": [
+        "Wrap BN254 bridge/privacy-pool exits behind BN254TimelockGuard (48h challenge delay + rolling 24h sliding-window cap).",
+        "Separate proposer (ZK verifier) from independent multisig guardian; enforce 6h unpause grace period."
+      ]
+    },
+    {
+      "phase": "1_INTERIM_EIP2537_BRIDGE_WEEKS",
+      "actions": [
+        "Recompile Groth16 / Plonk circuits from BN254 onto BLS12-381 using Consensys/gnark or iden3/snarkjs.",
+        "Replace 0x06/0x07/0x08 calls with EIP2537BLS12381Verifier (0x0b-0x11) with strict Fp canonical checks & G1/G2 subgroup verification.",
+        "Note residual risk: BLS12-381 retains a 255-bit prime subgroup r and remains quantum-vulnerable."
+      ]
+    },
+    {
+      "phase": "2_PERMANENT_HASH_BASED_STARK_EXIT",
+      "actions": [
+        "Migrate verification to hash-based STARKs (SP1 / Plonky3 / RISC0 FRI verifier) eliminating all elliptic-curve and pairing trapdoors.",
+        "Retire BN254 verifier keys and revoke legacy proposer roles permanently."
+      ]
+    }
+  ],
+  "economics_snapshot": {
+    "epistemic_basis": {
+      "stnfs_ledgers": "PEER_REVIEWED (Botrel ePrint 2026/2831)",
+      "evm_gas_formulas": "OFFICIAL_POLICY (Ethereum EIP-1108 & EIP-2537 Pectra)",
+      "pairing_flag": "OFFICIAL_POLICY (NSA PP-26-4956 Dec 2, 2026)"
+    },
+    "parameters": {
+      "pairing_pairs": 4,
+      "msm_points": 8
+    },
+    "targets": {
+      "bn254_eip1108_legacy": {
+        "stnfs_classical_bits": 95.4,
+        "subgroup_order_bits": 254,
+        "pairing_gas": 181000,
+        "msm_gas": 49050,
+        "total_precompile_gas": 230050,
+        "proof_bytes": 256,
+        "post_quantum_safe": false,
+        "status": "CRITICAL_EXIT_IMMEDIATELY"
+      },
+      "bls12_381_eip2537_interim": {
+        "stnfs_classical_bits": 120.4,
+        "subgroup_order_bits": 255,
+        "stnfs_gain_bits_over_bn254": 25.0,
+        "pairing_gas": 168100,
+        "msm_gas": 69888,
+        "total_precompile_gas": 237988,
+        "gas_delta_vs_bn254": 7938,
+        "proof_bytes": 512,
+        "post_quantum_safe": false,
+        "caveat": "Retains 255-bit prime subgroup order r and pairing assumption (interim classical bridge only).",
+        "status": "ACCEPTABLE_INTERIM_CLASSICAL_BRIDGE"
+      },
+      "hash_based_stark_target": {
+        "stnfs_classical_bits": null,
+        "hash_collision_security_bits": 128,
+        "estimated_verifier_gas": 320000,
+        "proof_bytes_approx": 45000,
+        "post_quantum_safe": true,
+        "ai_math_algebraic_trapdoor": false,
+        "status": "RECOMMENDED_PERMANENT_EXIT"
+      }
+    }
+  }
+}

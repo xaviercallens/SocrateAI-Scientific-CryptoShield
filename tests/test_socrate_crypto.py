@@ -17,6 +17,11 @@ from socrate_crypto.ai_math_risk import (
     evaluate_all_deployed_algorithms,
 )
 from socrate_crypto.attack_sim import run_all_attack_simulations
+from socrate_crypto.bn254_migration import (
+    EIP2537_VERIFIER_SOLIDITY,
+    audit_bn254_directory,
+    compare_bn254_migration_targets,
+)
 from socrate_crypto.cbom import build_cyclonedx_cbom
 from socrate_crypto.classical_models import (
     evaluate_classical_security,
@@ -30,7 +35,8 @@ from socrate_crypto.nist_seeds import (
     summary_dict as nist_seeds_summary,
     verify_all_nist_seeds,
 )
-from socrate_crypto.patch_kit import generate_patch_kit
+from socrate_crypto.patch_kit import generate_patch_kit, generate_wave2_patch_kit
+from socrate_crypto.secp256k1_custody import audit_secp256k1_custody_manifest
 from socrate_crypto.quantum_models import (
     estimate_chevignard_2026,
     estimate_google_qai_2026,
@@ -280,7 +286,7 @@ class TestWave1Deliverables(unittest.TestCase):
         res = run_all_attack_simulations()
         self.assertTrue(res["all_attacks_reproduced"])
         self.assertTrue(res["all_patches_verified"])
-        self.assertEqual(len(res["simulations"]), 4)
+        self.assertEqual(len(res["simulations"]), 6)
 
     def test_patch_kit_generation_and_cyclonedx_cbom(self) -> None:
         with tempfile.TemporaryDirectory() as td:
@@ -455,6 +461,288 @@ class TestWave1Deliverables(unittest.TestCase):
             self.assertNotIn("K-233", algo_map)
             self.assertIn("Ed25519", algo_map)
             self.assertGreater(algo_map["Ed25519"]["classicalSecurityLevel"], 100)
+
+
+class TestWave2Deliverables(unittest.TestCase):
+    """Verify Wave 2 Lean 4 proofs (SemaevS3Root + CMjZero), BN254->EIP-2537/STARK, secp256k1 custody, and CBOM public-key link."""
+
+    def test_lean4_wave2_semaev_and_cmjzero_constructive(self) -> None:
+        lean_bin = Path.home() / ".elan/bin/lean"
+        if not lean_bin.exists():
+            self.skipTest("lean binary not installed")
+        for fname, expected_thms in [
+            ("SemaevS3Root.lean", ["semaev_discriminant_identity", "semaev_s3_collinear_vanishes_mod", "semaev_s3_f977_secp_family_root"]),
+            ("CMjZero.lean", ["cm_j0_glv_six_fold_orbit", "secp256k1_glv_beta_cyclotomic", "bn254_glv_beta_cyclotomic", "bls12_381_glv_beta_cyclotomic"]),
+        ]:
+            proc = subprocess.run([str(lean_bin), str(ROOT / "lean" / fname)], capture_output=True, text=True, check=True)
+            out = proc.stdout + proc.stderr
+            self.assertNotIn("sorryAx", out)
+            self.assertNotIn("Classical.choice", out)
+            self.assertNotIn("warning:", out)
+            for thm in expected_thms:
+                self.assertIn(thm, proc.stdout)
+
+    def test_cbom_subject_public_key_intermediate_material_node(self) -> None:
+        with tempfile.TemporaryDirectory() as td:
+            t = Path(td)
+            subprocess.run(["openssl", "ecparam", "-name", "secp384r1", "-genkey", "-noout", "-out", str(t / "k.key")], check=True, capture_output=True)
+            subprocess.run(
+                ["openssl", "req", "-new", "-x509", "-key", str(t / "k.key"), "-out", str(t / "c.pem"), "-days", "10", "-subj", "/CN=P384-Root", "-addext", "basicConstraints=critical,CA:TRUE"],
+                check=True, capture_output=True,
+            )
+            bom = build_cyclonedx_cbom(pem_path=t / "c.pem")
+            by_ref = {c["bom-ref"]: c for c in bom["components"]}
+            certs = [c for c in bom["components"] if c["cryptoProperties"]["assetType"] == "certificate"]
+            self.assertEqual(len(certs), 1)
+            pk_ref = certs[0]["cryptoProperties"]["certificateProperties"]["subjectPublicKeyRef"]
+            self.assertIn(pk_ref, by_ref)
+            pk_comp = by_ref[pk_ref]
+            self.assertEqual(pk_comp["cryptoProperties"]["assetType"], "related-crypto-material")
+            mat_props = pk_comp["cryptoProperties"]["relatedCryptoMaterialProperties"]
+            self.assertEqual(mat_props["type"], "public-key")
+            algo_ref = mat_props["algorithmRef"]
+            self.assertIn(algo_ref, by_ref)
+            self.assertEqual(by_ref[algo_ref]["cryptoProperties"]["assetType"], "algorithm")
+
+    def test_bn254_migration_auditor_and_eip2537_constants(self) -> None:
+        # Verify BLS12_P_HI / BLS12_P_LO exact 381-bit modulus match
+        p_exact = 0x1a0111ea397fe69a4b1ba7b6434bacd764774b84f38512bf6730d2a0f6b0f6241eabfffeb153ffffb9feffffffffaaab
+        p_hi = 0x000000000000000000000000000000001a0111ea397fe69a4b1ba7b6434bacd7
+        p_lo = 0x64774b84f38512bf6730d2a0f6b0f6241eabfffeb153ffffb9feffffffffaaab
+        self.assertEqual((p_hi << 256) | p_lo, p_exact)
+        self.assertIn(hex(p_lo), EIP2537_VERIFIER_SOLIDITY)
+
+        econ = compare_bn254_migration_targets(pairing_pairs=4, msm_points=8)
+        self.assertEqual(econ["targets"]["bn254_eip1108_legacy"]["stnfs_classical_bits"], 95.4)
+        self.assertEqual(econ["targets"]["bls12_381_eip2537_interim"]["stnfs_classical_bits"], 120.4)
+        self.assertTrue(econ["targets"]["hash_based_stark_target"]["post_quantum_safe"])
+
+        with tempfile.TemporaryDirectory() as td:
+            t = Path(td)
+            # Comment-spoofed EIP-2537 / SP1 must NOT set detected=True; real 0x08 staticcall MUST be caught
+            (t / "LegacyVerifier.sol").write_text(
+                "// TODO: BLS12_PAIRING_CHECK SP1Verifier 0x0f\n"
+                "/* EIP2537 Plonky3 */\n"
+                "contract V { function f() external view { assembly { pop(staticcall(gas(), 0x08, 0, 0, 0, 0)) } } }\n",
+                encoding="utf-8",
+            )
+            res = audit_bn254_directory(t)
+            self.assertTrue(res["bn254_exposed"])
+            self.assertFalse(res["eip2537_bls12_381_detected"])
+            self.assertFalse(res["hash_based_stark_detected"])
+            self.assertIn("bn254-precompile-ecpairing", {f["rule_id"] for f in res["findings"]})
+
+    def test_secp256k1_custody_scanner_and_wave2_kit(self) -> None:
+        manifest = {
+            "accounts": [
+                {"chain": "bitcoin", "address": "04" + "ab" * 64, "script_type": "P2PK", "balance_usd": 1_000_000},
+                # Taproot bc1p mislabeled as P2WPKH must be overridden to P2TR HIGH!
+                {"chain": "bitcoin", "address": "bc1p" + "q" * 58, "script_type": "P2WPKH", "balance_usd": 500_000},
+                {"chain": "bitcoin", "address": "bc1q" + "a" * 38, "script_type": "P2WPKH", "tx_out_count": 2, "balance_usd": 250_000},
+                {"chain": "bitcoin", "address": "bc1q" + "z" * 38, "script_type": "P2WPKH", "tx_out_count": 0, "balance_usd": 2_000_000},
+                {"chain": "ethereum", "address": "0x" + "1" * 40, "account_type": "EOA", "tx_out_count": 5, "balance_usd": 750_000},
+                {
+                    "chain": "ethereum", "address": "0x" + "2" * 40, "account_type": "SAFE_COMMIT_REVEAL",
+                    "commit_reveal_enabled": True, "guardian_threshold": 3, "min_reveal_delay_seconds": 3600,
+                    "balance_usd": 5_500_000,
+                },
+            ]
+        }
+        res = audit_secp256k1_custody_manifest(manifest)
+        self.assertEqual(res["custody_posture"], "CRITICAL_IMMEDIATE_SWEEP")
+        self.assertEqual(res["severity_counts"]["CRITICAL"], 1)
+        self.assertEqual(res["severity_counts"]["HIGH"], 3)
+        self.assertEqual(res["severity_counts"]["LOW"], 2)
+        self.assertEqual(res["exposed_balance_usd"], 2_500_000.0)
+
+        with tempfile.TemporaryDirectory() as td:
+            w2 = generate_wave2_patch_kit(Path(td) / "w2")
+            self.assertEqual(w2["file_count"], 5)
+            guard = (Path(td) / "w2/p0_bn254_migration/BN254TimelockGuard.sol").read_text(encoding="utf-8")
+            self.assertIn("rolling24hQueued", guard)
+            self.assertIn("hourlyQueuedAmount", guard)
+
+    def test_wave2_loop1_redteam_regressions(self) -> None:
+        """Regression suite locking all 12 Wave 2 Loop 1 Red-Team findings (C1, H1-H4, M1-M4, L1-L3)."""
+        with tempfile.TemporaryDirectory() as td:
+            t = Path(td)
+            generate_wave2_patch_kit(t / "w2")
+            vault_sol = (t / "w2/p1_secp256k1_custody/CommitRevealCustodyVault.sol").read_text(encoding="utf-8")
+            guard_sol = (t / "w2/p0_bn254_migration/BN254TimelockGuard.sol").read_text(encoding="utf-8")
+            eip_sol = (t / "w2/p0_bn254_migration/EIP2537BLS12381Verifier.sol").read_text(encoding="utf-8")
+
+            # W2-L1-C1 & W2-L1-H1: Standalone vault with single-use pause token, >=2 cancel, guardian rotation, 0=unlocked
+            self.assertIn("hasPausePrivilege", vault_sol)
+            self.assertIn("approveCancelCommit", vault_sol)
+            self.assertIn("approveRotateGuardian", vault_sol)
+            self.assertIn("approveRemoveGuardian", vault_sol)
+            self.assertIn("uint256 private locked; // 0 = unlocked", vault_sol)
+            self.assertNotIn("uint256 private locked = 1;", vault_sol)
+
+            # W2-L1-M1 & W2-L1-L2 & W2-L1-L3: non-reverting batch veto, verifyG2Subgroup, _validateFpAt bounds check
+            self.assertIn("pauseAndVetoBatch", guard_sol)
+            self.assertIn("25 x 1h buckets", guard_sol)
+            self.assertIn("verifyG2Subgroup", eip_sol)
+            self.assertIn("offset + 64 > data.length", eip_sol)
+
+            # W2-L1-H1: EIP7702_COMMIT_REVEAL MUST be flagged HIGH (retains EOA master key!)
+            r7702 = audit_secp256k1_custody_manifest({"accounts": [{
+                "chain": "ethereum", "address": "0x" + "2" * 40, "account_type": "EIP7702_COMMIT_REVEAL",
+                "commit_reveal_enabled": True, "guardian_threshold": 3, "min_reveal_delay_seconds": 3600,
+                "tx_out_count": 10, "pubkey_exposed": True, "balance_usd": 1_000_000,
+            }]})
+            self.assertEqual(r7702["accounts"][0]["risk_level"], "HIGH")
+            self.assertTrue(r7702["accounts"][0]["pubkey_exposed_on_chain"])
+
+            # W2-L1-H4: NaN balance rejected, "false" string bool respected, raw P2PK & mixed-case/bad Bech32 caught
+            with self.assertRaises(ValueError):
+                audit_secp256k1_custody_manifest({"accounts": [{"chain": "bitcoin", "address": "bc1q" + "z" * 38, "balance_usd": "NaN"}]})
+            r_str_false = audit_secp256k1_custody_manifest({"accounts": [{
+                "chain": "ethereum", "address": "0x" + "3" * 40, "account_type": "SAFE_COMMIT_REVEAL",
+                "commit_reveal_enabled": "false", "guardian_threshold": 3, "min_reveal_delay_seconds": 3600,
+            }]})
+            self.assertEqual(r_str_false["accounts"][0]["risk_level"], "HIGH")
+            r_spoof = audit_secp256k1_custody_manifest({"accounts": [
+                {"chain": "bitcoin", "address": "04" + "cd" * 64, "script_type": "P2WPKH"},
+                {"chain": "bitcoin", "address": "1A1zP1eP5QGefi2DMPTfTL5SLmv7DivfNa", "script_type": "P2WPKH"},
+                {"chain": "bitcoin", "address": "Bc1q" + "q" * 38, "script_type": "P2WPKH"},
+            ]})
+            self.assertEqual(r_spoof["accounts"][0]["risk_level"], "CRITICAL")
+            self.assertEqual(r_spoof["accounts"][1]["risk_level"], "MEDIUM")
+            self.assertEqual(r_spoof["accounts"][2]["risk_level"], "HIGH")
+
+            # W2-L1-H2 & W2-L1-H3: Multiline staticcall, legacy call, uint160(8), 20-byte literal, Rust #[attr]/lifetime, JS #priv/backtick, clean staticcall FP
+            d_ev = t / "bn_evasion"
+            d_ev.mkdir()
+            (d_ev / "Evade.sol").write_text(
+                "contract E {\n"
+                "  address constant P = 0x0000000000000000000000000000000000000008;\n"
+                "  function f(bytes memory data) external view returns (bool ok) {\n"
+                "    address a = address(uint160(8));\n"
+                "    assembly {\n"
+                "      ok := staticcall(\n gas(),\n 8,\n add(data, 32),\n mload(data),\n 0,\n 0x20\n )\n"
+                "      ok := call(gas(), 0x08, 0, add(data, 32), mload(data), 0, 0x20)\n"
+                "    }\n"
+                "  }\n"
+                "}\n",
+                encoding="utf-8",
+            )
+            (d_ev / "rust_check.rs").write_text(
+                "#[inline] fn verify_bn254(x: &'static [u8]) -> bool {\n // SP1Verifier\n true\n}\n",
+                encoding="utf-8",
+            )
+            (d_ev / "js_check.js").write_text(
+                "class V { #bn254() { const s = `don't panic`; // Plonky3\n return ecPairing(); } }\n",
+                encoding="utf-8",
+            )
+            r_ev = audit_bn254_directory(d_ev)
+            self.assertTrue(r_ev["bn254_exposed"])
+            self.assertFalse(r_ev["hash_based_stark_detected"])
+            self.assertFalse(r_ev["eip2537_bls12_381_detected"])
+            self.assertGreaterEqual(r_ev["finding_count"], 5)
+
+            d_clean = t / "bn_clean"
+            d_clean.mkdir()
+            (d_clean / "Oracle.sol").write_text(
+                'contract O { string constant NOTE = "TODO SP1Verifier"; function f(address oracle) external view { assembly { pop(staticcall(gas(), oracle, 0, 12, 0, 8)) } } }\n',
+                encoding="utf-8",
+            )
+            r_cl = audit_bn254_directory(d_clean)
+            self.assertFalse(r_cl["bn254_exposed"])
+            self.assertFalse(r_cl["eip2537_bls12_381_detected"])
+            self.assertFalse(r_cl["hash_based_stark_detected"])
+
+            # W2-L1-M3: Exact EIP-2537 G1 MSM discount at k=22 (654) and k=96 (544 -> 626688 gas)
+            econ96 = compare_bn254_migration_targets(pairing_pairs=4, msm_points=96)
+            self.assertEqual(econ96["targets"]["bls12_381_eip2537_interim"]["msm_gas"], 626688)
+
+            # W2-L1-L3: CBOM uses CycloneDX 1.6 authors array (not deprecated author string)
+            bom = build_cyclonedx_cbom(target_dir=d_clean)
+            tool0 = bom["metadata"]["tools"]["components"][0]
+            self.assertIn("authors", tool0)
+            self.assertNotIn("author", tool0)
+
+    def test_wave2_loop2_redteam_regressions(self) -> None:
+        """Regression suite locking all 6 Wave 2 Loop 2 Red-Team findings (H1-H2, M1-M3, L1)."""
+        with tempfile.TemporaryDirectory() as td:
+            t = Path(td)
+            generate_wave2_patch_kit(t / "w2")
+            vault_sol = (t / "w2/p1_secp256k1_custody/CommitRevealCustodyVault.sol").read_text(encoding="utf-8")
+
+            # W2-L2-M1 & W2-L2-L1: emergencyPause has notPaused; constructor & rotation reject address(this)
+            self.assertIn("function emergencyPause() external onlyGuardian notPaused", vault_sol)
+            self.assertIn("g == address(this)", vault_sol)
+            self.assertIn("newGuardian == address(this)", vault_sol)
+
+            # W2-L2-H1: Canonical snarkjs nested staticcall(sub(gas(), 2000), 8, ...) + delegatecall/callcode + EIP-2537 nested call
+            d_snark = t / "snarkjs"
+            d_snark.mkdir()
+            (d_snark / "Groth16.sol").write_text(
+                "contract G {\n"
+                "  function v() external view {\n"
+                "    assembly {\n"
+                "      pop(staticcall(sub(gas(), 2000), 8, 0, 0, 0, 0x20))\n"
+                "      pop(staticcall(sub(gas(), mul(2, 1000)), 6, 0, 0, 0, 0x40))\n"
+                "      pop(delegatecall(gas(), 0x07, 0, 0, 0, 0x40))\n"
+                "    }\n"
+                "  }\n"
+                "}\n",
+                encoding="utf-8",
+            )
+            r_snark = audit_bn254_directory(d_snark)
+            self.assertTrue(r_snark["bn254_exposed"])
+            rules = {f["rule_id"] for f in r_snark["findings"]}
+            self.assertIn("bn254-precompile-ecpairing", rules)
+            self.assertIn("bn254-precompile-ecadd-ecmul", rules)
+
+            d_bls = t / "bls_nested"
+            d_bls.mkdir()
+            (d_bls / "Bls.sol").write_text(
+                "contract B { function v() external view { assembly { pop(staticcall(sub(gas(), 2000), 0x0f, 0, 0, 0, 0x20)) } } }\n",
+                encoding="utf-8",
+            )
+            r_bls = audit_bn254_directory(d_bls)
+            self.assertFalse(r_bls["bn254_exposed"])
+            self.assertTrue(r_bls["eip2537_bls12_381_detected"])
+
+            # W2-L2-H2: Rust raw strings (multiline & inner quotes) must NOT spoof STARK readiness
+            d_rs = t / "rs_raw"
+            d_rs.mkdir()
+            (d_rs / "lib.rs").write_text(
+                'fn a() -> &\'static str { r#"\n TODO: migrate to SP1Verifier \n"# }\n'
+                'fn b() -> &\'static str { br#"say "Plonky3" ok"# }\n',
+                encoding="utf-8",
+            )
+            r_rs = audit_bn254_directory(d_rs)
+            self.assertFalse(r_rs["hash_based_stark_detected"])
+            self.assertEqual(r_rs["migration_readiness"], "NO_PAIRING_CURVE_DETECTED")
+
+            # W2-L3-L1: JS fn.call(this, 12) / fn.call(this, 8) must NOT trigger EVM precompile findings
+            d_js_fp = t / "js_fp"
+            d_js_fp.mkdir()
+            (d_js_fp / "util.js").write_text(
+                "function run(fn) { return fn.call(this, 12) + fn.call(this, 8); }\n",
+                encoding="utf-8",
+            )
+            r_js_fp = audit_bn254_directory(d_js_fp)
+            self.assertFalse(r_js_fp["bn254_exposed"])
+            self.assertFalse(r_js_fp["eip2537_bls12_381_detected"])
+
+            # W2-L2-M2: IEEE-754 float sum overflow (1e308 + 1e308) raises ValueError cleanly
+            with self.assertRaises(ValueError):
+                audit_secp256k1_custody_manifest({"accounts": [
+                    {"chain": "bitcoin", "address": "bc1p" + "q" * 58, "balance_usd": 1e308},
+                    {"chain": "bitcoin", "address": "bc1p" + "z" * 58, "balance_usd": 1e308},
+                ]})
+
+            # W2-L2-M3: Malformed / non-Bitcoin address declared as P2PKH or P2SH must fail closed HIGH
+            r_bad_btc = audit_secp256k1_custody_manifest({"accounts": [
+                {"chain": "bitcoin", "address": "0x" + "1" * 40, "script_type": "P2PKH", "balance_usd": 500_000},
+                {"chain": "bitcoin", "address": "not-a-btc-address", "script_type": "P2SH", "balance_usd": 250_000},
+            ]})
+            for acc in r_bad_btc["accounts"]:
+                self.assertEqual(acc["risk_level"], "HIGH")
+                self.assertTrue(acc["pubkey_exposed_on_chain"])
 
 
 class TestSkillSelftests(unittest.TestCase):

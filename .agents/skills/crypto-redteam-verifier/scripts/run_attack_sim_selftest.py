@@ -25,35 +25,40 @@ def _bootstrap_src() -> Path:
 def run_selftest() -> int:
     repo_root = _bootstrap_src()
     from socrate_crypto.attack_sim import run_all_attack_simulations
-    from socrate_crypto.patch_kit import generate_patch_kit
+    from socrate_crypto.bn254_migration import audit_bn254_directory
+    from socrate_crypto.patch_kit import generate_patch_kit, generate_wave2_patch_kit
     from socrate_crypto.tls_pki_auditor import audit_config_directory
 
     sim = run_all_attack_simulations()
     assert sim["all_attacks_reproduced"], "Not all defensive attacks reproduced"
-    assert sim["all_patches_verified"], "Not all Wave 1 patches defeated attacks"
+    assert sim["all_patches_verified"], "Not all Wave 1/2 patches defeated attacks"
 
-    # Verify generated patch kit introduces ZERO CRITICAL/HIGH audit findings on non-policy configs
+    # Verify generated patch kits introduce ZERO CRITICAL/HIGH audit findings on non-policy configs
     with tempfile.TemporaryDirectory() as td:
         out_dir = Path(td)
-        generate_patch_kit(out_dir)
-        # Scan executable/server configs (excluding explicit policy blocklist json docs)
+        generate_patch_kit(out_dir / "w1")
+        generate_wave2_patch_kit(out_dir / "w2")
         for sub in ("p0_webpki_tls", "p0_bn254_zk", "p1_vpn_psk_ppk", "p1_ssh_jwt_signing"):
-            audit = audit_config_directory(out_dir / sub)
-            # Filter out jwt_es384_hs384_policy.json which intentionally lists blocked algorithms
+            audit = audit_config_directory(out_dir / "w1" / sub)
             real_issues = [
                 f for f in audit["findings"]
                 if not f["location"].startswith("jwt_es384_hs384_policy.json")
                 and f["severity"] in ("CRITICAL", "HIGH")
             ]
             assert not real_issues, f"Patch kit {sub} triggered audit findings: {real_issues}"
+        bn_audit = audit_bn254_directory(out_dir / "w2/p0_bn254_migration")
+        assert bn_audit["eip2537_bls12_381_detected"], "EIP-2537 verifier not detected in Wave 2 kit"
 
-    lean_ok = False
+    lean_files_checked = 0
     lean_bin = shutil.which("lean") or str(Path.home() / ".elan/bin/lean")
-    lean_file = repo_root / "lean/ChevignardLegendre.lean"
-    if Path(lean_bin).exists() and lean_file.exists():
-        proc = subprocess.run([lean_bin, str(lean_file)], capture_output=True, text=True, check=True)
-        assert "sorryAx" not in proc.stdout and "sorryAx" not in proc.stderr
-        lean_ok = True
+    if Path(lean_bin).exists():
+        for fname in ("ChevignardLegendre.lean", "SemaevS3Root.lean", "CMjZero.lean"):
+            lf = repo_root / "lean" / fname
+            if lf.exists():
+                proc = subprocess.run([lean_bin, str(lf)], capture_output=True, text=True, check=True)
+                out = proc.stdout + proc.stderr
+                assert "sorryAx" not in out and "Classical.choice" not in out
+                lean_files_checked += 1
 
     print(
         json.dumps(
@@ -62,7 +67,7 @@ def run_selftest() -> int:
                 "selftest": "PASS",
                 "attacks_reproduced_and_defeated": len(sim["simulations"]),
                 "patch_kit_self_audit_clean": True,
-                "lean4_zero_sorry_verified": lean_ok,
+                "lean4_zero_sorry_files_verified": lean_files_checked,
             },
             indent=2,
         )

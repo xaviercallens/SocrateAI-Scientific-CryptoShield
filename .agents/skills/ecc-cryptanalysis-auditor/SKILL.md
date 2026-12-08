@@ -54,7 +54,12 @@ description: >-
    ```bash
    python3 .agents/skills/ecc-cryptanalysis-auditor/scripts/run_ecc_risk_pipeline.py --simulate --report
    ```
-5. Hand off `CRITICAL` and `HIGH` curve findings to the `cybersecurity` skill or `cybersecurity-ecc-defender` subagent for operational PKI/TLS remediation.
+5. Run Wave 2 pairing-migration (`BN254` -> `EIP-2537` / STARK) and `secp256k1` exposed-key custody audits, plus constructive Lean 4 verification (`lean/SemaevS3Root.lean`, `lean/CMjZero.lean`):
+   ```bash
+   PYTHONPATH=src python3 -m socrate_crypto audit-bn254 --dir <contracts_dir>
+   PYTHONPATH=src python3 -m socrate_crypto audit-custody --manifest <custody_manifest.json>
+   ```
+6. Hand off `CRITICAL` and `HIGH` curve findings to the `cybersecurity` skill or `cybersecurity-ecc-defender` subagent for operational PKI/TLS remediation.
 
 ## Safety
 

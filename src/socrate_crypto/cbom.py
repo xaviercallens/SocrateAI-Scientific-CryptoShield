@@ -113,7 +113,7 @@ def _ensure_algo_component(
 def build_cyclonedx_cbom(
     target_dir: Optional[Path] = None,
     pem_path: Optional[Path] = None,
-    tool_version: str = "0.1.0-wave1",
+    tool_version: str = "0.2.0-wave2",
 ) -> Dict[str, Any]:
     """Generate a CycloneDX 1.6 CBOM JSON payload from config and/or PEM scans."""
     components: List[Dict[str, Any]] = []
@@ -122,10 +122,14 @@ def build_cyclonedx_cbom(
     if pem_path is not None:
         pem_res = audit_pem_chain(pem_path)
         for cert in pem_res["certificates"]:
-            # Create linked CycloneDX algorithm components for subject public key & signature algorithm
+            # Create linked CycloneDX 1.6 components:
+            # certificate.subjectPublicKeyRef -> related-crypto-material (public-key) -> algorithm
+            # certificate.signatureAlgorithmRef -> algorithm
             key_label = str(cert["curve_or_bits"])
             sig_label = str(cert["signature_algorithm"])
-            pk_ref = f"algo-pk-{cert['position']}-{key_label.lower().replace(' ', '_')}"
+            slug = key_label.lower().replace(" ", "_")
+            algo_pk_ref = f"algo-pk-{cert['position']}-{slug}"
+            pubkey_mat_ref = f"pubkey-{cert['position']}-{slug}"
             sig_ref = f"algo-sig-{cert['position']}-{hashlib.sha256(sig_label.encode()).hexdigest()[:8]}"
 
             # L2-H5 fix: Resolve PEM curves via get_curve() (aliases like Ed25519/prime256v1) + SP 800-57 RSA/DSA
@@ -142,12 +146,29 @@ def build_cyclonedx_cbom(
             _ensure_algo_component(
                 components,
                 seen_refs,
-                bom_ref=pk_ref,
+                bom_ref=algo_pk_ref,
                 name=key_label,
                 primitive="signature",
                 curve=pk_curve,
                 classical_bits=pk_bits,
             )
+            if pubkey_mat_ref not in seen_refs:
+                seen_refs.add(pubkey_mat_ref)
+                components.append(
+                    {
+                        "type": "cryptographic-asset",
+                        "bom-ref": pubkey_mat_ref,
+                        "name": f"Subject Public Key ({key_label})",
+                        "cryptoProperties": {
+                            "assetType": "related-crypto-material",
+                            "relatedCryptoMaterialProperties": {
+                                "type": "public-key",
+                                "state": "active",
+                                "algorithmRef": algo_pk_ref,
+                            },
+                        },
+                    }
+                )
             _ensure_algo_component(
                 components,
                 seen_refs,
@@ -156,7 +177,7 @@ def build_cyclonedx_cbom(
                 primitive="signature",
             )
 
-            cert_ref = f"cert-{cert['position']}-{key_label.lower().replace(' ', '_')}"
+            cert_ref = f"cert-{cert['position']}-{slug}"
             if cert_ref not in seen_refs:
                 seen_refs.add(cert_ref)
                 components.append(
@@ -170,7 +191,7 @@ def build_cyclonedx_cbom(
                                 "subjectName": cert["subject"],
                                 "issuerName": cert["issuer"],
                                 "signatureAlgorithmRef": sig_ref,
-                                "subjectPublicKeyRef": pk_ref,
+                                "subjectPublicKeyRef": pubkey_mat_ref,
                             },
                         },
                         "properties": [
@@ -309,7 +330,7 @@ def build_cyclonedx_cbom(
                 "components": [
                     {
                         "type": "application",
-                        "author": "SocrateAI Scientific Cryptography",
+                        "authors": [{"name": "SocrateAI Scientific Cryptography"}],
                         "name": "socrate-crypto",
                         "version": tool_version,
                     }

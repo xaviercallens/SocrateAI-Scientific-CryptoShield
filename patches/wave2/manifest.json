@@ -1,0 +1,12 @@
+{
+  "kit_version": "0.2.0-wave2",
+  "scope": "Wave 2 BN254 -> EIP-2537/STARK Migration & secp256k1 Commit-Reveal Custody Kit",
+  "file_count": 5,
+  "files": [
+    "p0_bn254_migration/BN254TimelockGuard.sol",
+    "p0_bn254_migration/EIP2537BLS12381Verifier.sol",
+    "p0_bn254_migration/stark_migration_checklist.json",
+    "p1_secp256k1_custody/CommitRevealCustodyVault.sol",
+    "p1_secp256k1_custody/secp256k1_custody_policy.json"
+  ]
+}

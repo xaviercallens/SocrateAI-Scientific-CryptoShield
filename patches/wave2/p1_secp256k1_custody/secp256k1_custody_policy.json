@@ -1,0 +1,32 @@
+{
+  "schema": "socrateai.secp256k1_custody_policy/v2",
+  "epistemic_basis": {
+    "quantum_margin": "PEER_REVIEWED (arXiv:2603.28846: <500k physical superconducting qubits in minutes)",
+    "classical_glv": "VERIFIED_MATH (lean/CMjZero.lean: 6-fold GLV orbit verified on real secp256k1 p, n)"
+  },
+  "bitcoin_rules": {
+    "mandatory_cold_scripts": [
+      "P2WPKH",
+      "P2WSH"
+    ],
+    "forbidden_cold_scripts": [
+      "P2PK",
+      "P2TR"
+    ],
+    "zero_address_reuse": true,
+    "deterministic_nonce": "RFC 6979 mandatory (prevents lattice/HNP biased-nonce recovery)",
+    "pqc_tracking": "BIP-360 (Pay to Merkle Root / P2QRH)"
+  },
+  "ethereum_rules": {
+    "disallow_reused_eoa_for_treasury": true,
+    "disallow_eip7702_delegated_eoa_for_cold_storage": true,
+    "required_vault_pattern": "Standalone Contract-Only CommitRevealCustodyVault (SAFE_COMMIT_REVEAL / ERC4337_COMMIT_REVEAL)",
+    "min_guardian_threshold": 2,
+    "min_reveal_delay_seconds": 3600,
+    "reveal_window_seconds": 86400,
+    "unpause_grace_seconds": 21600,
+    "require_256bit_nonzero_salt": true,
+    "guardian_key_rotation_supported": true,
+    "single_use_pause_token_anti_dos": true
+  }
+}

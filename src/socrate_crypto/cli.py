@@ -21,6 +21,7 @@ from typing import List, Optional
 
 from .ai_math_risk import ai_math_markdown_report, evaluate_all_deployed_algorithms
 from .attack_sim import run_all_attack_simulations
+from .bn254_migration import audit_bn254_directory
 from .cbom import build_cyclonedx_cbom
 from .classical_models import (
     grobner_basis_pdp_scaling,
@@ -28,7 +29,7 @@ from .classical_models import (
 )
 from .curves import CURVE_CATALOG
 from .nist_seeds import summary_dict as nist_seeds_summary
-from .patch_kit import generate_patch_kit
+from .patch_kit import generate_patch_kit, generate_wave2_patch_kit
 from .quantum_models import (
     GIDNEY_2025_RSA2048_REFERENCE,
     estimate_chevignard_2026,
@@ -37,6 +38,7 @@ from .quantum_models import (
     verify_legendre_compression_invariant,
 )
 from .risk_engine import rank_all_curves, to_markdown_table
+from .secp256k1_custody import audit_secp256k1_custody_file
 from .tls_pki_auditor import audit_config_directory, audit_pem_chain
 
 
@@ -216,6 +218,24 @@ def main(argv: Optional[List[str]] = None) -> int:
         help="Run defensive attack & patch-effectiveness simulations (toy fields & self-generated fixtures).",
     )
 
+    p_bn = sub.add_parser(
+        "audit-bn254",
+        help="Wave 2: Scan contracts/ZK circuits for BN254 (0x06-0x08) exposure & EIP-2537/STARK readiness.",
+    )
+    p_bn.add_argument("--dir", type=Path, required=True, help="Directory to scan for BN254 exposure.")
+
+    p_cust = sub.add_parser(
+        "audit-custody",
+        help="Wave 2: Audit offline Bitcoin/Ethereum custody JSON manifest for exposed secp256k1 public keys.",
+    )
+    p_cust.add_argument("--manifest", type=Path, required=True, help="Path to custody manifest JSON.")
+
+    p_w2 = sub.add_parser(
+        "wave2-patch-kit",
+        help="Wave 2: Generate EIP-2537 BLS12-381 verifier, STARK checklist & secp256k1 Commit-Reveal Vault kit.",
+    )
+    p_w2.add_argument("--out", type=Path, default=Path("patches/wave2"), help="Output directory.")
+
     args = parser.parse_args(argv)
 
     if args.command == "verify-seeds":
@@ -290,6 +310,21 @@ def main(argv: Optional[List[str]] = None) -> int:
         res = run_all_attack_simulations()
         print(json.dumps(res, indent=2))
         return 0 if (res["all_attacks_reproduced"] and res["all_patches_verified"]) else 1
+
+    if args.command == "audit-bn254":
+        res = audit_bn254_directory(args.dir)
+        print(json.dumps(res, indent=2))
+        return 0
+
+    if args.command == "audit-custody":
+        res = audit_secp256k1_custody_file(args.manifest)
+        print(json.dumps(res, indent=2))
+        return 0
+
+    if args.command == "wave2-patch-kit":
+        manifest = generate_wave2_patch_kit(args.out)
+        print(json.dumps(manifest, indent=2))
+        return 0
 
     return 2
 
