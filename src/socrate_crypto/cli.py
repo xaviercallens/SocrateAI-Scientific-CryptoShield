@@ -28,6 +28,7 @@ from .classical_models import (
     simulate_semaev_s3_toy_curve,
 )
 from .curves import CURVE_CATALOG
+from .lattice_reconciliation import benchmark_e8_and_golay_reconciliation
 from .nist_seeds import summary_dict as nist_seeds_summary
 from .patch_kit import generate_patch_kit, generate_wave2_patch_kit
 from .quantum_models import (
@@ -38,6 +39,7 @@ from .quantum_models import (
     verify_legendre_compression_invariant,
 )
 from .risk_engine import rank_all_curves, to_markdown_table
+from .runux_policy import generate_wave3_patch_kit
 from .secp256k1_custody import audit_secp256k1_custody_file
 from .tls_pki_auditor import audit_config_directory, audit_pem_chain
 
@@ -236,6 +238,17 @@ def main(argv: Optional[List[str]] = None) -> int:
     )
     p_w2.add_argument("--out", type=Path, default=Path("patches/wave2"), help="Output directory.")
 
+    p_w3 = sub.add_parser(
+        "wave3-patch-kit",
+        help="Wave 3: Generate RunuX #[no_std] Rust eBPF PP-26-4956 filter & ESP RFC 8784 PPK crate.",
+    )
+    p_w3.add_argument("--out", type=Path, default=Path("patches/wave3"), help="Output directory.")
+
+    sub.add_parser(
+        "simulate-lattice-recon",
+        help="Wave 3: Benchmark E_8 Conway-Sloane Voronoi reconciliation & Golay G_24 [24,12,8] decoding.",
+    )
+
     args = parser.parse_args(argv)
 
     if args.command == "verify-seeds":
@@ -324,6 +337,16 @@ def main(argv: Optional[List[str]] = None) -> int:
     if args.command == "wave2-patch-kit":
         manifest = generate_wave2_patch_kit(args.out)
         print(json.dumps(manifest, indent=2))
+        return 0
+
+    if args.command == "wave3-patch-kit":
+        manifest = generate_wave3_patch_kit(args.out)
+        print(json.dumps(manifest, indent=2))
+        return 0
+
+    if args.command == "simulate-lattice-recon":
+        res = benchmark_e8_and_golay_reconciliation()
+        print(json.dumps(res, indent=2))
         return 0
 
     return 2

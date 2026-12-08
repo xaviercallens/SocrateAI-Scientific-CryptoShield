@@ -1,16 +1,21 @@
-"""Defensive Cryptographic Attack & Patch-Effectiveness Simulator (Wave 1, Hardened Loop 1).
+"""Defensive Cryptographic Attack & Patch-Effectiveness Simulator (Waves 1-3).
 
 Strictly operates on toy prime fields (p < 10^6) and self-generated ephemeral test keys
-per AGENTS.md defensive boundaries. Demonstrates concrete attacks AND verifies that our
-Wave 1 non-PQC emergency patches defeat them:
+per AGENTS.md defensive boundaries. Demonstrates 8 concrete attacks AND verifies that our
+Waves 1-3 patches defeat them:
 
 1. ECDSA Nonce Reuse Key Extraction vs. RFC 6979 Deterministic Nonces (toy curve E(F_977)).
 2. Invalid-Curve & Small-Subgroup CRT Key Extraction vs. Full Validation (bounds + curve eq
-   + prime-order subgroup check q*Q == O on a prime-order toy curve E(F_307)).
-3. Total ECC Private-Key Compromise vs. WireGuard / RFC 8784 256-Bit PSK-Mixed Session Keys
-   (explicitly modeling RFC 8784 SK_d / Child SA mixing vs. pre-PPK IKE_AUTH caveat).
+   + prime-order subgroup check q*Q == O on prime-order toy curve E(F_307)).
+3. Total ECC Private-Key Compromise vs. WireGuard / RFC 8784 256-Bit PSK-Mixed Session Keys.
 4. Multi-Level OpenSSL X.509 Chain Attack (P-384 Root -> P-256 Intermediate -> P-384 Leaf)
    vs. Patched All-P-384 Chain under Chrome 164 (Mar 15, 2027) & NSA PP-26-4956.
+5. BN254 Guard Midnight 2x Epoch-Boundary Burst vs. 25-Bucket Rolling [24h, 25h) Guard.
+6. secp256k1 Toy-Curve E(F_977) Key-Recovery Mempool Front-Run vs. CommitRevealCustodyVault.
+7. Wire-Level TLS 1.3 (P-256 / ffdhe2048) & IKEv2 (Group 22 / SK-framed + Post-Decrypt NO_PPK_AUTH)
+   Downgrade vs. RunuX #[no_std] eBPF Action 2/6 Filter.
+8. IKEv2 Child SA Key Compromise Without RFC 8784 PPK & Scalar Reconciliation Noise Failures
+   vs. RunuX Mandatory 256b PPK + E_8 Voronoi / Golay G_24 [24,12,8] Reconciliation.
 """
 
 from __future__ import annotations
@@ -562,14 +567,149 @@ def sim_secp256k1_mempool_frontrun_vs_commit_reveal() -> Dict[str, object]:
     }
 
 
+def sim_tls13_and_ikev2_downgrade_vs_runux_ebpf() -> Dict[str, object]:
+    """Attack 7 (Wave 3): Binary TLS 1.3 & IKEv2 (wire + post-decrypt SK) downgrade vs. RunuX eBPF filter."""
+    from .runux_policy import (
+        IKE_EXCHANGE_AUTH,
+        IKE_EXCHANGE_SA_INIT,
+        RFC8784_NOTIFY_NO_PPK_AUTH,
+        RFC8784_NOTIFY_PPK_IDENTITY,
+        RFC8784_NOTIFY_USE_PPK,
+        build_ikev2_inner_auth_payloads,
+        build_ikev2_packet,
+        build_tls_handshake_record,
+        inspect_ikev2_decrypted_auth_payloads,
+        inspect_ikev2_pp26_4956,
+        inspect_tls_handshake_pp26_4956,
+    )
+
+    # 1. Downgraded TLS 1.3 ServerHello selecting standalone P-256 (0x0017) & ClientHello offering ffdhe2048 (0x0100)
+    tls_downgrade_sh = build_tls_handshake_record(2, [], key_share_group=0x0017, tls_version=0x0304)
+    tls_legacy_ch = build_tls_handshake_record(1, [0x0100, 0x0018], key_share_group=0x0018, tls_version=0x0304)
+    # 2. Hardened TLS 1.3 ClientHello, ServerHello & HelloRetryRequest with RFC 10024 X25519MLKEM768 (0x11ec)
+    tls_patched_ch = build_tls_handshake_record(1, [0x11EC, 0x0018], key_share_group=0x11EC, tls_version=0x0304)
+    tls_patched_sh = build_tls_handshake_record(2, [], key_share_group=0x11EC, tls_version=0x0304)
+    tls_patched_hrr = build_tls_handshake_record(2, [], key_share_group=0x11EC, tls_version=0x0304, hello_retry_request=True)
+
+    # 3. IKEv2 wire packets: Group 22 (forbidden), non-PPK SA_INIT, SK-framed IKE_AUTH, and post-decrypt inner payloads
+    ike_grp22 = build_ikev2_packet(IKE_EXCHANGE_SA_INIT, dh_groups_sa=[22], ke_dh_group=22, notify_types=[RFC8784_NOTIFY_USE_PPK])
+    ike_no_use_ppk = build_ikev2_packet(IKE_EXCHANGE_SA_INIT, dh_groups_sa=[20], ke_dh_group=20, notify_types=[])
+    ike_ok_init = build_ikev2_packet(IKE_EXCHANGE_SA_INIT, dh_groups_sa=[20], ke_dh_group=20, notify_types=[RFC8784_NOTIFY_USE_PPK])
+    ike_sk_auth_wire = build_ikev2_packet(IKE_EXCHANGE_AUTH, notify_types=[RFC8784_NOTIFY_PPK_IDENTITY])
+    first_bad, inner_no_ppk = build_ikev2_inner_auth_payloads([RFC8784_NOTIFY_NO_PPK_AUTH])
+    first_ok, inner_ok_ppk = build_ikev2_inner_auth_payloads([RFC8784_NOTIFY_PPK_IDENTITY])
+
+    # Advisory / non-mandatory baseline admits non-PPK IKE_SA_INIT and NO_PPK_AUTH inner payloads
+    advisory_init = inspect_ikev2_pp26_4956(ike_no_use_ppk, ppk_mandatory=False)
+    advisory_inner = inspect_ikev2_decrypted_auth_payloads(first_bad, inner_no_ppk, ppk_mandatory=False)
+    unfiltered_admitted_downgrades = (
+        advisory_init["action"] == "ALLOW" and advisory_inner["action"] == "ALLOW"
+    )
+
+    r_tls_sh_bad = inspect_tls_handshake_pp26_4956(tls_downgrade_sh)
+    r_tls_ch_bad = inspect_tls_handshake_pp26_4956(tls_legacy_ch)
+    r_tls_ch_ok = inspect_tls_handshake_pp26_4956(tls_patched_ch, require_hybrid_pqc=True)
+    r_tls_sh_ok = inspect_tls_handshake_pp26_4956(tls_patched_sh, require_hybrid_pqc=True)
+    r_tls_hrr_ok = inspect_tls_handshake_pp26_4956(tls_patched_hrr, require_hybrid_pqc=True)
+    r_ike_22 = inspect_ikev2_pp26_4956(ike_grp22, ppk_mandatory=True)
+    r_ike_no_use = inspect_ikev2_pp26_4956(ike_no_use_ppk, ppk_mandatory=True)
+    r_ike_ok1 = inspect_ikev2_pp26_4956(ike_ok_init, ppk_mandatory=True)
+    r_ike_sk_wire = inspect_ikev2_pp26_4956(ike_sk_auth_wire, ppk_mandatory=True)
+    r_ike_inner_bad = inspect_ikev2_decrypted_auth_payloads(first_bad, inner_no_ppk, ppk_mandatory=True)
+    r_ike_inner_ok = inspect_ikev2_decrypted_auth_payloads(first_ok, inner_ok_ppk, ppk_mandatory=True)
+
+    runux_blocked_all_downgrades = (
+        r_tls_sh_bad["action"] == "DROP"
+        and r_tls_ch_bad["action"] == "DROP"
+        and r_ike_22["action"] == "DROP"
+        and r_ike_no_use["action"] == "DROP"
+        and r_ike_inner_bad["action"] == "DROP"
+        and r_tls_ch_ok["action"] == "ALLOW"
+        and r_tls_sh_ok["action"] == "ALLOW"
+        and r_tls_hrr_ok["action"] == "ALLOW"
+        and r_ike_ok1["action"] == "ALLOW"
+        and r_ike_sk_wire["action"] == "ALLOW"
+        and r_ike_inner_ok["action"] == "ALLOW"
+    )
+
+    return {
+        "attack": "Wire-Level TLS 1.3 (P-256/ffdhe2048) & IKEv2 (Group 22 / SK + Post-Decrypt NO_PPK_AUTH) Downgrade",
+        "epistemic_tag": "OFFICIAL_POLICY",
+        "unfiltered_admitted_downgrades": unfiltered_admitted_downgrades,
+        "patch": "RunuX #[no_std] ebpf_firewall NSA PP-26-4956 Action 2/6 + Post-Decrypt RFC 8784 Validator",
+        "runux_filter_blocked_downgrades_and_allowed_hardened": runux_blocked_all_downgrades,
+    }
+
+
+def sim_ikev2_ppk_strip_and_e8_reconciliation_noise() -> Dict[str, object]:
+    """Attack 8 (Wave 3): IKEv2 RFC 8784 PPK stripping + noisy KEM reconciliation vs. E_8/Golay G_24."""
+    from .lattice_reconciliation import benchmark_e8_and_golay_reconciliation
+    from .runux_policy import derive_rfc8784_ikev2_keys
+
+    ni = secrets.token_bytes(32)
+    nr = secrets.token_bytes(32)
+    g_ir = secrets.token_bytes(48)  # Compromised classical ECDH shared secret
+    spii = b"\xaa" * 8
+    spir = b"\xbb" * 8
+    ppk = secrets.token_bytes(32)
+
+    # Vulnerable non-PPK SA: adversary who recovers g_ir derives identical Child SA ESP key
+    unmixed_victim = derive_rfc8784_ikev2_keys(ni, nr, g_ir, spii, spir, ppk=None, ppk_mandatory=False)
+    unmixed_attacker = derive_rfc8784_ikev2_keys(ni, nr, g_ir, spii, spir, ppk=None, ppk_mandatory=False)
+    unmixed_esp_compromised = hmac.compare_digest(
+        unmixed_victim["child_sa_esp_key"], unmixed_attacker["child_sa_esp_key"]
+    )
+
+    # Patched RFC 8784 mandatory PPK: missing PPK raises ValueError AND attacker with g_ir cannot match Child SA key
+    missing_ppk_rejected = False
+    try:
+        derive_rfc8784_ikev2_keys(ni, nr, g_ir, spii, spir, ppk=None, ppk_mandatory=True)
+    except ValueError:
+        missing_ppk_rejected = True
+
+    mixed_victim = derive_rfc8784_ikev2_keys(ni, nr, g_ir, spii, spir, ppk=ppk, ppk_mandatory=True)
+    attacker_wrong_ppk = derive_rfc8784_ikev2_keys(
+        ni, nr, g_ir, spii, spir, ppk=secrets.token_bytes(32), ppk_mandatory=True
+    )
+    ppk_protected_esp = (
+        missing_ppk_rejected
+        and mixed_victim["ppk_mixed"]
+        and not hmac.compare_digest(mixed_victim["child_sa_esp_key"], unmixed_attacker["child_sa_esp_key"])
+        and not hmac.compare_digest(mixed_victim["child_sa_esp_key"], attacker_wrong_ppk["child_sa_esp_key"])
+    )
+
+    # E_8 Voronoi + Golay G_24 [24,12,8] reconciliation check
+    recon = benchmark_e8_and_golay_reconciliation(trials=300, noise_sigma=0.22, seed=20261208)
+    recon_verified = (
+        recon["e8_vs_z8_reconciliation"]["e8_outperforms_z8"]
+        and recon["e8_vs_z8_reconciliation"]["all_quantized_points_in_e8"]
+        and recon["golay24_fuzzy_extractor"]["recovery_rate_pct"] == 100.0
+    )
+
+    return {
+        "attack": "IKEv2 Child SA Key Compromise Without RFC 8784 PPK & Scalar Reconciliation Noise Failures",
+        "epistemic_tag": "VERIFIED_MATH",
+        "unmixed_esp_compromised_on_ecdh_break": unmixed_esp_compromised,
+        "patch": "RunuX ESP RFC 8784 Mandatory 256b PPK + E_8 Voronoi / Golay G_24 [24,12,8] Reconciliation",
+        "ppk_and_reconciliation_verified": bool(ppk_protected_esp and recon_verified),
+        "e8_vs_z8_fer": {
+            "z8_scalar_fer": recon["e8_vs_z8_reconciliation"]["z8_scalar_failure_rate"],
+            "e8_voronoi_fer": recon["e8_vs_z8_reconciliation"]["e8_voronoi_failure_rate"],
+        },
+        "golay24_recovery_pct": recon["golay24_fuzzy_extractor"]["recovery_rate_pct"],
+    }
+
+
 def run_all_attack_simulations() -> Dict[str, object]:
-    """Execute all 6 defensive attack simulations (Waves 1 & 2) & verify every patch defeats its attack."""
+    """Execute all 8 defensive attack simulations (Waves 1-3) & verify every patch defeats its attack."""
     s1 = sim_ecdsa_nonce_reuse_vs_rfc6979()
     s2 = sim_invalid_curve_twist_crt_vs_validation()
     s3 = sim_ecdh_compromise_vs_psk_mixing()
     s4 = sim_chrome164_intermediate_trap_vs_p384_patch()
     s5 = sim_bn254_epoch_boundary_burst_vs_rolling_guard()
     s6 = sim_secp256k1_mempool_frontrun_vs_commit_reveal()
+    s7 = sim_tls13_and_ikev2_downgrade_vs_runux_ebpf()
+    s8 = sim_ikev2_ppk_strip_and_e8_reconciliation_noise()
 
     all_attacks_reproduced = (
         s1["vulnerable_key_recovered"]
@@ -578,6 +718,8 @@ def run_all_attack_simulations() -> Dict[str, object]:
         and s4["auditor_caught_hidden_p256_intermediate"]
         and s5["fixed_epoch_2x_burst_succeeded"]
         and s6["exposed_eoa_frontrun_succeeded"]
+        and s7["unfiltered_admitted_downgrades"]
+        and s8["unmixed_esp_compromised_on_ecdh_break"]
     )
     all_patches_verified = (
         s1["patch_defeated_attack"]
@@ -587,10 +729,12 @@ def run_all_attack_simulations() -> Dict[str, object]:
         and s4["patched_chain_pp26_4956_interim_compliant"]
         and s5["rolling_guard_blocked_midnight_and_23h_bursts"]
         and s6["vault_blocked_redirect_and_replay"]
+        and s7["runux_filter_blocked_downgrades_and_allowed_hardened"]
+        and s8["ppk_and_reconciliation_verified"]
     )
     return {
-        "suite": "socrate-crypto-wave2-defensive-attack-simulations",
+        "suite": "socrate-crypto-wave3-defensive-attack-simulations",
         "all_attacks_reproduced": bool(all_attacks_reproduced),
         "all_patches_verified": bool(all_patches_verified),
-        "simulations": [s1, s2, s3, s4, s5, s6],
+        "simulations": [s1, s2, s3, s4, s5, s6, s7, s8],
     }

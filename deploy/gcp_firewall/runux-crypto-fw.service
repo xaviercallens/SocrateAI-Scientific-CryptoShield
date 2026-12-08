@@ -1,0 +1,31 @@
+[Unit]
+Description=RunuX NSA PP-26-4956 / RFC 8784 Intelligent Cryptographic Firewall
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+Type=simple
+DynamicUser=yes
+ExecStart=/usr/local/bin/runux-crypto-fw \
+  --tls-listen 0.0.0.0:8443 --tls-upstream 127.0.0.1:9443 \
+  --ike-listen 0.0.0.0:8500 --ike-upstream 127.0.0.1:9500 \
+  --health-listen 0.0.0.0:8080
+Restart=on-failure
+RestartSec=2s
+
+# Hardened Linux systemd sandbox (ideal for low-cost GCP e2-micro 1 GB RAM VM)
+NoNewPrivileges=yes
+ProtectSystem=strict
+ProtectHome=yes
+PrivateTmp=yes
+ProtectKernelTunables=yes
+ProtectKernelModules=yes
+ProtectControlGroups=yes
+RestrictNamespaces=yes
+LockPersonality=yes
+MemoryDenyWriteExecute=yes
+MemoryMax=128M
+CPUQuota=50%
+
+[Install]
+WantedBy=multi-user.target

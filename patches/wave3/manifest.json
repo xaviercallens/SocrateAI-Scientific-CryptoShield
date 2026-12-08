@@ -1,0 +1,13 @@
+{
+  "kit_version": "0.3.0-wave3",
+  "scope": "Wave 3 RunuX Rust #[no_std] eBPF PP-26-4956 Filter, ESP RFC 8784 PPK Mixer & E_8/Golay Bounds",
+  "file_count": 6,
+  "files": [
+    "runux_kernel/Cargo.toml",
+    "runux_kernel/policy_manifest.json",
+    "runux_kernel/src/bin/runux_crypto_fw.rs",
+    "runux_kernel/src/esp_rfc8784_ppk.rs",
+    "runux_kernel/src/lib.rs",
+    "runux_kernel/src/pp26_4956_ebpf_guard.rs"
+  ]
+}

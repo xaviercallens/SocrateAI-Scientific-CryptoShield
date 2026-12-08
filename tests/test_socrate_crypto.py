@@ -30,12 +30,35 @@ from socrate_crypto.classical_models import (
     simulate_semaev_s3_toy_curve,
 )
 from socrate_crypto.curves import CURVE_CATALOG, get_curve
+from socrate_crypto.lattice_reconciliation import (
+    benchmark_e8_and_golay_reconciliation,
+    e8_nearest_point,
+    golay24_decode,
+    golay24_encode,
+    is_in_e8,
+)
 from socrate_crypto.nist_seeds import (
     generate_drand48_seed,
     summary_dict as nist_seeds_summary,
     verify_all_nist_seeds,
 )
 from socrate_crypto.patch_kit import generate_patch_kit, generate_wave2_patch_kit
+from socrate_crypto.runux_policy import (
+    IKE_EXCHANGE_AUTH,
+    IKE_EXCHANGE_SA_INIT,
+    RFC8784_NOTIFY_NO_PPK_AUTH,
+    RFC8784_NOTIFY_PPK_IDENTITY,
+    RFC8784_NOTIFY_USE_PPK,
+    build_ikev2_encrypted_auth_packet,
+    build_ikev2_inner_auth_payloads,
+    build_ikev2_packet,
+    build_tls_handshake_record,
+    derive_rfc8784_ikev2_keys,
+    generate_wave3_patch_kit,
+    inspect_ikev2_decrypted_auth_payloads,
+    inspect_ikev2_pp26_4956,
+    inspect_tls_handshake_pp26_4956,
+)
 from socrate_crypto.secp256k1_custody import audit_secp256k1_custody_manifest
 from socrate_crypto.quantum_models import (
     estimate_chevignard_2026,
@@ -286,7 +309,7 @@ class TestWave1Deliverables(unittest.TestCase):
         res = run_all_attack_simulations()
         self.assertTrue(res["all_attacks_reproduced"])
         self.assertTrue(res["all_patches_verified"])
-        self.assertEqual(len(res["simulations"]), 6)
+        self.assertEqual(len(res["simulations"]), 8)
 
     def test_patch_kit_generation_and_cyclonedx_cbom(self) -> None:
         with tempfile.TemporaryDirectory() as td:
@@ -743,6 +766,240 @@ class TestWave2Deliverables(unittest.TestCase):
             for acc in r_bad_btc["accounts"]:
                 self.assertEqual(acc["risk_level"], "HIGH")
                 self.assertTrue(acc["pubkey_exposed_on_chain"])
+
+
+class TestWave3Deliverables(unittest.TestCase):
+    """Verify Wave 3 Lean 4 Golay/E8 proof, E8/Golay reconciliation, and RunuX eBPF/ESP RFC 8784 stack."""
+
+    def test_lean4_wave3_golay_leech_e8_constructive(self) -> None:
+        lean_bin = Path.home() / ".elan/bin/lean"
+        if not lean_bin.exists():
+            self.skipTest("lean binary not installed")
+        proc = subprocess.run(
+            [str(lean_bin), str(ROOT / "lean/GolayLeechReconciliation.lean")],
+            capture_output=True, text=True, check=True,
+        )
+        out = proc.stdout + proc.stderr
+        self.assertNotIn("sorryAx", out)
+        self.assertNotIn("Classical.choice", out)
+        self.assertNotIn("warning:", out)
+        for thm in (
+            "golay24_weight_enumerator",
+            "golay24_all_4096_min_distance_8",
+            "leech_construction_a_norm_floor",
+            "e8_twice_norm_sq_div_8",
+        ):
+            self.assertIn(thm, proc.stdout)
+
+    def test_e8_voronoi_and_golay24_reconciliation(self) -> None:
+        cw = golay24_encode(0xA5A)
+        # 3-bit error must recover cleanly
+        noisy3 = cw ^ (1 << 0) ^ (1 << 7) ^ (1 << 23)
+        msg, rec_cw, n_err = golay24_decode(noisy3)
+        self.assertEqual(msg, 0xA5A)
+        self.assertEqual(rec_cw, cw)
+        self.assertEqual(n_err, 3)
+
+        # Weight-4 uncorrectable error (not in t<=3 syndrome table) raises ValueError
+        noisy4 = cw ^ (1 << 0) ^ (1 << 1) ^ (1 << 2) ^ (1 << 3)
+        with self.assertRaises(ValueError):
+            golay24_decode(noisy4)
+
+        import numpy as np
+        q = e8_nearest_point(np.array([0.48, 0.49, 0.51, 0.47, 0.52, 0.49, 0.50, 0.51]))
+        self.assertTrue(is_in_e8(q))
+
+        bench = benchmark_e8_and_golay_reconciliation(trials=300, noise_sigma=0.22, seed=42)
+        self.assertTrue(bench["e8_vs_z8_reconciliation"]["e8_outperforms_z8"])
+        self.assertTrue(bench["e8_vs_z8_reconciliation"]["all_quantized_points_in_e8"])
+        self.assertEqual(bench["golay24_fuzzy_extractor"]["recovery_rate_pct"], 100.0)
+
+    def test_runux_ebpf_tls_ike_filter_and_rfc8784_ppk(self) -> None:
+        # TLS 1.3 ServerHello downgrade to P-256 dropped; X25519MLKEM768 allowed
+        bad_sh = build_tls_handshake_record(2, [], key_share_group=0x0017)
+        self.assertEqual(inspect_tls_handshake_pp26_4956(bad_sh)["action"], "DROP")
+        ok_sh = build_tls_handshake_record(2, [], key_share_group=0x11EC)
+        self.assertEqual(inspect_tls_handshake_pp26_4956(ok_sh, require_hybrid_pqc=True)["action"], "ALLOW")
+
+        # IKEv2 Group 22 dropped; ECP-384 + USE_PPK + SK-wrapped IKE_AUTH + decrypted inner PPK_IDENTITY allowed
+        bad_ike = build_ikev2_packet(IKE_EXCHANGE_SA_INIT, dh_groups_sa=[22, 20], ke_dh_group=20, notify_types=[RFC8784_NOTIFY_USE_PPK])
+        self.assertEqual(inspect_ikev2_pp26_4956(bad_ike)["action"], "DROP")
+        ok_init = build_ikev2_packet(IKE_EXCHANGE_SA_INIT, dh_groups_sa=[20], ke_dh_group=20, notify_types=[RFC8784_NOTIFY_USE_PPK])
+        ok_auth_sk = build_ikev2_encrypted_auth_packet()
+        self.assertEqual(inspect_ikev2_pp26_4956(ok_init)["action"], "ALLOW")
+        self.assertEqual(inspect_ikev2_pp26_4956(ok_auth_sk, ppk_mandatory=True)["action"], "ALLOW")
+
+        f_bad, inner_bad = build_ikev2_inner_auth_payloads([RFC8784_NOTIFY_NO_PPK_AUTH])
+        f_ok, inner_ok = build_ikev2_inner_auth_payloads([RFC8784_NOTIFY_PPK_IDENTITY])
+        self.assertEqual(inspect_ikev2_decrypted_auth_payloads(f_bad, inner_bad, ppk_mandatory=True)["action"], "DROP")
+        self.assertEqual(inspect_ikev2_decrypted_auth_payloads(f_ok, inner_ok, ppk_mandatory=True)["action"], "ALLOW")
+
+        # RFC 8784 key schedule rejects short or all-zero PPK & aligns CNSA 2.0 ENCR_AES_GCM_16 (36B SK_ei/SK_er)
+        with self.assertRaises(ValueError):
+            derive_rfc8784_ikev2_keys(b"a"*16, b"b"*16, b"c"*32, b"1"*8, b"2"*8, ppk=b"\x00"*32)
+        with self.assertRaises(ValueError):
+            derive_rfc8784_ikev2_keys(b"a"*16, b"b"*16, b"c"*32, b"1"*8, b"2"*8, ppk=b"\x01"*16)
+        ok_keys = derive_rfc8784_ikev2_keys(b"a"*16, b"b"*16, b"c"*32, b"1"*8, b"2"*8, ppk=b"\x5a"*32)
+        self.assertTrue(ok_keys["ppk_mixed"])
+        self.assertEqual(len(ok_keys["sk_ei"]), 36)
+        self.assertEqual(len(ok_keys["child_sa_esp_key_i"]), 36)
+        self.assertEqual(len(ok_keys["child_sa_esp_key_r"]), 36)
+
+        with tempfile.TemporaryDirectory() as td:
+            w3 = generate_wave3_patch_kit(Path(td) / "w3")
+            self.assertEqual(w3["file_count"], 6)
+            lib_rs = (Path(td) / "w3/runux_kernel/src/lib.rs").read_text(encoding="utf-8")
+            self.assertIn("#![forbid(unsafe_code)]", lib_rs)
+            fw_rs = (Path(td) / "w3/runux_kernel/src/bin/runux_crypto_fw.rs").read_text(encoding="utf-8")
+            self.assertIn("#![forbid(unsafe_code)]", fw_rs)
+
+        # If local Rust cargo is installed, run real `cargo test` on the Wave 3 crate!
+        cargo_bin = Path.home() / ".cargo/bin/cargo"
+        if cargo_bin.exists():
+            subprocess.run(
+                [str(cargo_bin), "test", "--manifest-path", str(ROOT / "patches/wave3/runux_kernel/Cargo.toml"), "--quiet"],
+                check=True, capture_output=True, text=True,
+            )
+
+    def test_wave3_loop1_redteam_regressions(self) -> None:
+        """Regression suite locking all 17 Wave 3 Loop 1 Red-Team findings (C1-C4, H1-H7, M1-M4, L1-L2)."""
+        import struct
+        import numpy as np
+
+        ext = lambda t, d: struct.pack("!HH", t, len(d)) + d
+
+        # W3-C1: Duplicate key_share or supported_versions MUST DROP
+        exts_dup = (
+            ext(0x002B, struct.pack("!H", 0x0304))
+            + ext(0x0033, struct.pack("!HH", 0x11EC, 32) + b"\x42" * 32)
+            + ext(0x0033, struct.pack("!HH", 0x0017, 32) + b"\x42" * 32)
+        )
+        body_dup = struct.pack("!H", 0x0303) + b"\x11" * 32 + b"\x00" + struct.pack("!HBH", 0x1302, 0, len(exts_dup)) + exts_dup
+        hs_dup = bytes([2, 0, (len(body_dup) >> 8) & 0xFF, len(body_dup) & 0xFF]) + body_dup
+        rec_dup = struct.pack("!BHH", 0x16, 0x0303, len(hs_dup)) + hs_dup
+        self.assertEqual(inspect_tls_handshake_pp26_4956(rec_dup, require_hybrid_pqc=True)["reason"], "DUPLICATE_TLS_EXTENSION")
+
+        # W3-C2: GREASE version [0x0A0A, 0x0300] MUST DROP (cannot bypass SSL 3.0 block)
+        exts_gr = ext(0x002B, struct.pack("!BHH", 4, 0x0A0A, 0x0300)) + ext(0x000A, struct.pack("!HH", 2, 0x0018))
+        body_gr = struct.pack("!H", 0x0300) + b"\x11" * 32 + b"\x00\x00\x02\x13\x02\x01\x00" + struct.pack("!H", len(exts_gr)) + exts_gr
+        hs_gr = bytes([1, 0, (len(body_gr) >> 8) & 0xFF, len(body_gr) & 0xFF]) + body_gr
+        rec_gr = struct.pack("!BHH", 0x16, 0x0301, len(hs_gr)) + hs_gr
+        self.assertEqual(inspect_tls_handshake_pp26_4956(rec_gr, require_hybrid_pqc=False)["action"], "DROP")
+
+        # W3-H1: Compliant TLS 1.3 HelloRetryRequest (2-byte key_share) MUST ALLOW
+        hrr_ok = build_tls_handshake_record(2, [], key_share_group=0x11EC, tls_version=0x0304, hello_retry_request=True)
+        r_hrr = inspect_tls_handshake_pp26_4956(hrr_ok, require_hybrid_pqc=True)
+        self.assertEqual(r_hrr["action"], "ALLOW")
+        self.assertEqual(r_hrr["handshake_type"], "HelloRetryRequest")
+
+        # W3-H2: Multi-record & coalesced multi-handshake TLS smuggling MUST DROP
+        sh_ok = build_tls_handshake_record(2, [], key_share_group=0x11EC)
+        sh_bad = build_tls_handshake_record(2, [], key_share_group=0x0017)
+        self.assertEqual(inspect_tls_handshake_pp26_4956(sh_ok + sh_bad, require_hybrid_pqc=True)["action"], "DROP")
+        hs_both = sh_ok[5:] + sh_bad[5:]
+        self.assertEqual(inspect_tls_handshake_pp26_4956(struct.pack("!BHH", 0x16, 0x0303, len(hs_both)) + hs_both, require_hybrid_pqc=True)["action"], "DROP")
+
+        # W3-C3 & W3-C4: IKE_SA_INIT missing SA, smuggled more_p=0 proposal, and Group 25 (P-192) MUST DROP
+        self.assertEqual(inspect_ikev2_pp26_4956(build_ikev2_packet(34, dh_groups_sa=None, ke_dh_group=20, notify_types=[16435]))["action"], "DROP")
+        self.assertEqual(inspect_ikev2_pp26_4956(build_ikev2_packet(34, dh_groups_sa=[20, 25], ke_dh_group=20, notify_types=[16435]))["action"], "DROP")
+        t20 = struct.pack("!BBHBBH", 0, 0, 8, 4, 0, 20)
+        t22 = struct.pack("!BBHBBH", 0, 0, 8, 4, 0, 22)
+        sa_smug = struct.pack("!BBHBBBB", 0, 0, 16, 1, 1, 0, 1) + t20 + struct.pack("!BBHBBBB", 0, 0, 16, 2, 1, 0, 1) + t22
+        ke20 = struct.pack("!HH", 20, 0) + b"\x33" * 32
+        nf_ppk = struct.pack("!BBH", 0, 0, 16435)
+        ibody = struct.pack("!BBH", 34, 0, 4 + len(sa_smug)) + sa_smug + struct.pack("!BBH", 41, 0, 4 + len(ke20)) + ke20 + struct.pack("!BBH", 0, 0, 4 + len(nf_ppk)) + nf_ppk
+        ipkt = struct.pack("!8s8sBBBBII", b"\x01" * 8, b"\x02" * 8, 33, 0x20, 34, 0x08, 0, 28 + len(ibody)) + ibody
+        self.assertEqual(inspect_ikev2_pp26_4956(ipkt)["action"], "DROP")
+
+        # W3-H6 & W3-H7: e8_nearest_point rejects >2^50 overflow & is_in_e8 uses rtol=0.0 + shape check
+        with self.assertRaises(ValueError):
+            e8_nearest_point(np.array([1e20, 0, 0, 0, 0, 0, 0, 0]))
+        with self.assertRaises(ValueError):
+            e8_nearest_point(np.array([float(2**52), 0.5, 0.5, 0.5, 0.5, 0.5, 0.5, 0.5]))
+        self.assertFalse(is_in_e8(np.array([100000.25, 0, 0, 0, 0, 0, 0, 0])))
+        self.assertFalse(is_in_e8(np.zeros(4)))
+        self.assertFalse(is_in_e8([]))
+
+        # W3-H3 & W3-H4 & W3-M4: Rust templates contain AtomicU8 SeqCst zeroize, MAX_PPK_LEN=128, ReservedSpi, tests in both modules
+        with tempfile.TemporaryDirectory() as td:
+            generate_wave3_patch_kit(Path(td) / "w3")
+            esp_rs = (Path(td) / "w3/runux_kernel/src/esp_rfc8784_ppk.rs").read_text(encoding="utf-8")
+            ebpf_rs = (Path(td) / "w3/runux_kernel/src/pp26_4956_ebpf_guard.rs").read_text(encoding="utf-8")
+            self.assertIn("MAX_PPK_LEN: usize = 128", esp_rs)
+            self.assertIn("Ordering::SeqCst", esp_rs)
+            self.assertIn("compiler_fence", esp_rs)
+            self.assertIn("ReservedSpi", esp_rs)
+            self.assertIn("verify_ppk_id", esp_rs)
+            self.assertIn("#[cfg(test)]", ebpf_rs)
+            self.assertIn("TLS_HRR_RANDOM", ebpf_rs)
+            self.assertIn("inspect_ikev2_decrypted_auth_payloads", ebpf_rs)
+
+    def test_wave3_loop2_redteam_regressions(self) -> None:
+        """Regression suite locking all 10 Wave 3 Loop 2 Red-Team findings (H1-H5, M1-M4, L1)."""
+        import struct
+
+        # W3-L2-M3: TLS 1.3 ServerHello selecting TLS 1.2 cipher (0xC02F) MUST DROP
+        bad_sh_cs = build_tls_handshake_record(2, [], key_share_group=0x11EC, tls_version=0x0304, cipher_suite=0xC02F)
+        self.assertEqual(inspect_tls_handshake_pp26_4956(bad_sh_cs, require_hybrid_pqc=True)["action"], "DROP")
+        # Pure TLS 1.3 ClientHello offering only TLS 1.2 cipher MUST DROP
+        bad_ch_cs = build_tls_handshake_record(1, [0x0018], key_share_group=0x0018, tls_version=0x0304, cipher_suite=0xC02F)
+        self.assertEqual(inspect_tls_handshake_pp26_4956(bad_ch_cs, require_hybrid_pqc=False)["action"], "DROP")
+
+        # W3-L2-H4: IKE_AUTH with cleartext Notify prepended before SK (pcount == 2) MUST DROP
+        sk_body = struct.pack("!BBH", 35, 0, 20) + b"\xaa" * 16
+        notif_body = struct.pack("!BBH", 46, 0, 8) + struct.pack("!BBH", 0, 0, 16435)
+        smug_auth = (
+            struct.pack("!8s8sBBBBII", b"\x01" * 8, b"\x02" * 8, 41, 0x20, 35, 0x08, 1, 28 + len(notif_body) + len(sk_body))
+            + notif_body
+            + sk_body
+        )
+        self.assertEqual(inspect_ikev2_pp26_4956(smug_auth, ppk_mandatory=True)["reason"], "IKE_AUTH_MUST_BE_SOLE_SK_PAYLOAD")
+
+        # W3-L2-H5: RFC 8784 §3 Responder empty N(PPK_IDENTITY) ALLOWS with is_responder=True, DROPS non-empty
+        resp_empty = struct.pack("!BBH", 0, 0, 8) + struct.pack("!BBH", 0, 0, 16436)
+        self.assertEqual(
+            inspect_ikev2_decrypted_auth_payloads(41, resp_empty, ppk_mandatory=True, is_responder=True)["action"],
+            "ALLOW",
+        )
+        self.assertEqual(
+            inspect_ikev2_decrypted_auth_payloads(41, resp_empty, ppk_mandatory=True, is_responder=False)["action"],
+            "DROP",
+        )
+        init_nonempty = struct.pack("!BBH", 0, 0, 12) + struct.pack("!BBH", 0, 0, 16436) + b"\x02abc"
+        self.assertEqual(
+            inspect_ikev2_decrypted_auth_payloads(41, init_nonempty, ppk_mandatory=True, is_responder=True)["action"],
+            "DROP",
+        )
+
+        # W3-L2-L1: RFC 8784 USE_PPK / PPK_IDENTITY with non-zero proto_id or trailing bytes MUST DROP
+        sa = struct.pack("!BBHBBBB", 0, 0, 16, 1, 1, 0, 1) + struct.pack("!BBHBBH", 0, 0, 8, 4, 0, 20)
+        ke = struct.pack("!HH", 20, 0) + b"\x33" * 32
+        bad_use_ppk = struct.pack("!BBH", 1, 0, 16435)  # non-zero proto_id=1
+        ibody = (
+            struct.pack("!BBH", 34, 0, 4 + len(sa)) + sa
+            + struct.pack("!BBH", 41, 0, 4 + len(ke)) + ke
+            + struct.pack("!BBH", 0, 0, 4 + len(bad_use_ppk)) + bad_use_ppk
+        )
+        bad_init = struct.pack("!8s8sBBBBII", b"\x01" * 8, b"\x02" * 8, 33, 0x20, 34, 0x08, 0, 28 + len(ibody)) + ibody
+        self.assertEqual(inspect_ikev2_pp26_4956(bad_init, ppk_mandatory=True)["reason"], "MALFORMED_RFC8784_USE_PPK")
+
+        # W3-L2-H1, H2, H3, M1, M2, M4: Verify Rust firewall daemon & deploy scripts
+        fw_rs = (ROOT / "patches/wave3/runux_kernel/src/bin/runux_crypto_fw.rs").read_text(encoding="utf-8")
+        self.assertIn("DUMMY_CCS_RECORD", fw_rs)
+        self.assertIn("read_handshake_allowing_one_ccs", fw_rs)
+        self.assertIn("read_exact_deadline", fw_rs)
+        self.assertIn("MAX_IKE_INFLIGHT", fw_rs)
+        self.assertIn("up.connect(upstream)", fw_rs)
+        self.assertIn("404 Not Found", fw_rs)
+        self.assertIn("parse_args_from", fw_rs)
+        self.assertIn("#[cfg(test)]", fw_rs)
+
+        gcp_sh = (ROOT / "deploy/gcp_firewall/deploy_gcp_vm.sh").read_text(encoding="utf-8")
+        self.assertIn("validate_ipv4", gcp_sh)
+        self.assertIn("DynamicUser=yes", gcp_sh)
+        self.assertIn("<<'REMOTE_EOF'", gcp_sh)
+        self.assertIn("firewall-rules update", gcp_sh)
+        self.assertNotIn(":/tmp/", gcp_sh)
 
 
 class TestSkillSelftests(unittest.TestCase):

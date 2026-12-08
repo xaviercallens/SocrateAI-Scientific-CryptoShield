@@ -18,6 +18,9 @@ description: >-
 - **Wave 3 (`v0.3.0-wave3` — Thu Dec 10):** `RunuX` Rust `#[no_std]` `ebpf_firewall` `PP-26-4956` Action 6 module + `esp4`/`esp6` `RFC 8784` PPK mixing specs + `GolayLeechReconciliation.lean` ($E_8$/$\Lambda_{24}$).
 - **Wave 4 (`v0.4.0-wave4` — Fri Dec 11):** Mini-CIRG (`GWAYA` fail-closed CI gate + `AutoevolveAI` negative controls + `AMCP` fleet scanner + `TNN-UniversModel` V-JEPA timing/TLS anomaly pipeline).
 - **Wave 5 (`v1.0.0-rc1` Sat–Sun Dec 12–13 $\to$ `v1.0.0` Mon Dec 14):** Full end-to-end compliance dress rehearsal, global industry executive whitepaper, press/disclosure kit, and release publication.
+- **Final Real-World Validation Gate (Local Rust Host + Low-Cost GCP `e2-micro` VM):**
+  1. **Local Live Rust Host Validation:** Execute `bash deploy/local_validate_firewall.sh` — compiles zero-unsafe `runux-crypto-fw` release binary (`cargo test` + `cargo build --release`), runs live `openssl s_client` (`P-256` DROP, `X25519` DROP, `P-384` ALLOW) and live UDP IKEv2 (`Group 22`/missing-`USE_PPK` DROP, `ECP-384+USE_PPK` & `SK`-framed `IKE_AUTH` ALLOW), and asserts `/metrics` JSON telemetry.
+  2. **Cloud Platform Live Validation (GCP Low-Cost `e2-micro` VM):** After explicit human approval, provision hardened `e2-micro` intelligent firewall via `bash deploy/gcp_firewall/deploy_gcp_vm.sh --apply`, execute live external probes via `bash deploy/gcp_firewall/validate_gcp_vm.sh --ip <EXT_IP>`, record signed telemetry log, and clean up via `--teardown`.
 
 ## Mandatory Per-Wave Protocol (Repeat Every Wave)
 1. **Literature & Lean 4 Ingestion (`research/wave<N>/`):** Download latest primary preprints, standards advisories, and Lean 4 formal proofs from recent AI mathematics / cryptanalysis disclosures.

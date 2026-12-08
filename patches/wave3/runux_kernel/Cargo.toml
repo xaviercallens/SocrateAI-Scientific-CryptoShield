@@ -1,0 +1,14 @@
+[package]
+name = "runux-pp26-4956-crypto-guard"
+version = "0.3.0"
+edition = "2021"
+license = "MIT"
+description = "RunuX #[no_std] zero-unsafe eBPF NSA PP-26-4956 Action 6 filter, ESP RFC 8784 PPK mixer & intelligent firewall daemon"
+
+[lib]
+name = "runux_pp26_4956_crypto_guard"
+path = "src/lib.rs"
+
+[[bin]]
+name = "runux-crypto-fw"
+path = "src/bin/runux_crypto_fw.rs"
