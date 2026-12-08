@@ -30,7 +30,8 @@
 | **Wave 3 (+ Live GCP)** | `v0.3.0-wave3` / `v0.3.1-gcp-live` | `GolayLeechReconciliation.lean` ($G_{24}$ `[24,12,8]` + $E_8$/$\Lambda_{24}$), zero-unsafe `#![no_std]` RunuX Rust crate (`pp26_4956_ebpf_guard`, `esp_rfc8784_ppk` w/ `AtomicU8` `SeqCst` Drop zeroize & `ct_eq`), `runux-crypto-fw` daemon (HRR+CCS, Slowloris deadline, concurrent UDP), live GCP `e2-micro` Spot VM deployment & 19-scenario WAN attack suite, Attacks 7–8 | 3-Loop **APPROVED** (27 findings closed) + **Live GCP Spot VM `19/19 PASS`**, `1.12 MB` RSS, `systemd-analyze security: 1.2 OK`, `ecdsa-with-SHA384` |
 | **Wave 4** | `v0.4.0-wave4` | `MiniCirgGateSoundness.lean` (14 constructive theorems), **Mini-CIRG** (`GWAYA` fail-closed CI gate + OASIS SARIF 2.1.0, `AutoevolveAI` 5 synthetic negative controls, `AMCP` fleet scanner, `TNN-UniversModel` Dudect Welch's $t$-test & firewall telemetry anomaly engine), Open-Source Embeddable SDK (`sdk/`, `.github/workflows/cryptoshield-ci.yml`, `examples/community_quickstart_demo.py`), Attacks 9–10 | 3-Loop **APPROVED** (25 findings closed) + `38/38` Python / `6/6` Rust / `5/5` Lean 4 / `19/19` Live GCP CI |
 | **Wave 5 (`v1.0.0`)** | **`v1.0.0`** | Unified 8-pillar Compliance Dress Rehearsal (`cli.py dress-rehearsal` + SHA-256 sealed evidence ledger), Global Executive Whitepaper (`deliverables/v1.0.0/*.{md,docx,pdf}`), Global Press & Disclosure Kit, and SHA-256-verified Fast-Restart Backup/Restore (`scripts/{backup,restore}_fast_restart.sh`) | Full 8/8 Dress Rehearsal **PASS** + Fast-Restart Round-Trip **PASS** |
-| **Plan B General Industry** | **`v1.1.0-industry-plan-b`** | Universal Enterprise & OSS Patch Kit (`patches/industry_plan_b/`: Caddy, HAProxy, Envoy, Apache, K8s cert-manager/Ingress, `gnark` BLS12-381, STARK adapter, Libreswan RFC 8784 PPK, WireGuard PSK rotator, Python & Node.js ES384/HS384 JWT guards, `step-ssh` P-384 CA, Cosign dual-sign workflow), automated read-only dry-run diff planner (`cli.py industry-plan`), and live TLS/CA endpoint auditor (`cli.py audit-endpoint`) | Automated unit/live tests + Red-Team verified |
+| **Plan B General Industry** | **`v1.1.0-industry-plan-b`** | Universal Enterprise & OSS Patch Kit (`patches/industry_plan_b/`: Caddy, HAProxy, Envoy, Apache, K8s cert-manager/Ingress, `gnark` BLS12-381, STARK adapter, Libreswan RFC 8784 PPK, WireGuard PSK rotator, Python & Node.js ES384/HS384 JWT guards, `step-ssh` P-384 CA, Cosign dual-sign workflow), automated read-only dry-run diff planner (`cli.py industry-plan`), and live TLS/CA endpoint auditor (`cli.py audit-endpoint`) | 3-Loop **APPROVED** (17 findings closed) + live Node.js & TLS tests |
+| **Standard Crypto Matcher** | **`v1.2.0-standard-matcher`** | Deterministic 42-profile Standard Cryptographic Algorithm Matcher & Plan B Migration Matrix (`cli.py match-standards`: ASN.1 OIDs, IANA TLS/IKE/JWS/SSH identifiers, native CycloneDX 1.6 CBOM mapping, `industry-plan` enrichment, and [`reports/plan_b_standard_algorithm_matching_matrix.md`](reports/plan_b_standard_algorithm_matching_matrix.md)) | 3-Loop **APPROVED** (13 findings closed) + collision-free worst-case index |
 
 ---
 
@@ -86,16 +87,19 @@ bash deploy/local_validate_firewall.sh
 # 5. Run the complete v1.0.0 8-pillar Compliance Dress Rehearsal (emits SHA-256 sealed evidence JSON)
 PYTHONPATH=src python3 -m socrate_crypto.cli dress-rehearsal --include-live-local --out reports/v1_0_0_dress_rehearsal_evidence.json
 
-# 6. Plan B General-Industry Remediation Planner, Patch Kit & Live Endpoint Auditor
+# 6. Plan B General-Industry Remediation Planner, Standard Crypto Matcher & Live Endpoint Auditor
 PYTHONPATH=src python3 -m socrate_crypto.cli industry-patch-kit --out patches/industry_plan_b
 PYTHONPATH=src python3 -m socrate_crypto.cli industry-plan --dir path/to/your/enterprise/repo
+PYTHONPATH=src python3 -m socrate_crypto.cli match-standards                       # Full Plan B standard crypto matrix
+PYTHONPATH=src python3 -m socrate_crypto.cli match-standards --query 1.2.840.10045.3.1.7
+PYTHONPATH=src python3 -m socrate_crypto.cli match-standards --cbom reports/wave1_sample_cbom.json
 PYTHONPATH=src python3 -m socrate_crypto.cli audit-endpoint --host your-authorized-host.example.com --port 443
 
 # 7. Create & verify a SHA-256 Fast-Restart Backup Archive (offline Git bundle + snapshot + prebuilt binary)
 bash scripts/backup_fast_restart.sh
 bash scripts/restore_fast_restart.sh --archive ~/SocrateAI-Backups/latest-fast-restart.tar.gz --dest /tmp/cryptoshield-restored
 
-# 7. Inspect quantitative curve risk ranking, 1997-1998 NIST seed provenance & all 10 attack simulations
+# 8. Inspect quantitative curve risk ranking, 1997-1998 NIST seed provenance & all 10 attack simulations
 PYTHONPATH=src python3 -m socrate_crypto.cli rank-curves
 PYTHONPATH=src python3 -m socrate_crypto.cli verify-seeds
 PYTHONPATH=src python3 -m socrate_crypto.cli attack-sim

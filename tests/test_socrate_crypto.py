@@ -68,6 +68,13 @@ from socrate_crypto.runux_policy import (
     inspect_tls_handshake_pp26_4956,
 )
 from socrate_crypto.secp256k1_custody import audit_secp256k1_custody_manifest
+from socrate_crypto.standard_matcher import (
+    STANDARD_ALGORITHM_CATALOG,
+    match_cbom_to_plan_b,
+    match_standard_algorithm,
+    propose_standard_migration_matrix,
+    standard_matrix_to_markdown,
+)
 from socrate_crypto.quantum_models import (
     estimate_chevignard_2026,
     estimate_google_qai_2026,
@@ -1712,6 +1719,295 @@ class TestIndustryPlanBSolution(unittest.TestCase):
             self.assertFalse(r3["nsa_pp26_4956_interim_compliant"])
         finally:
             srv3.terminate(); srv3.wait(timeout=3); td3.cleanup()
+
+
+class TestStandardAlgorithmMatcher(unittest.TestCase):
+    """Verify Plan B v1.2.0 Standard Cryptographic Algorithm Matcher, CBOM mapping & Red-Team regressions."""
+
+    def test_catalog_integrity_invariants_and_patch_artifacts_exist(self) -> None:
+        self.assertGreaterEqual(len(STANDARD_ALGORITHM_CATALOG), 30)
+        seen_names = set()
+        for entry in STANDARD_ALGORITHM_CATALOG:
+            self.assertNotIn(entry.canonical_name, seen_names)
+            seen_names.add(entry.canonical_name)
+            self.assertIn(entry.plan_b_workstream, {"B1", "B2", "B3", "B4", "B5", "COMPLIANT"})
+            self.assertIn(entry.priority, {"P0", "P1", "INTERIM_OK", "COMPLIANT_PQC"})
+            if entry.current_status == "FORBIDDEN":
+                self.assertEqual(entry.priority, "P0")
+            if entry.priority in ("P0", "P1"):
+                self.assertNotEqual(entry.plan_b_workstream, "COMPLIANT")
+            else:
+                self.assertEqual(entry.plan_b_workstream, "COMPLIANT")
+            self.assertGreater(len(entry.patch_kit_artifacts), 0)
+            for rel_path in entry.patch_kit_artifacts:
+                self.assertTrue(
+                    (ROOT / rel_path).is_file(),
+                    f"Missing referenced patch artifact {rel_path} in {entry.canonical_name}",
+                )
+
+    def test_deterministic_standard_identifier_matching(self) -> None:
+        cases = [
+            ("1.2.840.10045.3.1.7", "NIST-P256", "B1", "P0", "DEPRECATED_DEADLINE"),
+            ("0x0017", "NIST-P256", "B1", "P0", "DEPRECATED_DEADLINE"),
+            ("prime256v1", "NIST-P256", "B1", "P0", "DEPRECATED_DEADLINE"),
+            ("RSA-2048", "RSA-2048", "B1", "P0", "DEPRECATED_DEADLINE"),
+            ("3DES", "RSA-1024-3DES-RC4-LEGACY", "B1", "P0", "FORBIDDEN"),
+            ("0xC030", "TLS-LEGACY-1.0-1.2", "B1", "P0", "FORBIDDEN"),
+            ("TLS_ECDHE_RSA_WITH_AES_256_GCM_SHA384", "TLS-LEGACY-1.0-1.2", "B1", "P0", "FORBIDDEN"),
+            ("BrainpoolP256r1", "BRAINPOOL-P256", "B1", "P1", "DEPRECATED_DEADLINE"),
+            ("BrainpoolP384r1", "BRAINPOOL-P384-P512", "B1", "P1", "DEPRECATED_DEADLINE"),
+            ("alt_bn128", "BN254", "B2", "P0", "FORBIDDEN"),
+            ("EVM-0x08", "BN254", "B2", "P0", "FORBIDDEN"),
+            ("EIP-2537", "BLS12-381", "COMPLIANT", "INTERIM_OK", "INTERIM_OK"),
+            ("0x001D", "Curve25519-X25519", "B3", "P1", "AT_RISK_HNDL"),
+            ("X448", "Curve448-X448", "B3", "P1", "AT_RISK_HNDL"),
+            ("Ed448", "Ed448-SIGNATURE", "B4", "P1", "DEPRECATED_DEADLINE"),
+            ("group22", "LEGACY-DH-IKE-GROUPS-FORBIDDEN", "B3", "P0", "FORBIDDEN"),
+            ("modp2048", "MODP-1536-2048-FFDHE2048", "B3", "P1", "DEPRECATED_DEADLINE"),
+            ("alg-none", "JWT-ALG-NONE", "B4", "P0", "FORBIDDEN"),
+            ("ES256", "JWS-ES256-HS256-RS256", "B4", "P1", "DEPRECATED_DEADLINE"),
+            ("RS256", "JWS-ES256-HS256-RS256", "B4", "P1", "DEPRECATED_DEADLINE"),
+            ("ssh-rsa", "SSH-SHA1-DSA-FORBIDDEN", "B4", "P0", "FORBIDDEN"),
+            ("ssh-ed25519", "SSH-ED25519-ECDSA256", "B4", "P1", "DEPRECATED_DEADLINE"),
+            ("SHA-1", "WEAK-HASH-SHA1-MD5", "B4", "P0", "FORBIDDEN"),
+            ("1.3.132.0.10", "secp256k1", "B5", "P1", "AT_RISK_HNDL"),
+            ("ES256K", "secp256k1", "B5", "P1", "AT_RISK_HNDL"),
+            ("secp384r1", "NIST-P384", "COMPLIANT", "INTERIM_OK", "INTERIM_OK"),
+            ("SHA-384", "SHA-384-512", "COMPLIANT", "COMPLIANT_PQC", "CNSA_2_0_COMPLIANT"),
+            ("SHA3-384", "SHA3-384-512", "COMPLIANT", "COMPLIANT_PQC", "COMMERCIAL_PQC_COMPLIANT"),
+            ("0x1302", "AES-256-GCM", "COMPLIANT", "COMPLIANT_PQC", "CNSA_2_0_COMPLIANT"),
+            ("0x1303", "CHACHA20-POLY1305", "COMPLIANT", "COMPLIANT_PQC", "COMMERCIAL_PQC_COMPLIANT"),
+            ("HS384", "JWS-HS384-HS512", "COMPLIANT", "COMPLIANT_PQC", "CNSA_2_0_COMPLIANT"),
+            ("RFC-8784", "RFC8784-PPK-AND-WG-PSK-256", "COMPLIANT", "COMPLIANT_PQC", "CNSA_2_0_COMPLIANT"),
+            ("0x11EC", "RFC10024-X25519MLKEM768", "COMPLIANT", "COMPLIANT_PQC", "COMMERCIAL_PQC_COMPLIANT"),
+            ("ML-KEM-512", "NIST-PQC-CAT1-CAT3", "COMPLIANT", "COMPLIANT_PQC", "COMMERCIAL_PQC_COMPLIANT"),
+            ("SLH-DSA", "SLH-DSA-FIPS205", "COMPLIANT", "COMPLIANT_PQC", "COMMERCIAL_PQC_COMPLIANT"),
+            ("LMS", "STATEFUL-HASH-SIG-LMS-XMSS", "COMPLIANT", "COMPLIANT_PQC", "CNSA_2_0_COMPLIANT"),
+            ("2.16.840.1.101.3.4.4.3", "CNSA2-MLKEM1024-MLDSA87", "COMPLIANT", "COMPLIANT_PQC", "CNSA_2_0_COMPLIANT"),
+        ]
+        for query, expected_name, expected_ws, expected_prio, expected_status in cases:
+            hit = match_standard_algorithm(query)
+            self.assertIsNotNone(hit, f"Expected match for {query!r}")
+            assert hit is not None
+            self.assertEqual(hit["canonical_name"], expected_name, f"Mismatch for {query!r}")
+            self.assertEqual(hit["plan_b_workstream"], expected_ws)
+            self.assertEqual(hit["priority"], expected_prio)
+            self.assertEqual(hit["current_status"], expected_status)
+
+        # Unknown / empty / oversized / key-size-agnostic queries MUST fail closed (None)
+        for unknown in ("", "   ", "NONEXISTENT-CURVE-999", "0xFFFF", "encr_aes_gcm_16", "fips-203", "A" * 300):
+            self.assertIsNone(match_standard_algorithm(unknown))
+
+    def test_cbom_matching_and_redteam_fail_closed_regressions(self) -> None:
+        sample_cbom = json.loads((ROOT / "reports/wave1_sample_cbom.json").read_text(encoding="utf-8"))
+        res = match_cbom_to_plan_b(sample_cbom)
+        self.assertEqual(res["components_scanned"], 5)
+        self.assertEqual(res["matched_count"], 5)
+        self.assertEqual(res["unmapped_count"], 0)
+        self.assertTrue(res["action_required"])
+
+        # Finding 1 (CRITICAL): Worst-case precedence defeats first-match-wins benign token hijacking
+        hijack_cbom = {
+            "bomFormat": "CycloneDX",
+            "specVersion": "1.6",
+            "components": [
+                {
+                    "type": "cryptographic-asset",
+                    "name": "BN254",
+                    "cryptoProperties": {"oid": "2.16.840.1.101.3.4.2.2", "algorithmProperties": {"curve": "BN254"}},
+                },
+                {
+                    "type": "cryptographic-asset",
+                    "name": "AES-256-GCM / P-256",
+                    "cryptoProperties": {"assetType": "algorithm"},
+                },
+            ],
+        }
+        r_hij = match_cbom_to_plan_b(hijack_cbom)
+        self.assertTrue(r_hij["action_required"])
+        self.assertEqual(r_hij["matches"][0]["matched_standard"], "BN254")
+        self.assertEqual(r_hij["matches"][1]["matched_standard"], "NIST-P256")
+        self.assertEqual(r_hij["priority_counts"]["P0"], 2)
+
+        # Finding 2 (CRITICAL): Compromised hardcoded private key in `secp384r1/priv.conf` MUST fail closed as P0!
+        with tempfile.TemporaryDirectory() as td:
+            sub = Path(td) / "secp384r1"
+            sub.mkdir()
+            (sub / "priv.conf").write_text("-----BEGIN EC PRIVATE KEY-----\nDUMMY\n-----END EC PRIVATE KEY-----\n", encoding="utf-8")
+            pk_cbom = build_cyclonedx_cbom(target_dir=Path(td))
+            r_pk = match_cbom_to_plan_b(pk_cbom)
+            self.assertTrue(r_pk["action_required"])
+            self.assertEqual(r_pk["matches"][0]["matched_standard"], "COMPROMISED-PRIVATE-KEY-MATERIAL")
+            self.assertEqual(r_pk["matches"][0]["priority"], "P0")
+
+        # Finding 3 (HIGH): Malformed/non-CycloneDX/empty CBOMs MUST reject or fail closed
+        for bad_doc in (
+            {"invalid": True},
+            {"components": []},
+            {"bomFormat": "CycloneDX", "specVersion": "1.6", "components": ["BN254"]},
+            {"bomFormat": "CycloneDX", "specVersion": "1.6", "components": [{"type": "library", "name": "BN254", "cryptoProperties": ["bad"]}]},
+        ):
+            with self.assertRaises(ValueError):
+                match_cbom_to_plan_b(bad_doc)
+        r_empty = match_cbom_to_plan_b({"bomFormat": "CycloneDX", "specVersion": "1.6", "components": []})
+        self.assertTrue(r_empty["empty_cbom_warning"])
+        self.assertTrue(r_empty["action_required"])
+
+        # Finding 7 (MEDIUM): Native CycloneDX 1.6 parameterSetIdentifier & protocolProperties extraction
+        native_cbom = {
+            "bomFormat": "CycloneDX",
+            "specVersion": "1.6",
+            "components": [
+                {"type": "library", "name": "requests", "version": "2.32.0"},
+                {"type": "cryptographic-asset", "name": "RSA", "cryptoProperties": {"algorithmProperties": {"parameterSetIdentifier": "2048"}}},
+                {"type": "cryptographic-asset", "name": "RSA", "cryptoProperties": {"oid": "1.2.840.113549.1.1.11", "algorithmProperties": {"parameterSetIdentifier": "4096"}}},
+                {"type": "cryptographic-asset", "name": "WebTLS", "cryptoProperties": {"protocolProperties": {"type": "tls", "version": "1.2"}}},
+            ],
+        }
+        r_nat = match_cbom_to_plan_b(native_cbom)
+        self.assertEqual(r_nat["non_crypto_components_skipped"], 1)
+        self.assertEqual([m["matched_standard"] for m in r_nat["matches"]], ["RSA-2048", "RSA-3072-4096", "TLS-LEGACY-1.0-1.2"])
+        self.assertTrue(r_nat["action_required"])
+
+        # Clean mixed SBOM+CBOM with PQC compliant assets -> action_required=False
+        clean_mixed = {
+            "bomFormat": "CycloneDX",
+            "specVersion": "1.6",
+            "components": [
+                {"type": "library", "name": "requests", "version": "2.32.0"},
+                {"type": "cryptographic-asset", "name": "ML-KEM-1024", "cryptoProperties": {"oid": "2.16.840.1.101.3.4.4.3"}},
+                {"type": "cryptographic-asset", "name": "AES-256-GCM", "cryptoProperties": {"assetType": "algorithm"}},
+            ],
+        }
+        r_clean = match_cbom_to_plan_b(clean_mixed)
+        self.assertEqual(r_clean["non_crypto_components_skipped"], 1)
+        self.assertFalse(r_clean["action_required"])
+
+        unmapped_cbom = {
+            "bomFormat": "CycloneDX",
+            "specVersion": "1.6",
+            "components": [
+                {"type": "cryptographic-asset", "name": "ProprietaryMysteryCurve-177", "cryptoProperties": {"assetType": "algorithm"}},
+            ],
+        }
+        r_unm = match_cbom_to_plan_b(unmapped_cbom)
+        self.assertEqual(r_unm["unmapped_count"], 1)
+        self.assertTrue(r_unm["action_required"])
+
+        # Loop 2 Red-Team Regressions (L2-H1, L2-H2, L2-M1, L2-M2):
+        # L2-H1: Native CycloneDX AES-256-ECB & AES-256-CBC MUST NOT falsely pass as AES-256-GCM!
+        ecb_cbc_cbom = {
+            "bomFormat": "CycloneDX",
+            "specVersion": "1.6",
+            "components": [
+                {"type": "cryptographic-asset", "name": "AES", "cryptoProperties": {"assetType": "algorithm", "algorithmProperties": {"parameterSetIdentifier": "256", "mode": "ecb"}}},
+                {"type": "cryptographic-asset", "name": "AES", "cryptoProperties": {"assetType": "algorithm", "algorithmProperties": {"parameterSetIdentifier": "256", "mode": "cbc"}}},
+                {"type": "cryptographic-asset", "name": "AES", "cryptoProperties": {"assetType": "algorithm", "algorithmProperties": {"parameterSetIdentifier": "256", "mode": "gcm"}}},
+            ],
+        }
+        r_ec = match_cbom_to_plan_b(ecb_cbc_cbom)
+        self.assertEqual([m["matched_standard"] for m in r_ec["matches"]], ["AES-ECB-FORBIDDEN", "AES-CBC-LEGACY", "AES-256-GCM"])
+        self.assertTrue(r_ec["action_required"])
+
+        # L2-H2: Oversized (>1024 char) CBOM fields MUST raise ValueError (fail closed), never silently drop!
+        with self.assertRaises(ValueError):
+            match_cbom_to_plan_b({
+                "bomFormat": "CycloneDX",
+                "specVersion": "1.6",
+                "components": [{"type": "cryptographic-asset", "name": ("pad " * 300) + "BN254", "cryptoProperties": {"oid": "2.16.840.1.101.3.4.2.2"}}],
+            })
+
+        # L2-M1: Compromised relatedCryptoMaterialProperties without assetType MUST fail closed; malformed cipherSuites MUST raise!
+        r_no_at = match_cbom_to_plan_b({
+            "bomFormat": "CycloneDX",
+            "specVersion": "1.6",
+            "components": [{
+                "type": "cryptographic-asset",
+                "name": "Hardcoded Private Key (secp384r1/priv.conf:1)",
+                "cryptoProperties": {"relatedCryptoMaterialProperties": {"type": "private-key", "state": "compromised"}},
+            }],
+        })
+        self.assertTrue(r_no_at["action_required"])
+        self.assertEqual(r_no_at["matches"][0]["matched_standard"], "COMPROMISED-PRIVATE-KEY-MATERIAL")
+
+        with self.assertRaises(ValueError):
+            match_cbom_to_plan_b({
+                "bomFormat": "CycloneDX",
+                "specVersion": "1.6",
+                "components": [{"type": "cryptographic-asset", "name": "TLS", "cryptoProperties": {"protocolProperties": {"type": "tls", "version": "1.3", "cipherSuites": "corrupted"}}}],
+            })
+
+        # L2-M2: P0 findings in B4 (hardcoded private key + ssh-rsa) MUST count under p0_findings, not p1_findings!
+        from socrate_crypto.industry_plan_b import generate_industry_remediation_plan
+        with tempfile.TemporaryDirectory() as td:
+            d = Path(td)
+            (d / "priv.conf").write_text("-----BEGIN EC PRIVATE KEY-----\nDUMMY\n-----END EC PRIVATE KEY-----\n", encoding="utf-8")
+            (d / "sshd_config").write_text("PubkeyAcceptedAlgorithms ssh-rsa\n", encoding="utf-8")
+            p_b4 = generate_industry_remediation_plan(d)
+            self.assertEqual(p_b4["p0_findings"], 2)
+            self.assertEqual(p_b4["p1_findings"], 0)
+            b4_ws = next(w for w in p_b4["workstreams"] if w["workstream"] == "B4")
+            self.assertEqual(b4_ws["priority"], "P0")
+
+    def test_matrix_filtering_markdown_industry_plan_enrichment_and_cli(self) -> None:
+        from socrate_crypto.industry_plan_b import _match_finding_to_standard, generate_industry_remediation_plan
+
+        b2 = propose_standard_migration_matrix("B2")
+        self.assertEqual([e["canonical_name"] for e in b2], ["BN254"])
+        md = standard_matrix_to_markdown(propose_standard_migration_matrix())
+        self.assertIn("Epistemic", md)
+        self.assertIn("NIST-P256", md)
+        self.assertIn("RFC10024-X25519MLKEM768", md)
+        with self.assertRaises(ValueError):
+            propose_standard_migration_matrix("B9")
+
+        # Finding 1 regression in industry_plan_b: composite token `P-384:P-256` MUST pick NIST-P256 (worst-case)!
+        comp_hit = _match_finding_to_standard({"rule_id": "ecc-p256-standalone", "matched_token": "P-384:P-256"})
+        self.assertIsNotNone(comp_hit)
+        assert comp_hit is not None
+        self.assertEqual(comp_hit["canonical_name"], "NIST-P256")
+
+        # Verify industry-plan emits standard_algorithm_matches automatically
+        with tempfile.TemporaryDirectory() as td:
+            t = Path(td)
+            (t / "nginx.conf").write_text("ssl_protocols TLSv1.2;\nssl_ecdh_curve prime256v1;\n", encoding="utf-8")
+            (t / "Bridge.sol").write_text(
+                "contract B { function f() external view { assembly { pop(staticcall(gas(), 8, 0, 0, 0, 0x20)) } } }\n",
+                encoding="utf-8",
+            )
+            plan = generate_industry_remediation_plan(t)
+            matched_names = {m["canonical_name"] for m in plan["standard_algorithm_matches"]}
+            self.assertIn("NIST-P256", matched_names)
+            self.assertIn("TLS-LEGACY-1.0-1.2", matched_names)
+            self.assertIn("BN254", matched_names)
+
+        # CLI match-standards tests (--query, unknown query, --cbom, --workstream, invalid workstream)
+        env = {"PYTHONPATH": str(ROOT / "src")}
+        p_ok = subprocess.run(
+            [sys.executable, "-m", "socrate_crypto.cli", "match-standards", "--query", "0x0017"],
+            capture_output=True, text=True, env=env,
+        )
+        self.assertEqual(p_ok.returncode, 0)
+        self.assertEqual(json.loads(p_ok.stdout)["match"]["canonical_name"], "NIST-P256")
+
+        p_miss = subprocess.run(
+            [sys.executable, "-m", "socrate_crypto.cli", "match-standards", "--query", "NO_SUCH_ALG"],
+            capture_output=True, text=True, env=env,
+        )
+        self.assertEqual(p_miss.returncode, 1)
+
+        p_cbom = subprocess.run(
+            [sys.executable, "-m", "socrate_crypto.cli", "match-standards", "--cbom", str(ROOT / "reports/wave1_sample_cbom.json")],
+            capture_output=True, text=True, env=env,
+        )
+        self.assertEqual(p_cbom.returncode, 1)  # action_required=True on wave1 sample CBOM
+        self.assertEqual(json.loads(p_cbom.stdout)["matched_count"], 5)
+
+        p_bad_ws = subprocess.run(
+            [sys.executable, "-m", "socrate_crypto.cli", "match-standards", "--workstream", "B99"],
+            capture_output=True, text=True, env=env,
+        )
+        self.assertEqual(p_bad_ws.returncode, 2)
 
 
 class TestSkillSelftests(unittest.TestCase):

@@ -27,6 +27,11 @@ from typing import Any, Dict, List, Optional, Tuple
 
 from .bn254_migration import audit_bn254_directory
 from .secp256k1_custody import audit_secp256k1_custody_manifest
+from .standard_matcher import (
+    match_standard_algorithm,
+    match_worst_case_standards,
+    risk_precedence_key,
+)
 from .tls_pki_auditor import audit_config_directory, audit_pem_chain
 
 # ---------------------------------------------------------------------------
@@ -916,6 +921,44 @@ def _rewrite_config_line_safely(raw_line: str) -> Tuple[str, List[str]]:
     return f"{updated}{trail_ws}{comment}{eol}", notes
 
 
+_RULE_TO_STANDARD_FALLBACK: Dict[str, str] = {
+    "chrome164-p256-ca-distrust": "p-256",
+    "tls-legacy-protocol": "tlsv1.2",
+    "ecc-p256-standalone": "p-256",
+    "ecc-binary-or-legacy-curve": "p-192",
+    "ecc-25519-standalone": "x25519",
+    "ecc-bn254-pairing-critical": "bn254",
+    "ecc-bls12-381-pairing": "bls12-381",
+    "bn254-precompile-ecpairing": "bn254",
+    "bn254-precompile-ecadd-ecmul": "bn254",
+    "bn254-curve-identifier": "bn254",
+    "bn254-hardcoded-field-prime": "bn254",
+    "crypto-deprecated-dh-ike": "modp2048",
+    "crypto-weak-hash": "sha-1",
+    "sec-hardcoded-private-key": "compromised-private-key",
+    "ecc-secp256k1-standalone": "secp256k1",
+}
+
+
+def _match_finding_to_standard(finding: Dict[str, Any]) -> Optional[Dict[str, Any]]:
+    """Resolve a scanner finding to its worst-case Plan B standard algorithm (never first-match-wins)."""
+    rid = str(finding.get("rule_id", "") or "")
+    if rid == "sec-hardcoded-private-key":
+        return match_standard_algorithm("compromised-private-key")
+    raw_tok = str(finding.get("matched_token", "") or "").strip()
+    tokens: List[str] = []
+    if raw_tok:
+        tokens.append(raw_tok)
+        for part in re.split(r"[\s,/():;]+", raw_tok):
+            if part:
+                tokens.append(part)
+    worst, _all_hits = match_worst_case_standards(tokens)
+    if worst is not None:
+        return worst
+    fallback = _RULE_TO_STANDARD_FALLBACK.get(rid)
+    return match_standard_algorithm(fallback) if fallback else None
+
+
 def generate_industry_remediation_plan(
     target_dir: Path,
     custody_manifest: Optional[Path] = None,
@@ -931,18 +974,57 @@ def generate_industry_remediation_plan(
     bn_rep = audit_bn254_directory(target_dir)
 
     workstream_hits: Dict[str, Dict[str, Any]] = {
-        "B1": {"workstream": "B1", "priority": "P0", "domain": "WebPKI / TLS / Proxies", "findings": 0, "actions": set()},
-        "B2": {"workstream": "B2", "priority": "P0", "domain": "BN254 / ZK Bridges", "findings": 0, "actions": set()},
-        "B3": {"workstream": "B3", "priority": "P1", "domain": "VPN / IPsec / WireGuard PSK-PPK", "findings": 0, "actions": set()},
-        "B4": {"workstream": "B4", "priority": "P1", "domain": "SSH / JWT / Code Signing", "findings": 0, "actions": set()},
-        "B5": {"workstream": "B5", "priority": "P1", "domain": "secp256k1 Custody (Zero Hardfork)", "findings": 0, "actions": set()},
+        "B1": {"workstream": "B1", "priority": "P0", "domain": "WebPKI / TLS / Proxies", "findings": 0, "p0_findings": 0, "p1_findings": 0, "actions": set()},
+        "B2": {"workstream": "B2", "priority": "P0", "domain": "BN254 / ZK Bridges", "findings": 0, "p0_findings": 0, "p1_findings": 0, "actions": set()},
+        "B3": {"workstream": "B3", "priority": "P1", "domain": "VPN / IPsec / WireGuard PSK-PPK", "findings": 0, "p0_findings": 0, "p1_findings": 0, "actions": set()},
+        "B4": {"workstream": "B4", "priority": "P1", "domain": "SSH / JWT / Code Signing", "findings": 0, "p0_findings": 0, "p1_findings": 0, "actions": set()},
+        "B5": {"workstream": "B5", "priority": "P1", "domain": "secp256k1 Custody (Zero Hardfork)", "findings": 0, "p0_findings": 0, "p1_findings": 0, "actions": set()},
     }
+    std_match_agg: Dict[str, Dict[str, Any]] = {}
+
+    def _record_std_match(std_hit: Optional[Dict[str, Any]], token_hint: str) -> None:
+        if std_hit is None:
+            return
+        cname = std_hit["canonical_name"]
+        entry = std_match_agg.get(cname)
+        if entry is None:
+            entry = {
+                "canonical_name": cname,
+                "category": std_hit["category"],
+                "plan_b_workstream": std_hit["plan_b_workstream"],
+                "priority": std_hit["priority"],
+                "current_status": std_hit["current_status"],
+                "classical_security_bits": std_hit["classical_security_bits"],
+                "quantum_resistant_or_hndl_safe": std_hit["quantum_resistant_or_hndl_safe"],
+                "occurrences": 0,
+                "matched_tokens": [],
+                "plan_b_quick_match": std_hit["plan_b_quick_match"],
+                "long_term_pqc_target": std_hit["long_term_pqc_target"],
+                "patch_kit_artifacts": list(std_hit["patch_kit_artifacts"]),
+            }
+            std_match_agg[cname] = entry
+        entry["occurrences"] += 1
+        if token_hint and token_hint not in entry["matched_tokens"] and len(entry["matched_tokens"]) < 8:
+            entry["matched_tokens"].append(token_hint)
 
     for f in list(cfg_rep.get("findings", [])) + list(bn_rep.get("findings", [])):
         rid = str(f.get("rule_id", ""))
-        ws, _prio, action = _RULE_TO_WORKSTREAM.get(rid, ("B4", "P1", str(f.get("remediation") or "Remediate cryptographic finding")))
-        workstream_hits[ws]["findings"] += 1
+        std_hit = _match_finding_to_standard(f)
+        ws, rule_prio, action = _RULE_TO_WORKSTREAM.get(rid, ("B4", "P1", str(f.get("remediation") or "Remediate cryptographic finding")))
+        effective_prio = rule_prio
+        # Align workstream & priority with the matched standard when actionable (prevents B1/B3/B4 & P0/P1 drift)
+        if std_hit is not None and std_hit["plan_b_workstream"] in workstream_hits:
+            ws = std_hit["plan_b_workstream"]
+            effective_prio = std_hit["priority"]
+            action = std_hit["plan_b_quick_match"]
+        if std_hit is None or std_hit["priority"] in ("P0", "P1"):
+            workstream_hits[ws]["findings"] += 1
+            if effective_prio == "P0":
+                workstream_hits[ws]["p0_findings"] += 1
+            else:
+                workstream_hits[ws]["p1_findings"] += 1
         workstream_hits[ws]["actions"].add(action)
+        _record_std_match(std_hit, str(f.get("matched_token") or rid))
 
     custody_plan: Optional[Dict[str, Any]] = None
     if custody_manifest is not None:
@@ -952,10 +1034,13 @@ def generate_industry_remediation_plan(
         cust_rep = audit_secp256k1_custody_manifest(raw_cust)
         exposed = [a for a in cust_rep.get("accounts", []) if a.get("pubkey_exposed_on_chain")]
         workstream_hits["B5"]["findings"] += len(exposed)
+        workstream_hits["B5"]["p1_findings"] += len(exposed)
         if exposed:
             workstream_hits["B5"]["actions"].add(
                 "Day-1 sweep of exposed P2PK/P2TR/reused accounts to fresh hash-hidden P2WPKH/EOAs + CommitRevealCustodyVault"
             )
+            for _ in exposed:
+                _record_std_match(match_standard_algorithm("secp256k1"), "secp256k1-exposed-pubkey")
         custody_plan = {
             "accounts_total": len(cust_rep.get("accounts", [])),
             "exposed_accounts": len(exposed),
@@ -1025,24 +1110,33 @@ def generate_industry_remediation_plan(
     workstreams_out = []
     for k in ("B1", "B2", "B3", "B4", "B5"):
         item = workstream_hits[k]
+        effective_ws_prio = "P0" if item["p0_findings"] > 0 else ("P1" if item["p1_findings"] > 0 else item["priority"])
         workstreams_out.append({
             "workstream": item["workstream"],
-            "priority": item["priority"],
+            "priority": effective_ws_prio,
             "domain": item["domain"],
             "findings": item["findings"],
+            "p0_findings": item["p0_findings"],
+            "p1_findings": item["p1_findings"],
             "status": "ACTION_REQUIRED" if item["findings"] > 0 else "CLEAN",
             "recommended_actions": sorted(item["actions"]),
         })
 
+    std_matches_sorted = sorted(
+        std_match_agg.values(),
+        key=risk_precedence_key,
+    )
+
     return {
         "plan": "SocrateAI-CryptoShield-Industry-Plan-B",
-        "version": "1.1.0-industry-plan-b",
+        "version": "1.2.0-standard-matcher",
         "mode": "DRY_RUN_READ_ONLY",
         "target_dir": target_dir.name,
         "total_findings": sum(w["findings"] for w in workstreams_out),
-        "p0_findings": sum(w["findings"] for w in workstreams_out if w["priority"] == "P0"),
-        "p1_findings": sum(w["findings"] for w in workstreams_out if w["priority"] == "P1"),
+        "p0_findings": sum(w["p0_findings"] for w in workstreams_out),
+        "p1_findings": sum(w["p1_findings"] for w in workstreams_out),
         "workstreams": workstreams_out,
+        "standard_algorithm_matches": std_matches_sorted,
         "dry_run_patch_diffs_count": len(dry_run_diffs),
         "dry_run_patch_diffs": dry_run_diffs,
         "custody_migration_plan": custody_plan,

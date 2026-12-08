@@ -49,6 +49,12 @@ from .quantum_models import (
 from .risk_engine import rank_all_curves, to_markdown_table
 from .runux_policy import generate_wave3_patch_kit
 from .secp256k1_custody import audit_secp256k1_custody_file
+from .standard_matcher import (
+    match_cbom_to_plan_b,
+    match_standard_algorithm,
+    propose_standard_migration_matrix,
+    standard_matrix_to_markdown,
+)
 from .tls_pki_auditor import audit_config_directory, audit_pem_chain
 
 
@@ -308,6 +314,15 @@ def main(argv: Optional[List[str]] = None) -> int:
     p_ep.add_argument("--port", type=int, default=443, help="TLS port (default: 443).")
     p_ep.add_argument("--servername", help="Optional SNI servername override.")
 
+    p_std = sub.add_parser(
+        "match-standards",
+        help="Plan B (v1.2.0): Match standard crypto algorithms/OIDs/TLS-IKE-JWS-SSH tokens or CycloneDX CBOMs to Plan B & PQC targets.",
+    )
+    p_std.add_argument("--query", help="Algorithm name, OID, TLS/IKE hex/group, JWS alg, or SSH token to match.")
+    p_std.add_argument("--cbom", type=Path, help="Path to CycloneDX 1.6 CBOM JSON to map against Plan B targets.")
+    p_std.add_argument("--workstream", help="Filter Plan B standard matrix by workstream (B1, B2, B3, B4, B5, COMPLIANT).")
+    p_std.add_argument("--json", action="store_true", help="Output machine-readable JSON.")
+
     args = parser.parse_args(argv)
 
     if args.command == "verify-seeds":
@@ -480,6 +495,40 @@ def main(argv: Optional[List[str]] = None) -> int:
             return 2
         print(json.dumps(res, indent=2))
         return 0 if (res["chrome_164_mar2027_compliant"] and res["nsa_pp26_4956_interim_compliant"]) else 1
+
+    if args.command == "match-standards":
+        if sum(x is not None for x in (args.query, args.cbom, args.workstream)) > 1:
+            parser.error("Provide at most one of --query, --cbom, or --workstream")
+        if args.query is not None:
+            hit = match_standard_algorithm(args.query)
+            if hit is None:
+                print(json.dumps({"matched": False, "query": args.query, "error": "No standard cryptographic algorithm match found"}, indent=2))
+                return 1
+            print(json.dumps({"matched": True, "match": hit}, indent=2))
+            return 0
+        if args.cbom is not None:
+            try:
+                if not args.cbom.is_file():
+                    raise ValueError(f"CBOM file not found: {args.cbom}")
+                if args.cbom.stat().st_size > 25 * 1024 * 1024:
+                    raise ValueError("CBOM file exceeds 25 MiB safety limit")
+                cbom_doc = json.loads(args.cbom.read_text(encoding="utf-8"))
+                res = match_cbom_to_plan_b(cbom_doc)
+            except (OSError, ValueError, UnicodeDecodeError, RecursionError, json.JSONDecodeError) as exc:
+                print(json.dumps({"matcher": "SocrateAI-Standard-Crypto-PlanB-Matcher", "error": str(exc)}, indent=2))
+                return 2
+            print(json.dumps(res, indent=2))
+            return 0 if not res["action_required"] else 1
+        try:
+            matrix = propose_standard_migration_matrix(workstream=args.workstream)
+        except ValueError as exc:
+            print(json.dumps({"matcher": "SocrateAI-Standard-Crypto-PlanB-Matcher", "error": str(exc)}, indent=2))
+            return 2
+        if args.json:
+            print(json.dumps(matrix, indent=2))
+        else:
+            print(standard_matrix_to_markdown(matrix))
+        return 0
 
     return 2
 
