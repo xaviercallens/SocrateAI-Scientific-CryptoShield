@@ -1,0 +1,29 @@
+---
+name: five-day-release-redteam-loop
+description: >-
+  5-day daily major release workflow (Tue Dec 8 -> Mon Dec 14 global industry
+  communication) with mandatory per-wave literature/Lean-4 corpus ingestion,
+  best-OSS selection, independent subagent testing, and a 3-loop red-team
+  attack -> report -> fix -> re-verify cycle before each release tag.
+---
+
+# Workflow: 5-Day Production Release & 3-Loop Red-Team Verification
+
+**Target Global Communication Date:** Monday, December 14, 2026 (`v1.0.0`)  
+**Paired Agents:** `ecc-threat-orchestrator`, `ecc-math-cryptanalyst`, `cybersecurity-ecc-defender`, `crypto-redteam-attacker`
+
+## Daily Major Release Schedule
+- **Wave 1 (`v0.1.0-wave1` — Tue Dec 8):** Highest-value Industry Quick-Win Patch Kit (P0/P1), CycloneDX 1.6 CBOM exporter, 0-sorry Lean 4 `ChevignardLegendre.lean`, 4 defensive attack simulations, Trail of Bits skill upgrades, 3-loop red-team verification.
+- **Wave 2 (`v0.2.0-wave2` — Wed Dec 9):** `SemaevS3.lean` + `CMjZero.lean`, `BN254` $\to$ `EIP-2537`/`STARK` verifier tooling, `secp256k1` exposed-key custody scanner & `Safe`/`EIP-7702` commit-reveal reference contract.
+- **Wave 3 (`v0.3.0-wave3` — Thu Dec 10):** `RunuX` Rust `#[no_std]` `ebpf_firewall` `PP-26-4956` Action 6 module + `esp4`/`esp6` `RFC 8784` PPK mixing specs + `GolayLeechReconciliation.lean` ($E_8$/$\Lambda_{24}$).
+- **Wave 4 (`v0.4.0-wave4` — Fri Dec 11):** Mini-CIRG (`GWAYA` fail-closed CI gate + `AutoevolveAI` negative controls + `AMCP` fleet scanner + `TNN-UniversModel` V-JEPA timing/TLS anomaly pipeline).
+- **Wave 5 (`v1.0.0-rc1` Sat–Sun Dec 12–13 $\to$ `v1.0.0` Mon Dec 14):** Full end-to-end compliance dress rehearsal, global industry executive whitepaper, press/disclosure kit, and release publication.
+
+## Mandatory Per-Wave Protocol (Repeat Every Wave)
+1. **Literature & Lean 4 Ingestion (`research/wave<N>/`):** Download latest primary preprints, standards advisories, and Lean 4 formal proofs from recent AI mathematics / cryptanalysis disclosures.
+2. **OSS & Portfolio Selection:** Select the highest-leverage upstream GitHub repos + user portfolio modules to reuse rather than rebuild.
+3. **Implementation & Unit Verification:** Build wave deliverables, update skills, run `unittest`, `lean`, and strict skill linting.
+4. **3-Loop Independent Red-Team Attack Cycle (`crypto-redteam-attacker`):**
+   - **Loop 1:** Independent adversarial agent attacks all new patches, parsers, CBOMs, attack sims, and Lean proofs $\to$ files structured Attack Report #1 $\to$ builder patches every confirmed finding.
+   - **Loop 2:** Re-attack with deeper boundary/evasion/malformed inputs $\to$ Attack Report #2 $\to$ builder patches every confirmed finding.
+   - **Loop 3:** Final independent red-team sign-off (`ZERO CRITICAL / ZERO HIGH` remaining) + full green test/lint/Lean gate $\to$ publish `reports/wave<N>_attack_loops.md`, `reports/wave<N>_release_notes.md`, and git tag `v0.<N>.0-wave<N>`.

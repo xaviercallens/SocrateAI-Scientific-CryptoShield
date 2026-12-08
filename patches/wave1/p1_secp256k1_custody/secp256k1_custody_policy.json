@@ -1,0 +1,24 @@
+{
+  "policy_id": "socrate-secp256k1-zero-hardfork-p1.3",
+  "bitcoin": {
+    "cold_storage_output_types_allowed": [
+      "P2WPKH",
+      "P2WSH"
+    ],
+    "cold_storage_output_types_discouraged": [
+      "P2PK",
+      "P2TR_keypath_only"
+    ],
+    "address_reuse_allowed": false,
+    "post_spend_action": "Sweep 100% of remaining balance to fresh unused hash-hidden address",
+    "track_upstream_bip": "BIP-360 (Pay-to-Merkle-Root / P2MR)"
+  },
+  "ethereum": {
+    "cold_eoa_rule": "Never transmit outgoing tx from cold treasury EOA until full sweep",
+    "active_treasury_architecture": "Safe + EIP-7702 / ERC-4337 M-of-N with SHA-256 commit-reveal + TimelockController"
+  },
+  "signer_hygiene": {
+    "deterministic_nonces": "RFC 6979 mandatory",
+    "constant_time_library": "bitcoin-core/secp256k1 audited release"
+  }
+}

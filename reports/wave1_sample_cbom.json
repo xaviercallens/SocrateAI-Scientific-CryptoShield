@@ -1,0 +1,221 @@
+{
+  "bomFormat": "CycloneDX",
+  "specVersion": "1.6",
+  "serialNumber": "urn:uuid:f1889d97-2be9-53a7-b9dc-e1f78ce29990",
+  "version": 1,
+  "metadata": {
+    "timestamp": "2026-12-08T11:04:39Z",
+    "tools": {
+      "components": [
+        {
+          "type": "application",
+          "author": "SocrateAI Scientific Cryptography",
+          "name": "socrate-crypto",
+          "version": "0.1.0-wave1"
+        }
+      ]
+    }
+  },
+  "components": [
+    {
+      "type": "cryptographic-asset",
+      "bom-ref": "algo-secp256k1-p1_secp256k1_custody/secp256k1_custody_policy.json:2-0",
+      "name": "secp256k1",
+      "cryptoProperties": {
+        "assetType": "algorithm",
+        "algorithmProperties": {
+          "primitive": "signature",
+          "curve": "secp256k1",
+          "classicalSecurityLevel": 127,
+          "nistQuantumSecurityLevel": 0
+        }
+      },
+      "properties": [
+        {
+          "name": "socrate:location",
+          "value": "p1_secp256k1_custody/secp256k1_custody_policy.json:2"
+        },
+        {
+          "name": "socrate:matched_token",
+          "value": "secp256k1"
+        },
+        {
+          "name": "socrate:severity",
+          "value": "HIGH"
+        },
+        {
+          "name": "socrate:risk_tier",
+          "value": "ELEVATED"
+        },
+        {
+          "name": "socrate:composite_risk_score",
+          "value": "60.43"
+        },
+        {
+          "name": "socrate:standard",
+          "value": "arXiv:2603.28846 / NSA PP-26-4956"
+        }
+      ]
+    },
+    {
+      "type": "cryptographic-asset",
+      "bom-ref": "algo-secp256k1-p1_secp256k1_custody/secp256k1_custody_policy.json:22-1",
+      "name": "secp256k1",
+      "cryptoProperties": {
+        "assetType": "algorithm",
+        "algorithmProperties": {
+          "primitive": "signature",
+          "curve": "secp256k1",
+          "classicalSecurityLevel": 127,
+          "nistQuantumSecurityLevel": 0
+        }
+      },
+      "properties": [
+        {
+          "name": "socrate:location",
+          "value": "p1_secp256k1_custody/secp256k1_custody_policy.json:22"
+        },
+        {
+          "name": "socrate:matched_token",
+          "value": "secp256k1"
+        },
+        {
+          "name": "socrate:severity",
+          "value": "HIGH"
+        },
+        {
+          "name": "socrate:risk_tier",
+          "value": "ELEVATED"
+        },
+        {
+          "name": "socrate:composite_risk_score",
+          "value": "60.43"
+        },
+        {
+          "name": "socrate:standard",
+          "value": "arXiv:2603.28846 / NSA PP-26-4956"
+        }
+      ]
+    },
+    {
+      "type": "cryptographic-asset",
+      "bom-ref": "algo-p-256-p1_ssh_jwt_signing/jwt_es384_hs384_policy.json:10-2",
+      "name": "P-256",
+      "cryptoProperties": {
+        "assetType": "algorithm",
+        "algorithmProperties": {
+          "primitive": "signature",
+          "curve": "P-256",
+          "classicalSecurityLevel": 128,
+          "nistQuantumSecurityLevel": 0
+        }
+      },
+      "properties": [
+        {
+          "name": "socrate:location",
+          "value": "p1_ssh_jwt_signing/jwt_es384_hs384_policy.json:10"
+        },
+        {
+          "name": "socrate:matched_token",
+          "value": "ES256"
+        },
+        {
+          "name": "socrate:severity",
+          "value": "HIGH"
+        },
+        {
+          "name": "socrate:risk_tier",
+          "value": "ELEVATED"
+        },
+        {
+          "name": "socrate:composite_risk_score",
+          "value": "57.86"
+        },
+        {
+          "name": "socrate:standard",
+          "value": "NSA PP-26-4956 / Chrome 164 (Mar 15, 2027)"
+        }
+      ]
+    },
+    {
+      "type": "cryptographic-asset",
+      "bom-ref": "algo-secp256k1-p1_ssh_jwt_signing/jwt_es384_hs384_policy.json:11-3",
+      "name": "secp256k1",
+      "cryptoProperties": {
+        "assetType": "algorithm",
+        "algorithmProperties": {
+          "primitive": "signature",
+          "curve": "secp256k1",
+          "classicalSecurityLevel": 127,
+          "nistQuantumSecurityLevel": 0
+        }
+      },
+      "properties": [
+        {
+          "name": "socrate:location",
+          "value": "p1_ssh_jwt_signing/jwt_es384_hs384_policy.json:11"
+        },
+        {
+          "name": "socrate:matched_token",
+          "value": "ES256K"
+        },
+        {
+          "name": "socrate:severity",
+          "value": "HIGH"
+        },
+        {
+          "name": "socrate:risk_tier",
+          "value": "ELEVATED"
+        },
+        {
+          "name": "socrate:composite_risk_score",
+          "value": "60.43"
+        },
+        {
+          "name": "socrate:standard",
+          "value": "arXiv:2603.28846 / NSA PP-26-4956"
+        }
+      ]
+    },
+    {
+      "type": "cryptographic-asset",
+      "bom-ref": "algo-curve25519-p1_ssh_jwt_signing/jwt_es384_hs384_policy.json:12-4",
+      "name": "Curve25519",
+      "cryptoProperties": {
+        "assetType": "algorithm",
+        "algorithmProperties": {
+          "primitive": "signature",
+          "curve": "Curve25519",
+          "classicalSecurityLevel": 126,
+          "nistQuantumSecurityLevel": 0
+        }
+      },
+      "properties": [
+        {
+          "name": "socrate:location",
+          "value": "p1_ssh_jwt_signing/jwt_es384_hs384_policy.json:12"
+        },
+        {
+          "name": "socrate:matched_token",
+          "value": "EdDSA"
+        },
+        {
+          "name": "socrate:severity",
+          "value": "HIGH"
+        },
+        {
+          "name": "socrate:risk_tier",
+          "value": "ELEVATED"
+        },
+        {
+          "name": "socrate:composite_risk_score",
+          "value": "55.34"
+        },
+        {
+          "name": "socrate:standard",
+          "value": "NSA PP-26-4956 / NIST IR 8547"
+        }
+      ]
+    }
+  ]
+}

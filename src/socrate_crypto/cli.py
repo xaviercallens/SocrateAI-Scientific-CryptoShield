@@ -1,0 +1,298 @@
+"""Unified CLI for SocrateAI Scientific Cryptography.
+
+Subcommands:
+  verify-seeds     Reproduce 1997-1998 POSIX drand48 NIST/X9.62 curve seeds & SHA-1 checks.
+  rank-curves      Rank all 15 cataloged elliptic curves by optimization & decryption risk.
+  simulate-math    Run peer-reviewed mathematical simulations (Legendre compression, Semaev S_3,
+                   Grobner scaling, STNFS Twisted Towers, Regev/Ekera-Gartner curve profiles).
+  audit-pki        Audit X.509 PEM chains and/or config directories against NSA PP-26-4956,
+                   CNSA 2.0, NIST IR 8547, RFC 10024, and Chrome 164 (Mar 15, 2027).
+  generate-report  Generate complete reproducible Markdown + JSON reports in reports/.
+"""
+
+from __future__ import annotations
+
+import argparse
+import json
+import sys
+from dataclasses import asdict
+from pathlib import Path
+from typing import List, Optional
+
+from .ai_math_risk import ai_math_markdown_report, evaluate_all_deployed_algorithms
+from .attack_sim import run_all_attack_simulations
+from .cbom import build_cyclonedx_cbom
+from .classical_models import (
+    grobner_basis_pdp_scaling,
+    simulate_semaev_s3_toy_curve,
+)
+from .curves import CURVE_CATALOG
+from .nist_seeds import summary_dict as nist_seeds_summary
+from .patch_kit import generate_patch_kit
+from .quantum_models import (
+    GIDNEY_2025_RSA2048_REFERENCE,
+    estimate_chevignard_2026,
+    estimate_google_qai_2026,
+    estimate_regev_curve_extension,
+    verify_legendre_compression_invariant,
+)
+from .risk_engine import rank_all_curves, to_markdown_table
+from .tls_pki_auditor import audit_config_directory, audit_pem_chain
+
+
+def run_math_simulations() -> dict:
+    """Execute all peer-reviewed mathematical verifications and scaling models."""
+    legendre_check = verify_legendre_compression_invariant(p=1009, a=0, b=7)
+    semaev_check = simulate_semaev_s3_toy_curve(p=251, a=0, b=7, factor_base_size=16)
+    grobner_comparison = {
+        "prime_field_256_m3": grobner_basis_pdp_scaling(field_bits=256, m_arity=3, extension_degree_d=1),
+        "prime_field_384_m3": grobner_basis_pdp_scaling(field_bits=384, m_arity=3, extension_degree_d=1),
+        "binary_extension_233_m3": grobner_basis_pdp_scaling(field_bits=233, m_arity=3, extension_degree_d=8),
+    }
+    regev_profiles = [
+        asdict(estimate_regev_curve_extension(CURVE_CATALOG[name]))
+        for name in ("Curve25519", "secp256k1", "K-233", "P-256", "P-384", "P-521")
+    ]
+    quantum_benchmarks = [
+        {
+            "chevignard": asdict(estimate_chevignard_2026(CURVE_CATALOG[name])),
+            "google_qai": asdict(estimate_google_qai_2026(CURVE_CATALOG[name])),
+        }
+        for name in ("P-224", "P-256", "secp256k1", "BLS12-381", "P-384", "P-521")
+    ]
+    return {
+        "chevignard_legendre_verification": legendre_check,
+        "semaev_s3_toy_pdp": semaev_check,
+        "grobner_basis_scaling": grobner_comparison,
+        "regev_ekera_gartner_profiles": regev_profiles,
+        "quantum_curve_benchmarks": quantum_benchmarks,
+        "gidney_2025_rsa2048_reference": GIDNEY_2025_RSA2048_REFERENCE,
+    }
+
+
+def generate_full_reports(out_dir: Path) -> None:
+    """Write deterministic Markdown + JSON research reports into out_dir."""
+    out_dir.mkdir(parents=True, exist_ok=True)
+    seeds = nist_seeds_summary()
+    ranked = rank_all_curves()
+    sims = run_math_simulations()
+
+    json_payload = {
+        "generated_by": "socrate-crypto",
+        "nist_seed_provenance": seeds,
+        "curve_risk_ranking": [asdict(r) for r in ranked],
+        "mathematical_simulations": sims,
+    }
+    (out_dir / "ecc_risk_matrix.json").write_text(
+        json.dumps(json_payload, indent=2) + "\n", encoding="utf-8"
+    )
+
+    leg = sims["chevignard_legendre_verification"]
+    sem = sims["semaev_s3_toy_pdp"]
+    gb_p256 = sims["grobner_basis_scaling"]["prime_field_256_m3"]
+    gb_b233 = sims["grobner_basis_scaling"]["binary_extension_233_m3"]
+
+    md_lines = [
+        "# SocrateAI Scientific Cryptography — Reproducible ECC Optimization & Decryption-Risk Report",
+        "",
+        "## 1. Elliptic Curve Optimization & Decryption-Risk Ranking (15 Curves)",
+        "",
+        to_markdown_table(ranked),
+        "",
+        "### Top Highest-Risk Curves & Exact Optimization Vectors",
+        "",
+    ]
+    for item in ranked[:6]:
+        md_lines.append(
+            f"- **#{item.rank} `{item.curve_name}` ({item.risk_tier}, score {item.composite_risk_score:.1f}/100):**"
+        )
+        for vec in item.optimization_vectors:
+            md_lines.append(f"  - {vec}")
+        md_lines.append(f"  - *Migration:* {item.recommended_migration}")
+    md_lines.extend(
+        [
+            "",
+            "## 2. Bit-for-Bit Verification of 1997–1998 NIST / ANSI X9.62 Curve Seeds (`VERIFIED_MATH`)",
+            "",
+            f"- Curves verified: **{seeds['total_curves']} / {seeds['total_curves']}**",
+            f"- Exact POSIX `srand48`/`drand48` seed match: **{seeds['all_seeds_matched']}**",
+            f"- Exact FIPS 186-4 / X9.62 SHA-1 `b^2 * c == -27 (mod p)` verified: **{seeds['all_fips_sha1_verified']}**",
+            "",
+            "| Curve | Unix Timestamp | UTC Time | Candidate # | Reproduced 160-bit Seed | Match | SHA-1→b |",
+            "| :--- | ---: | :--- | ---: | :--- | :---: | :---: |",
+        ]
+    )
+    for rec in seeds["records"]:
+        md_lines.append(
+            f"| `{rec['curve_name']}` | `{rec['unix_timestamp']}` | {rec['utc_iso']} | "
+            f"{rec['candidate_index_1based']} | `{rec['generated_seed_hex']}` | "
+            f"{'PASS' if rec['seed_exact_match'] else 'FAIL'} | "
+            f"{'PASS' if rec['fips_sha1_b_equation_valid'] else 'FAIL'} |"
+        )
+    md_lines.extend(
+        [
+            "",
+            "## 3. Executable Peer-Reviewed Mathematical Mechanism Verifications",
+            "",
+            "### 3.1 Chevignard, Fouque & Schrottenloher (`ePrint 2026/280`) — Inversion-Free Legendre Compression",
+            f"- Curve tested: `{leg['curve']}`, generator `{leg['generator']}`",
+            f"- Subgroup points walked with **0 modular inversions** (Jacobian coordinates): **{leg['subgroup_points_checked']}**",
+            f"- Legendre symbol mismatches `(X/p) != (x_affine/p)`: **{leg['legendre_mismatches']}** (`invariant_holds_100_pct = {leg['invariant_holds_100_pct']}`)",
+            "",
+            "### 3.2 Semaev Summation Polynomial `S_3(x1, x2, x3)` & Gröbner-Basis PDP Scaling",
+            f"- Toy curve tested: `{sem['toy_curve']}` (order {sem['curve_order_incl_infinity']}, factor base |F|={sem['factor_base_size']})",
+            f"- Target multiples decomposed via `S_3(x1, x2, x(R)) == 0 (mod p)`: **{sem['s3_decompositions_found']}** / {sem['targets_tested']} tested; group-law verified: **{sem['s3_group_law_verified']}** ({sem['identity_accuracy_pct']:.1f}%)",
+            f"- Macaulay / Gröbner scaling (`m=3`): prime 256-bit `{gb_p256['regime']}` (~`2^{gb_p256['estimated_total_log2']}`) vs. binary extension 233-bit `{gb_b233['regime']}` (~`2^{gb_b233['estimated_total_log2']}`).",
+            "",
+            "### 3.3 Regev (2023) / Ekerå–Gärtner (2024) Multi-Dimensional Quantum-Classical Curve Extensions",
+            "",
+            "| Curve | Parallel Runs `d` | Lattice Dim `d+1` | Est. Depth Speedup vs Shor | Small-Coeff Advantage |",
+            "| :--- | ---: | ---: | ---: | :---: |",
+        ]
+    )
+    for prof in sims["regev_ekera_gartner_profiles"]:
+        md_lines.append(
+            f"| `{prof['curve_name']}` | {prof['parallel_runs_d']} | {prof['lattice_postproc_dim']} | "
+            f"{prof['depth_reduction_factor_vs_shor']}x | {prof['small_coeff_arithmetic_advantage']} |"
+        )
+    (out_dir / "ecc_optimization_risk_report.md").write_text(
+        "\n".join(md_lines) + "\n", encoding="utf-8"
+    )
+    ai_assessments = evaluate_all_deployed_algorithms()
+    (out_dir / "ai_math_algorithm_risk_report.md").write_text(
+        ai_math_markdown_report(ai_assessments) + "\n", encoding="utf-8"
+    )
+    (out_dir / "ai_math_algorithm_risk.json").write_text(
+        json.dumps([asdict(a) for a in ai_assessments], indent=2) + "\n", encoding="utf-8"
+    )
+
+
+def main(argv: Optional[List[str]] = None) -> int:
+    parser = argparse.ArgumentParser(
+        prog="socrate-crypto",
+        description="SocrateAI Scientific Cryptography: ECC cryptanalysis, seed verification & compliance CLI.",
+    )
+    sub = parser.add_subparsers(dest="command", required=True)
+
+    p_seeds = sub.add_parser("verify-seeds", help="Verify 1997-1998 drand48 NIST/X9.62 curve seeds.")
+    p_seeds.add_argument("--json", action="store_true", help="Output machine-readable JSON.")
+
+    p_rank = sub.add_parser("rank-curves", help="Rank elliptic curves by optimization & decryption risk.")
+    p_rank.add_argument("--json", action="store_true", help="Output machine-readable JSON.")
+
+    p_sim = sub.add_parser("simulate-math", help="Run executable mathematical verifications & scaling models.")
+    p_sim.add_argument("--json", action="store_true", help="Output machine-readable JSON.")
+
+    p_audit = sub.add_parser("audit-pki", help="Audit PEM cert chain and/or config dir vs NSA PP-26-4956 & Chrome 164.")
+    p_audit.add_argument("--pem", type=Path, help="Path to X.509 PEM certificate chain.")
+    p_audit.add_argument("--dir", type=Path, help="Path to code/config directory to scan.")
+    p_audit.add_argument("--json", action="store_true", help="Output machine-readable JSON.")
+
+    p_rep = sub.add_parser("generate-report", help="Generate reproducible Markdown + JSON reports.")
+    p_rep.add_argument("--out", type=Path, default=Path("reports"), help="Output directory (default: reports/).")
+
+    p_ai = sub.add_parser(
+        "evaluate-ai-math",
+        help="Evaluate AI math breakthroughs (Alpoge/Claude RH-GRH & late-2026 disclosures) across top 16 algorithms.",
+    )
+    p_ai.add_argument("--json", action="store_true", help="Output machine-readable JSON.")
+
+    p_kit = sub.add_parser(
+        "patch-kit",
+        help="Generate Industry Quick-Win Non-PQC Emergency Patch Kit (Plan B P0/P1).",
+    )
+    p_kit.add_argument("--out", type=Path, default=Path("patches/wave1"), help="Output directory.")
+
+    p_cbom = sub.add_parser(
+        "cbom",
+        help="Export CycloneDX 1.6 Cryptographic Bill of Materials (CBOM) JSON.",
+    )
+    p_cbom.add_argument("--dir", type=Path, help="Code/config directory to scan.")
+    p_cbom.add_argument("--pem", type=Path, help="X.509 PEM certificate chain to scan.")
+    p_cbom.add_argument("--out", type=Path, help="Optional output file path.")
+
+    sub.add_parser(
+        "attack-sim",
+        help="Run defensive attack & patch-effectiveness simulations (toy fields & self-generated fixtures).",
+    )
+
+    args = parser.parse_args(argv)
+
+    if args.command == "verify-seeds":
+        res = nist_seeds_summary()
+        if args.json:
+            print(json.dumps(res, indent=2))
+        else:
+            print(f"NIST/X9.62 Seed Provenance Check: {res['total_curves']} curves | all_seeds_matched={res['all_seeds_matched']} | all_fips_sha1_verified={res['all_fips_sha1_verified']}")
+            for r in res["records"]:
+                print(f"  {r['curve_name']:11s} ts={r['unix_timestamp']} ({r['utc_iso']}) #{r['candidate_index_1based']:4d} seed={r['generated_seed_hex']} match={r['seed_exact_match']} sha1_b={r['fips_sha1_b_equation_valid']}")
+        return 0 if (res["all_seeds_matched"] and res["all_fips_sha1_verified"]) else 1
+
+    if args.command == "rank-curves":
+        ranked = rank_all_curves()
+        if args.json:
+            print(json.dumps([asdict(r) for r in ranked], indent=2))
+        else:
+            print(to_markdown_table(ranked))
+        return 0
+
+    if args.command == "simulate-math":
+        sims = run_math_simulations()
+        print(json.dumps(sims, indent=2))
+        return 0
+
+    if args.command == "audit-pki":
+        if not args.pem and not args.dir:
+            parser.error("Provide at least one of --pem or --dir")
+        out = {}
+        if args.pem:
+            out["pem_audit"] = audit_pem_chain(args.pem)
+        if args.dir:
+            out["config_audit"] = audit_config_directory(args.dir)
+        print(json.dumps(out, indent=2))
+        return 0
+
+    if args.command == "generate-report":
+        generate_full_reports(args.out)
+        print(
+            f"Generated {args.out / 'ecc_optimization_risk_report.md'}, {args.out / 'ecc_risk_matrix.json'}, "
+            f"{args.out / 'ai_math_algorithm_risk_report.md'}, and {args.out / 'ai_math_algorithm_risk.json'}"
+        )
+        return 0
+
+    if args.command == "evaluate-ai-math":
+        assessments = evaluate_all_deployed_algorithms()
+        if args.json:
+            print(json.dumps([asdict(a) for a in assessments], indent=2))
+        else:
+            print(ai_math_markdown_report(assessments))
+        return 0
+
+    if args.command == "patch-kit":
+        manifest = generate_patch_kit(args.out)
+        print(json.dumps(manifest, indent=2))
+        return 0
+
+    if args.command == "cbom":
+        if not args.dir and not args.pem:
+            parser.error("Provide at least one of --dir or --pem")
+        bom = build_cyclonedx_cbom(target_dir=args.dir, pem_path=args.pem)
+        payload = json.dumps(bom, indent=2) + "\n"
+        if args.out:
+            args.out.parent.mkdir(parents=True, exist_ok=True)
+            args.out.write_text(payload, encoding="utf-8")
+            print(f"Wrote CycloneDX 1.6 CBOM ({len(bom['components'])} assets) to {args.out}")
+        else:
+            print(payload)
+        return 0
+
+    if args.command == "attack-sim":
+        res = run_all_attack_simulations()
+        print(json.dumps(res, indent=2))
+        return 0 if (res["all_attacks_reproduced"] and res["all_patches_verified"]) else 1
+
+    return 2
+
+
+if __name__ == "__main__":
+    sys.exit(main())

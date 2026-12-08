@@ -1,0 +1,44 @@
+SOURCE: https://cirg.org/
+
+Cryptography Incident Review Group 
+
+ Cryptography Incident Review Group 
+
+ The CIRG is a group of cryptographers aiming to review and help navigate cryptanalytic advances. 
+ We advise on how to disclose a break, communicate with those affected, and plan for cryptographic resilience. 
+ If you would like to contribute, we would be glad to hear from you . 
+
+ Statements 
+ Initial Assessment of Anthropic’s Findings on Lattice Cryptography November 30, 2026 
+
+ Members 
+ per member. -->
+
+ Divesh Aggarwal National University of Singapore 
+ Dan Boneh Stanford University 
+ Alessandro Chiesa EPFL 
+ Giacomo Fenzi EPFL 
+ Matthew Green Johns Hopkins University 
+ Nadia Heninger UC San Diego & Inria Saclay 
+ Aayush Jain Carnegie Mellon University 
+ Yael Tauman Kalai MIT 
+ Huijia (Rachel) Lin University of Washington 
+ Vadim Lyubashevsky IBM Research 
+ Alexander May Ruhr University Bochum 
+ Daniele Micciancio UC San Diego 
+ Phong Nguyen Inria Paris and ENS/PSL 
+ Chris Peikert University of Michigan 
+ Jonathan Rouach QEDIT and ZKProof.org 
+ Noah Stephens-Davidowitz Cornell University 
+ Stefano Tessaro University of Washington 
+ Justin Thaler Georgetown University and a16z 
+ Eran Tromer Boston University 
+ Vinod Vaikuntanathan MIT, RESI and Duality Technologies 
+ Ryan Williams MIT 
+
+ Members serve in a personal capacity; affiliations are listed for identification only. 
+
+ Contact 
+ ADDRESS 
+
+ -->

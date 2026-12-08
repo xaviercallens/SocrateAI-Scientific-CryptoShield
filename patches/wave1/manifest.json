@@ -1,0 +1,19 @@
+{
+  "kit_version": "0.1.0-wave1",
+  "scope": "Industry Quick-Win Non-PQC Emergency Patches (Plan B P0/P1)",
+  "file_count": 12,
+  "files": [
+    "p0_bn254_zk/BN254TimelockGuard.sol",
+    "p0_webpki_tls/cert_manager_p384_issuer.yaml",
+    "p0_webpki_tls/certbot_p384_le_e5e6.sh",
+    "p0_webpki_tls/nginx_p384_tls13.conf",
+    "p0_webpki_tls/step_ca_p384_init.sh",
+    "p1_secp256k1_custody/secp256k1_custody_policy.json",
+    "p1_ssh_jwt_signing/cosign_dual_sign.sh",
+    "p1_ssh_jwt_signing/jwt_es384_hs384_policy.json",
+    "p1_ssh_jwt_signing/sshd_p384_hardened.conf",
+    "p1_vpn_psk_ppk/rosenpass_sidecar.toml",
+    "p1_vpn_psk_ppk/strongswan_rfc8784_ppk.conf",
+    "p1_vpn_psk_ppk/wireguard_psk_patch.sh"
+  ]
+}

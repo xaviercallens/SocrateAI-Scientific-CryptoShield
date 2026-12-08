@@ -1,0 +1,19 @@
+# SocrateAI Quick-Win [P0.1] — Kubernetes cert-manager P-384 Certificate (Chrome 164 Safe)
+apiVersion: cert-manager.io/v1
+kind: Certificate
+metadata:
+  name: edge-tls-p384
+  namespace: ingress-nginx
+spec:
+  secretName: edge-tls-p384-secret
+  duration: 720h       # 30-day short-lived leaf rotation
+  renewBefore: 240h
+  privateKey:
+    algorithm: ECDSA
+    size: 384
+    rotationPolicy: Always
+  issuerRef:
+    name: letsencrypt-prod-p384
+    kind: ClusterIssuer
+  dnsNames:
+    - example.com

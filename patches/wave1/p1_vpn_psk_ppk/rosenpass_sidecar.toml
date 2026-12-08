@@ -1,0 +1,12 @@
+# SocrateAI Quick-Win [P1.1] — Rosenpass Automated WireGuard PSK Sidecar Template
+# Injects fresh high-entropy 256-bit PSKs into WireGuard every ~2 minutes with zero WG protocol change.
+public_key = "/etc/rosenpass/my.pqpk"
+secret_key = "/etc/rosenpass/my.pqsk"
+listen = ["0.0.0.0:9999"]
+verbosity = "Quiet"
+
+[[peers]]
+public_key = "/etc/rosenpass/peer.pqpk"
+endpoint = "vpn-peer.example.com:9999"
+device = "wg0"
+peer = "<WIREGUARD_PEER_PUBLIC_KEY_BASE64>"

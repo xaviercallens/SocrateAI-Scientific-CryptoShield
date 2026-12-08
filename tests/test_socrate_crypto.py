@@ -1,0 +1,482 @@
+"""Comprehensive reproducible test suite for SocrateAI Scientific Cryptography."""
+
+from __future__ import annotations
+
+import json
+import subprocess
+import sys
+import tempfile
+import unittest
+from pathlib import Path
+
+ROOT = Path(__file__).resolve().parent.parent
+sys.path.insert(0, str(ROOT / "src"))
+
+from socrate_crypto.ai_math_risk import (
+    ai_math_markdown_report,
+    evaluate_all_deployed_algorithms,
+)
+from socrate_crypto.attack_sim import run_all_attack_simulations
+from socrate_crypto.cbom import build_cyclonedx_cbom
+from socrate_crypto.classical_models import (
+    evaluate_classical_security,
+    grobner_basis_pdp_scaling,
+    semaev_s3_eval,
+    simulate_semaev_s3_toy_curve,
+)
+from socrate_crypto.curves import CURVE_CATALOG, get_curve
+from socrate_crypto.nist_seeds import (
+    generate_drand48_seed,
+    summary_dict as nist_seeds_summary,
+    verify_all_nist_seeds,
+)
+from socrate_crypto.patch_kit import generate_patch_kit
+from socrate_crypto.quantum_models import (
+    estimate_chevignard_2026,
+    estimate_google_qai_2026,
+    estimate_regev_curve_extension,
+    verify_legendre_compression_invariant,
+)
+from socrate_crypto.risk_engine import assess_curve, rank_all_curves, to_markdown_table
+from socrate_crypto.tls_pki_auditor import audit_config_directory, audit_pem_chain
+
+
+class TestNistSeedProvenance(unittest.TestCase):
+    """Bit-for-bit verification of the October 2026 drand48 NIST curve seed discovery."""
+
+    def test_all_10_historical_seeds_and_fips_sha1(self) -> None:
+        results = verify_all_nist_seeds()
+        self.assertEqual(len(results), 10)
+        for rec in results:
+            self.assertTrue(rec.seed_exact_match, f"Seed mismatch for {rec.curve_name}")
+            self.assertTrue(
+                rec.fips_sha1_b_equation_valid,
+                f"FIPS 186-4 SHA-1 -> b check failed for {rec.curve_name}",
+            )
+
+    def test_p256_exact_1997_timestamp(self) -> None:
+        # August 16, 1997 01:52:34 UTC (871696354), candidate #1842
+        seed = generate_drand48_seed(871696354, 1842)
+        self.assertEqual(seed, "c49d360886e704936a6678e1139d26b7819f7e90")
+
+    def test_summary_dict_flags(self) -> None:
+        s = nist_seeds_summary()
+        self.assertTrue(s["all_seeds_matched"])
+        self.assertTrue(s["all_fips_sha1_verified"])
+        self.assertEqual(s["epistemic_tag"], "VERIFIED_MATH")
+
+
+class TestQuantumModels(unittest.TestCase):
+    """Verify Chevignard ePrint 2026/280, Google QAI arXiv:2603.28846, and Regev models."""
+
+    def test_chevignard_exact_published_benchmarks(self) -> None:
+        expected = {"P-224": 1098, "P-256": 1193, "P-384": 1494, "P-521": 1895}
+        for name, q_exp in expected.items():
+            est = estimate_chevignard_2026(get_curve(name))
+            self.assertEqual(est.logical_qubits_chevignard, q_exp)
+            self.assertTrue(est.is_exact_published_benchmark)
+            self.assertGreater(est.qubit_reduction_pct, 40.0)
+
+    def test_google_qai_secp256k1_thresholds(self) -> None:
+        est = estimate_google_qai_2026(get_curve("secp256k1"))
+        self.assertLessEqual(est.low_qubit_logical, 1200)
+        self.assertLessEqual(est.low_qubit_toffoli_millions, 90.0)
+        self.assertLessEqual(est.low_gate_logical, 1450)
+        self.assertLessEqual(est.low_gate_toffoli_millions, 70.0)
+        self.assertLess(est.estimated_physical_qubits, 500_000)
+
+    def test_regev_small_coeff_advantage(self) -> None:
+        r_25519 = estimate_regev_curve_extension(get_curve("Curve25519"))
+        r_p256 = estimate_regev_curve_extension(get_curve("P-256"))
+        self.assertTrue(r_25519.small_coeff_arithmetic_advantage)
+        self.assertFalse(r_p256.small_coeff_arithmetic_advantage)
+        self.assertGreater(r_25519.depth_reduction_factor_vs_shor, r_p256.depth_reduction_factor_vs_shor)
+
+    def test_legendre_compression_invariant_zero_inversions(self) -> None:
+        res = verify_legendre_compression_invariant(p=1009, a=0, b=7)
+        self.assertTrue(res["invariant_holds_100_pct"])
+        self.assertEqual(res["inversions_used_in_jacobian_walk"], 0)
+        self.assertEqual(res["legendre_mismatches"], 0)
+        self.assertGreater(res["subgroup_points_checked"], 100)
+
+
+class TestClassicalAndSemaevModels(unittest.TestCase):
+    """Verify STNFS Twisted Towers, Pollard-rho automorphisms, Semaev S_3, and Grobner scaling."""
+
+    def test_botrel_stnfs_ledgers_and_subgroup_trap(self) -> None:
+        bn = evaluate_classical_security(get_curve("BN254"))
+        bls = evaluate_classical_security(get_curve("BLS12-381"))
+        p384 = evaluate_classical_security(get_curve("P-384"))
+
+        self.assertEqual(bn.stnfs_scalar_log2, 95.4)
+        self.assertEqual(bls.stnfs_scalar_log2, 120.4)
+        # BLS12-381 subgroup trap: 255/3 == 85.0 bits, whereas P-384 has 384/3 == 128.0 bits
+        self.assertAlmostEqual(bls.hypothetical_cube_root_bits, 85.0, places=1)
+        self.assertAlmostEqual(p384.hypothetical_cube_root_bits, 128.0, places=1)
+
+    def test_automorphism_speedups(self) -> None:
+        k233 = evaluate_classical_security(get_curve("K-233"))
+        s256k1 = evaluate_classical_security(get_curve("secp256k1"))
+        p256 = evaluate_classical_security(get_curve("P-256"))
+        self.assertGreater(k233.automorphism_loss_bits, 4.0)
+        self.assertGreater(s256k1.automorphism_loss_bits, p256.automorphism_loss_bits)
+
+    def test_semaev_s3_toy_curve_and_grobner_barrier(self) -> None:
+        sim = simulate_semaev_s3_toy_curve(p=251, a=0, b=7, factor_base_size=16)
+        self.assertEqual(sim["identity_accuracy_pct"], 100.0)
+        self.assertGreaterEqual(sim["s3_decompositions_found"], 20)
+        self.assertEqual(sim["s3_decompositions_found"], sim["s3_group_law_verified"])
+        # Symmetry check on S_3(x1, x2, x3)
+        self.assertEqual(
+            semaev_s3_eval(3, 11, 29, 0, 7, 251),
+            semaev_s3_eval(29, 3, 11, 0, 7, 251),
+        )
+        gb_prime = grobner_basis_pdp_scaling(256, m_arity=3, extension_degree_d=1)
+        gb_bin = grobner_basis_pdp_scaling(233, m_arity=3, extension_degree_d=8)
+        self.assertLess(gb_bin["estimated_total_log2"], gb_prime["estimated_total_log2"])
+
+
+class TestRiskEngine(unittest.TestCase):
+    """Verify composite curve risk ranking & structural ordering."""
+
+    def test_ranking_invariants(self) -> None:
+        ranked = rank_all_curves()
+        self.assertEqual(len(ranked), len(CURVE_CATALOG))
+        self.assertEqual(ranked[0].curve_name, "BN254")
+        self.assertEqual(ranked[0].risk_tier, "CRITICAL")
+        self.assertEqual(ranked[-1].curve_name, "P-521")
+        self.assertEqual(ranked[-1].risk_tier, "INTERIM_STOPGAP")
+
+        by_name = {r.curve_name: r for r in ranked}
+        self.assertGreater(by_name["BN254"].composite_risk_score, by_name["BLS12-381"].composite_risk_score)
+        self.assertGreater(by_name["BLS12-381"].composite_risk_score, by_name["P-256"].composite_risk_score)
+        self.assertGreater(by_name["P-256"].composite_risk_score, by_name["P-384"].composite_risk_score)
+        self.assertGreater(by_name["K-233"].composite_risk_score, by_name["B-233"].composite_risk_score)
+
+        md = to_markdown_table(ranked)
+        self.assertIn("HYPOTHETICAL_STRESS_TEST", md)
+        self.assertIn("BN254", md)
+
+
+class TestTlsPkiAuditor(unittest.TestCase):
+    """Verify real X.509 PEM chain auditing (OpenSSL) & config directory scanning."""
+
+    def _gen_ec_cert(self, tmp: Path, curve: str, is_ca: bool, name: str) -> Path:
+        key = tmp / f"{name}.key"
+        crt = tmp / f"{name}.pem"
+        subprocess.run(
+            ["openssl", "ecparam", "-name", curve, "-genkey", "-noout", "-out", str(key)],
+            check=True,
+            capture_output=True,
+        )
+        bc = "basicConstraints=critical,CA:TRUE" if is_ca else "basicConstraints=critical,CA:FALSE"
+        subprocess.run(
+            [
+                "openssl", "req", "-new", "-x509", "-key", str(key), "-out", str(crt),
+                "-days", "10", "-subj", f"/CN={name}", "-addext", bc,
+            ],
+            check=True,
+            capture_output=True,
+        )
+        return crt
+
+    def _gen_rsa_cert(self, tmp: Path, bits: int, is_ca: bool, name: str) -> Path:
+        key = tmp / f"{name}.key"
+        crt = tmp / f"{name}.pem"
+        subprocess.run(
+            ["openssl", "genrsa", "-out", str(key), str(bits)],
+            check=True,
+            capture_output=True,
+        )
+        bc = "basicConstraints=critical,CA:TRUE" if is_ca else "basicConstraints=critical,CA:FALSE"
+        subprocess.run(
+            [
+                "openssl", "req", "-new", "-x509", "-key", str(key), "-out", str(crt),
+                "-days", "10", "-subj", f"/CN={name}", "-addext", bc,
+            ],
+            check=True,
+            capture_output=True,
+        )
+        return crt
+
+    def test_chrome164_and_pp26_4956_pem_auditing(self) -> None:
+        with tempfile.TemporaryDirectory() as td:
+            tmp = Path(td)
+            p256_ca = self._gen_ec_cert(tmp, "prime256v1", True, "p256_ca")
+            p384_ca = self._gen_ec_cert(tmp, "secp384r1", True, "p384_ca")
+            rsa2048_ca = self._gen_rsa_cert(tmp, 2048, True, "rsa2048_ca")
+
+            r_p256 = audit_pem_chain(p256_ca)
+            self.assertFalse(r_p256["chrome_164_mar2027_compliant"])
+            self.assertFalse(r_p256["nsa_pp26_4956_interim_compliant"])
+            self.assertIn("chrome164-p256-ca-distrust", {f["rule_id"] for f in r_p256["findings"]})
+
+            r_p384 = audit_pem_chain(p384_ca)
+            self.assertTrue(r_p384["chrome_164_mar2027_compliant"])
+            self.assertTrue(r_p384["nsa_pp26_4956_interim_compliant"])
+
+            r_rsa2k = audit_pem_chain(rsa2048_ca)
+            self.assertTrue(r_rsa2k["chrome_164_mar2027_compliant"])
+            self.assertFalse(r_rsa2k["nsa_pp26_4956_interim_compliant"])
+            self.assertIn("pp26-4956-rsa-below-3072", {f["rule_id"] for f in r_rsa2k["findings"]})
+
+    def test_config_scanner_rules_and_rfc10024(self) -> None:
+        with tempfile.TemporaryDirectory() as td:
+            tmp = Path(td)
+            (tmp / "nginx.conf").write_text(
+                "ssl_protocols TLSv1.3;\nssl_ecdh_curve X25519MLKEM768:secp384r1;\n",
+                encoding="utf-8",
+            )
+            (tmp / "snark.sol").write_text(
+                "// uses alt_bn128 and secp256r1\n",
+                encoding="utf-8",
+            )
+            res = audit_config_directory(tmp)
+            self.assertTrue(res["rfc_10024_hybrid_detected"])
+            rules = {f["rule_id"] for f in res["findings"]}
+            self.assertIn("ecc-bn254-pairing-critical", rules)
+            self.assertIn("ecc-p256-standalone", rules)
+            # X25519MLKEM768 must NOT trigger standalone ecc-25519-standalone!
+            self.assertNotIn("ecc-25519-standalone", rules)
+
+
+class TestAiMathRiskEvaluation(unittest.TestCase):
+    """Verify Alpoge/Claude RH-GRH separation and AI-math structural ordering across top 16 algorithms."""
+
+    def test_rh_grh_direct_break_is_zero_and_structural_ordering(self) -> None:
+        ranked = evaluate_all_deployed_algorithms()
+        self.assertEqual(len(ranked), 16)
+        # Direct RH/GRH proof breaks ZERO algorithms
+        for item in ranked:
+            self.assertEqual(item.direct_rh_grh_break_risk, 0.0)
+
+        by_key = {item.algorithm: item for item in ranked}
+        bn = by_key["BN254 (alt_bn128 Pairings)"]
+        p256 = by_key["NIST P-256 (secp256r1 / prime256v1)"]
+        rsa2k = by_key["RSA-2048 (PKCS#1 / PSS / OAEP)"]
+        p384 = by_key["NIST P-384 & P-521 (ECDSA / ECDH)"]
+        mlkem = by_key["ML-KEM (FIPS 203) & ML-DSA (FIPS 204) [Module-Lattices]"]
+        slh = by_key["SLH-DSA (FIPS 205) & LMS / XMSS (SP 800-208) [Hash-Based Signatures]"]
+        aes = by_key["AES-256 / ChaCha20-Poly1305 & SHA-384 / SHA-512 / SHA-3"]
+
+        self.assertGreater(bn.composite_risk_score, p256.composite_risk_score)
+        self.assertGreater(p256.composite_risk_score, p384.composite_risk_score)
+        self.assertGreater(rsa2k.composite_risk_score, p384.composite_risk_score)
+        self.assertGreater(p384.composite_risk_score, mlkem.composite_risk_score)
+        # Structured lattices have higher AI algebraic surface than hash-based signatures or AES-256
+        self.assertGreater(mlkem.ai_algebraic_surface_score, slh.ai_algebraic_surface_score)
+        self.assertGreater(slh.composite_risk_score, aes.composite_risk_score)
+        self.assertEqual(ranked[-1].algorithm, aes.algorithm)
+
+        md = ai_math_markdown_report(ranked)
+        self.assertIn("Alpöge", md)
+        self.assertIn("BN254", md)
+
+
+class TestWave1Deliverables(unittest.TestCase):
+    """Verify Wave 1 Patch Kit, CycloneDX 1.6 CBOM, Defensive Attack Sims, and Lean 4.36 proof."""
+
+    def test_defensive_attack_simulations_and_patch_defenses(self) -> None:
+        res = run_all_attack_simulations()
+        self.assertTrue(res["all_attacks_reproduced"])
+        self.assertTrue(res["all_patches_verified"])
+        self.assertEqual(len(res["simulations"]), 4)
+
+    def test_patch_kit_generation_and_cyclonedx_cbom(self) -> None:
+        with tempfile.TemporaryDirectory() as td:
+            tmp = Path(td)
+            manifest = generate_patch_kit(tmp / "kit")
+            self.assertGreaterEqual(manifest["file_count"], 10)
+            # Generate CBOM on a sample vulnerable directory
+            vuln = tmp / "vuln"
+            vuln.mkdir()
+            (vuln / "app.conf").write_text("ssl_ecdh_curve prime256v1;\npairing_curve = alt_bn128;\n", encoding="utf-8")
+            bom = build_cyclonedx_cbom(target_dir=vuln)
+            self.assertEqual(bom["bomFormat"], "CycloneDX")
+            self.assertEqual(bom["specVersion"], "1.6")
+            names = {c["name"] for c in bom["components"]}
+            self.assertIn("P-256", names)
+            self.assertIn("BN254", names)
+
+    def test_lean4_chevignard_zero_sorry_zero_custom_axioms(self) -> None:
+        lean_bin = Path.home() / ".elan/bin/lean"
+        lean_file = ROOT / "lean/ChevignardLegendre.lean"
+        if not lean_bin.exists():
+            self.skipTest("lean binary not installed")
+        proc = subprocess.run([str(lean_bin), str(lean_file)], capture_output=True, text=True, check=True)
+        out = proc.stdout + proc.stderr
+        self.assertNotIn("sorryAx", out)
+        self.assertNotIn("Classical.choice", out)
+        self.assertIn("chevignard_jacobian_legendre_invariant", proc.stdout)
+        self.assertIn("semaev_s3_sym_23", proc.stdout)
+
+    def test_loop1_redteam_regressions(self) -> None:
+        """Regression suite for all Loop 1 Red-Team findings (C1-C3, H1-H7, M1-M4, L1-L2)."""
+        with tempfile.TemporaryDirectory() as td:
+            t = Path(td)
+            # C1: P-224 CA and explicit-param P-256 CA must FAIL allowlist
+            for name, gen_args in [
+                ("p224", ["ecparam", "-name", "secp224r1", "-genkey", "-noout"]),
+                ("exp256", ["ecparam", "-name", "prime256v1", "-param_enc", "explicit", "-genkey", "-noout"]),
+            ]:
+                subprocess.run(["openssl", *gen_args, "-out", str(t / f"{name}.key")], check=True, capture_output=True)
+                subprocess.run(
+                    [
+                        "openssl", "req", "-new", "-x509", "-key", str(t / f"{name}.key"),
+                        "-out", str(t / f"{name}.pem"), "-days", "10", "-subj", f"/CN={name}",
+                        "-addext", "basicConstraints=critical,CA:TRUE",
+                    ],
+                    check=True,
+                    capture_output=True,
+                )
+                r = audit_pem_chain(t / f"{name}.pem")
+                self.assertFalse(r["chrome_164_mar2027_compliant"], f"{name} CA must fail Chrome 164")
+                self.assertFalse(r["nsa_pp26_4956_interim_compliant"], f"{name} CA must fail PP-26-4956")
+
+            # C2: v1 self-signed P-256 root (no BasicConstraints) must be is_ca=True; CN-spoofed leaf must be is_ca=False
+            subprocess.run(["openssl", "ecparam", "-name", "prime256v1", "-genkey", "-noout", "-out", str(t / "k.key")], check=True, capture_output=True)
+            subprocess.run(["openssl", "req", "-new", "-key", str(t / "k.key"), "-out", str(t / "r.csr"), "-subj", "/CN=V1-Root"], check=True, capture_output=True)
+            subprocess.run(["openssl", "x509", "-req", "-in", str(t / "r.csr"), "-signkey", str(t / "k.key"), "-out", str(t / "v1.pem"), "-days", "10"], check=True, capture_output=True)
+            rv1 = audit_pem_chain(t / "v1.pem")
+            self.assertTrue(rv1["certificates"][0]["is_ca"])
+            self.assertFalse(rv1["chrome_164_mar2027_compliant"])
+
+            subprocess.run(
+                [
+                    "openssl", "req", "-new", "-x509", "-key", str(t / "k.key"),
+                    "-out", str(t / "spoof.pem"), "-days", "10", "-subj", "/CN=leaf CA:TRUE",
+                    "-addext", "basicConstraints=critical,CA:FALSE",
+                ],
+                check=True,
+                capture_output=True,
+            )
+            rspoof = audit_pem_chain(t / "spoof.pem")
+            self.assertFalse(rspoof["certificates"][0]["is_ca"])
+
+            # H2: RSA-3072 RSA-PSS signed with SHA-1 must trigger cert-weak-sig-hash
+            subprocess.run(["openssl", "genpkey", "-algorithm", "RSA", "-pkeyopt", "rsa_keygen_bits:3072", "-out", str(t / "pss.key")], check=True, capture_output=True)
+            subprocess.run(
+                [
+                    "openssl", "req", "-new", "-x509", "-key", str(t / "pss.key"),
+                    "-out", str(t / "pss.pem"), "-days", "10", "-subj", "/CN=RSAPSS-SHA1",
+                    "-sha1", "-sigopt", "rsa_padding_mode:pss",
+                ],
+                check=True,
+                capture_output=True,
+            )
+            rpss = audit_pem_chain(t / "pss.pem")
+            self.assertFalse(rpss["nsa_pp26_4956_interim_compliant"])
+            self.assertIn("cert-weak-sig-hash", {f["rule_id"] for f in rpss["findings"]})
+
+            # H1: Case-insensitive evasion & comment-spoofed RFC 10024 must NOT fool scanner
+            ev = t / "evasion"
+            ev.mkdir()
+            (ev / "sshd_config").write_text(
+                "# X25519MLKEM768\nKexAlgorithms ecdh-sha2-nistp256,diffie-hellman-group14-sha1\nHostKeyAlgorithms ssh-rsa\n",
+                encoding="utf-8",
+            )
+            (ev / "curves.conf").write_text("curve = p-256\nlegacy = secp192r1:secp224r1\n", encoding="utf-8")
+            rev = audit_config_directory(ev)
+            self.assertFalse(rev["rfc_10024_hybrid_detected"])
+            rules = {f["rule_id"] for f in rev["findings"]}
+            self.assertIn("ecc-p256-standalone", rules)
+            self.assertIn("crypto-deprecated-dh-ike", rules)
+            self.assertIn("ecc-binary-or-legacy-curve", rules)
+
+            # H5 & L1: CycloneDX 1.6 valid enums, distinct P-192 & P-224 assets, linked PEM algo refs, tools.components
+            bom = build_cyclonedx_cbom(target_dir=ev, pem_path=t / "pss.pem")
+            self.assertIn("components", bom["metadata"]["tools"])
+            algo_names = {c["name"] for c in bom["components"] if c["cryptoProperties"]["assetType"] == "algorithm"}
+            self.assertIn("P-192", algo_names)
+            self.assertIn("P-224", algo_names)
+            valid_prims = {"signature", "key-agree", "kem", "hash", "other", "ae", "block-cipher", "stream-cipher", "mac", "kdf"}
+            for c in bom["components"]:
+                cp = c["cryptoProperties"]
+                if cp["assetType"] == "algorithm":
+                    self.assertIn(cp["algorithmProperties"]["primitive"], valid_prims)
+                if cp["assetType"] == "certificate":
+                    self.assertNotIn("isCA", cp["certificateProperties"])
+                    self.assertIn("subjectPublicKeyRef", cp["certificateProperties"])
+
+    def test_loop2_redteam_regressions(self) -> None:
+        """Regression suite for all Loop 2 Red-Team findings (L2-H1..L2-H5, L2-M1..L2-M2)."""
+        with tempfile.TemporaryDirectory() as td:
+            t = Path(td)
+            run = lambda cmd: subprocess.run(cmd, check=True, capture_output=True)
+
+            # L2-H1: Reversed / CA-first chain with v1 P-256 intermediate at position 0 must fail Chrome 164
+            run(["openssl", "ecparam", "-name", "secp384r1", "-genkey", "-noout", "-out", str(t / "r.key")])
+            run(["openssl", "req", "-new", "-x509", "-key", str(t / "r.key"), "-out", str(t / "r.pem"), "-days", "10", "-subj", "/CN=Root", "-addext", "basicConstraints=critical,CA:TRUE"])
+            run(["openssl", "ecparam", "-name", "prime256v1", "-genkey", "-noout", "-out", str(t / "i.key")])
+            run(["openssl", "req", "-new", "-key", str(t / "i.key"), "-out", str(t / "i.csr"), "-subj", "/CN=Inter-P256"])
+            run(["openssl", "x509", "-req", "-in", str(t / "i.csr"), "-CA", str(t / "r.pem"), "-CAkey", str(t / "r.key"), "-CAcreateserial", "-out", str(t / "i.pem"), "-days", "10"])
+            run(["openssl", "ecparam", "-name", "secp384r1", "-genkey", "-noout", "-out", str(t / "l.key")])
+            run(["openssl", "req", "-new", "-key", str(t / "l.key"), "-out", str(t / "l.csr"), "-subj", "/CN=leaf"])
+            (t / "e").write_text("basicConstraints=critical,CA:FALSE\n", encoding="utf-8")
+            run(["openssl", "x509", "-req", "-in", str(t / "l.csr"), "-CA", str(t / "i.pem"), "-CAkey", str(t / "i.key"), "-CAcreateserial", "-out", str(t / "l.pem"), "-days", "10", "-extfile", str(t / "e")])
+            rev = t / "rev.pem"
+            rev.write_text((t / "i.pem").read_text() + (t / "l.pem").read_text() + (t / "r.pem").read_text(), encoding="utf-8")
+            r_rev = audit_pem_chain(rev)
+            self.assertTrue(r_rev["certificates"][0]["is_ca"])
+            self.assertFalse(r_rev["chrome_164_mar2027_compliant"])
+
+            # L2-H3: RSA-1024 CA and Ed25519 CA must fail Chrome 164
+            run(["openssl", "genrsa", "-out", str(t / "r1024.key"), "1024"])
+            run(["openssl", "req", "-new", "-x509", "-key", str(t / "r1024.key"), "-out", str(t / "r1024.pem"), "-days", "10", "-subj", "/CN=R1024", "-addext", "basicConstraints=critical,CA:TRUE"])
+            self.assertFalse(audit_pem_chain(t / "r1024.pem")["chrome_164_mar2027_compliant"])
+
+            run(["openssl", "genpkey", "-algorithm", "ED25519", "-out", str(t / "ed.key")])
+            run(["openssl", "req", "-new", "-x509", "-key", str(t / "ed.key"), "-out", str(t / "ed.pem"), "-days", "10", "-subj", "/CN=EdCA", "-addext", "basicConstraints=critical,CA:TRUE"])
+            self.assertFalse(audit_pem_chain(t / "ed.pem")["chrome_164_mar2027_compliant"])
+
+            # L2-M1: TRUSTED CERTIFICATE PEM header must parse cleanly
+            run(["openssl", "x509", "-in", str(t / "r.pem"), "-trustout", "-out", str(t / "trusted.pem")])
+            self.assertTrue(audit_pem_chain(t / "trusted.pem")["chrome_164_mar2027_compliant"])
+
+            # L2-H2 & L2-H5: Inline trailing comment must not spoof RFC 10024; diffie-hellman-group-exchange-sha1 caught;
+            # SSH protocol classified as "ssh"; prime239v1 NOT mislabeled K-233; Ed25519/RSA-1024 PEM gets classicalSecurityLevel
+            d = t / "inline"
+            d.mkdir()
+            (d / "sshd_config").write_text(
+                "ssl_ecdh_curve secp384r1; # TODO: X25519MLKEM768\n"
+                "KexAlgorithms diffie-hellman-group-exchange-sha1\n"
+                "legacy = prime239v1\n",
+                encoding="utf-8",
+            )
+            res_in = audit_config_directory(d)
+            self.assertFalse(res_in["rfc_10024_hybrid_detected"])
+            self.assertIn("crypto-deprecated-dh-ike", {f["rule_id"] for f in res_in["findings"]})
+
+            bom = build_cyclonedx_cbom(target_dir=d, pem_path=t / "ed.pem")
+            ssh_protos = [c for c in bom["components"] if c["cryptoProperties"]["assetType"] == "protocol"]
+            self.assertTrue(any(c["cryptoProperties"]["protocolProperties"]["type"] == "ssh" for c in ssh_protos))
+            algo_map = {c["name"]: c["cryptoProperties"]["algorithmProperties"] for c in bom["components"] if c["cryptoProperties"]["assetType"] == "algorithm"}
+            self.assertIn("prime239v1", algo_map)
+            self.assertNotIn("K-233", algo_map)
+            self.assertIn("Ed25519", algo_map)
+            self.assertGreater(algo_map["Ed25519"]["classicalSecurityLevel"], 100)
+
+
+class TestSkillSelftests(unittest.TestCase):
+    """Run every Antigravity skill helper script's --selftest cleanly."""
+
+    def test_all_four_skill_scripts(self) -> None:
+        scripts = [
+            ROOT / ".agents/skills/cybersecurity/scripts/audit_ecc_compliance.py",
+            ROOT / ".agents/skills/ecc-cryptanalysis-auditor/scripts/run_ecc_risk_pipeline.py",
+            ROOT / ".agents/skills/rmyndharis-security-auditor/scripts/threat_score_selftest.py",
+            ROOT / ".agents/skills/crypto-redteam-verifier/scripts/run_attack_sim_selftest.py",
+        ]
+        for script in scripts:
+            proc = subprocess.run(
+                [sys.executable, str(script), "--selftest"],
+                capture_output=True,
+                text=True,
+                check=True,
+            )
+            payload = json.loads(proc.stdout)
+            self.assertEqual(payload["selftest"], "PASS")
+
+
+if __name__ == "__main__":
+    unittest.main()

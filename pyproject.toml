@@ -1,0 +1,19 @@
+[build-system]
+requires = ["setuptools>=61.0"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "socrate-crypto"
+version = "0.1.0"
+description = "Reproducible mathematical cryptanalysis, ECC optimization/risk modeling, NIST seed verification, and NSA PP-26-4956 / Chrome 164 compliance auditing."
+readme = "README.md"
+requires-python = ">=3.11"
+dependencies = [
+    "numpy>=1.24",
+]
+
+[project.scripts]
+socrate-crypto = "socrate_crypto.cli:main"
+
+[tool.setuptools.packages.find]
+where = ["src"]

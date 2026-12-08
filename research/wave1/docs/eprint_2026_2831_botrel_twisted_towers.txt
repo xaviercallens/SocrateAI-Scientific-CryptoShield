@@ -1,0 +1,120 @@
+SOURCE: https://eprint.iacr.org/2026/2831
+
+Twisted Towers: Fully Costed Special Tower NFS Attacks on BLS12-381 and BN254 
+
+ What a lovely hat 
+ Is it made out of tin foil ? 
+
+ Cryptology ePrint Archive 
+
+ Papers
+
+ Updates from the last: 
+ 7 days 
+ 31 days 
+ 6 months 
+ 365 days 
+
+ Listing by year 
+ All papers 
+ Compact view 
+ Subscribe 
+
+ How to cite 
+
+ Harvesting metadata 
+
+ Submissions
+
+ Submit a paper 
+ Revise or withdraw a paper 
+ Acceptance and publishing conditions 
+
+ About
+
+ Goals and history 
+ News 
+ Statistics 
+ Contact 
+
+ Search
+
+ Advanced search 
+
+ Paper 2026/2831 
+ Twisted Towers: Fully Costed Special Tower NFS Attacks on BLS12-381 and BN254 
+
+ Gautam Botrel 
+
+ Abstract 
+ Standard security estimates for the pairing-friendly curves BLS12-381 ($\approx 126$ bits) and Ethereum's BN254 ($\approx 100$ bits) rely on
+ abstract operation counts of the special tower number field sieve (STNFS) in $\mathbb{F}_{p^{12}}^*$ that omit remainder factoring, duplicate
+ elimination, individual-logarithm descent, and failure probabilities. We build complete end-to-end scalar 64-bit ARM instruction ledgers (with
+ no vector/NEON instructions) that bill every stage of the attack, incorporate de Bruijn's local smoothness density, and formally verify core
+ algebraic, filtering, and run-gating bounds in Lean 4.
+
+ Conditional on explicit number-theoretic, scaling, and architectural hypotheses (Appendix A), our complete-run expected cost is about
+ $2^{120.4}$ scalar instructions for BLS12-381 and $2^{95.4}$ scalar instructions for BN254—roughly $16.8$ and $39.0$ bits below generic
+ Pollard's rho, and below $80$ bits on BN254 under $0.39$-threshold benchmark normalisation. Under stricter communication or older scalar
+ instruction-set baselines, these bounds sit $1.5$–$4.7$ bits higher.
+
+ The reductions combine higher-order special towers over $\mathbb{Q}(\zeta_{15})$ and $\mathbb{Q}(\sqrt{-2})$, exact unit fundamental domains,
+ bivariate fast-transform cofactorisation, near-percolation filtering, and single-try descent. We also audit 60,000 exact BN254 norm pairs,
+ exposing a $\approx 4\%$ scalar-$\alpha$ smoothness overestimate left open for future work. Because no full-size run was executed, filtering is
+ extrapolated across 29–40 doublings, and uncharged aggregate RAM reaches $2^{97.1}$ bytes on BN254 and $< 2^{120}$ bytes on BLS12-381, neither
+ curve faces a practical break today; rather, their conservative security margins are tighter than commonly assumed. 
+
+ Note: Major revision (47 pages): updates complete-run scalar ARM ledgers to 2^{120.4} instructions for BLS12-381 and 2^{95.4} instructions for BN254
+ (below 80 bits under 0.39-threshold normalisation); adds complex-place L_{3/4} shaping, bivariate 56-bit-limb NTT cofactorisation,
+ Sturm-certified 2-stage lattice reduction, near-percolation zero-loss filtering, Lean 4 formal proofs of CM splitting, signed SGE rank
+ invariance, and run-gating bounds, a 60,000-pair BN254 empirical small-prime smoothness audit, and matched-scale reconciliation with Bezerra &
+ El Housni (Nov 2026). Moves architecture/benchmark details to Appendix A for readability.
+
+Major revision. (1) Adds BN254 (Ethereum parameters) alongside BLS12-381 and presents the techniques as a general method for special pairs of tower shape (6,2). (2) New techniques since the first version: two-stage detector, coset replay lists, product-form block Wiedemann, subset-sum tables; the BLS12-381 cost of a complete run goes from 2^115.7 to 2^113.2 units (2^127.5 instructions). (3) Corrects two errors of the first version: the filtering simulation doubled the density of small-prime orbit columns (the corrected matrices are smaller), and the block Wiedemann success argument wrongly identified Krylov rank increments with invariant-factor degrees (replaced by explicit finite-length hypotheses). (4) Revises the comparison with earlier work: the published design priced with our techniques is no longer presented as the prior state of the art; the baseline is the published design with standard components. (5) Costs are now reported as the expected work of a complete run with success probability above 0.998. 
+
+ Metadata 
+
+ Available format(s)
+
+ PDF 
+
+ Category 
+ Attacks and cryptanalysis 
+
+ Publication info 
+ Preprint. 
+
+ Keywords 
+ discrete logarithm tower number field sieve STNFS pairing-based cryptography BLS12-381 BN254 Lean 4 
+
+ Contact author(s) 
+
+ gautam botrel @ zclair io
+
+ History 
+
+ 2026-12-02: last of 2 revisions 
+
+ 2026-11-08: received 
+
+ See all versions 
+
+ Short URL 
+ https://ia.cr/2026/2831 
+ License 
+
+ CC BY 
+
+ BibTeX 
+ Copy to clipboard 
+
+@misc{cryptoeprint:2026/2831,
+ author = {Gautam Botrel},
+ title = {Twisted Towers: Fully Costed Special Tower {NFS} Attacks on {BLS12}-381 and {BN254}},
+ howpublished = {Cryptology {ePrint} Archive, Paper 2026/2831},
+ year = {2026},
+ url = {https://eprint.iacr.org/2026/2831}
+}
+
+ Note: In order to protect the privacy of readers, eprint.iacr.org
+ does not use cookies or embedded third party content.

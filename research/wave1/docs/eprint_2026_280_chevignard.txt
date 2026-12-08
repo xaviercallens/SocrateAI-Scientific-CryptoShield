@@ -1,0 +1,107 @@
+SOURCE: https://eprint.iacr.org/2026/280
+
+Reducing the Number of Qubits in Quantum Discrete Logarithms on Elliptic Curves 
+
+ What a lovely hat 
+ Is it made out of tin foil ? 
+
+ Cryptology ePrint Archive 
+
+ Papers
+
+ Updates from the last: 
+ 7 days 
+ 31 days 
+ 6 months 
+ 365 days 
+
+ Listing by year 
+ All papers 
+ Compact view 
+ Subscribe 
+
+ How to cite 
+
+ Harvesting metadata 
+
+ Submissions
+
+ Submit a paper 
+ Revise or withdraw a paper 
+ Acceptance and publishing conditions 
+
+ About
+
+ Goals and history 
+ News 
+ Statistics 
+ Contact 
+
+ Search
+
+ Advanced search 
+
+ Paper 2026/280 
+ Reducing the Number of Qubits in Quantum Discrete Logarithms on Elliptic Curves 
+
+ Clémence Chevignard , Univ Rennes, Inria, CNRS, IRISA 
+
+ Pierre-Alain Fouque , Univ Rennes, Inria, CNRS, IRISA 
+
+ André Schrottenloher , Univ Rennes, Inria, CNRS, IRISA 
+
+ Abstract 
+ Solving the Discrete Logarithm problem on the group of points of an elliptic curve is one of the major cryptographic applications of Shor's algorithm. However, current estimates for the number of qubits required remain relatively high, and notably, higher than the best recent estimates for factoring of RSA moduli. For example, recent work by Gidney (arXiv 2025) estimates 2043 logical qubits for breaking 3072-bit RSA, while previous work by Häner et al. (PQCrypto 2020) estimates a requirement of 2124 logical qubits for solving discrete logarithm instances on 256-bit elliptic curves over prime fields. Indeed, for an $n$-bit elliptic curve, the most space-optimized optimized implementation by Proos and Zalka (Quant. Inf. Comput. 2003) gives $5n + o(n)$ qubits, as more additional space is required to store the coordinates of points and compute the addition law.
+
+In this paper, we propose an alternative approach to the computation of point multiplication in Shor's algorithm (on input $k$, computing $k P$ where $P$ is a fixed point). Instead of computing the point multiplication explicitly, we use a Residue Number System to compute directly the projective coordinates of $k P$ with low space usage. Then, to avoid performing any modular inversion, we compress the result to a single bit using a Legendre symbol.
+
+This strategy allows us to obtain the most space-efficient polynomial-time algorithm for the ECDLP to date, with only $3.12n + o(n)$ qubits, at the expense of an increase in gate count, from $\mathcal{O}(n^3)$ to $\widetilde{\mathcal{O}}(n^4)$. For $n = 256$ we estimate that 1193 qubits would be necessary, with 22 independent runs, using $2^{38.98}$ Toffoli gates each. This represents a much higher gate count than the previous estimate by Häner et al. (roughly $2^{30}$), but half of the corresponding number of qubits (2124). 
+
+ Note: Correction of another typo in the abstract (swap between numbers for P-224 and P-256). 
+
+ Metadata 
+
+ Available format(s)
+
+ PDF 
+
+ Category 
+ Attacks and cryptanalysis 
+
+ Publication info 
+ A minor revision of an IACR publication in EUROCRYPT 2026 
+
+ Keywords 
+ Quantum cryptanalysis Discrete Logarithms Elliptic Curves 
+
+ Contact author(s) 
+
+ clemence chevignard @ inria fr pierre-alain fouque @ inria fr andre schrottenloher @ inria fr
+
+ History 
+
+ 2026-06-04: last of 2 revisions 
+
+ 2026-02-17: received 
+
+ See all versions 
+
+ Short URL 
+ https://ia.cr/2026/280 
+ License 
+
+ CC BY 
+
+ BibTeX 
+ Copy to clipboard 
+
+@misc{cryptoeprint:2026/280,
+ author = {Clémence Chevignard and Pierre-Alain Fouque and André Schrottenloher},
+ title = {Reducing the Number of Qubits in Quantum Discrete Logarithms on Elliptic Curves},
+ howpublished = {Cryptology {ePrint} Archive, Paper 2026/280},
+ year = {2026},
+ url = {https://eprint.iacr.org/2026/280}
+}
+
+ Note: In order to protect the privacy of readers, eprint.iacr.org
+ does not use cookies or embedded third party content.

@@ -1,0 +1,30 @@
+{
+  "policy_id": "socrate-jwt-emergency-patch-p1.2",
+  "public_oidc_jws_algorithms_allowed": [
+    "ES384",
+    "PS384"
+  ],
+  "min_rsa_key_bits": 3072,
+  "min_ec_curve": "P-384",
+  "public_oidc_jws_algorithms_blocked": [
+    "ES256",
+    "ES256K",
+    "EdDSA",
+    "RS256",
+    "PS256",
+    "HS256",
+    "none"
+  ],
+  "internal_service_jws_algorithms": [
+    "HS384",
+    "HS512"
+  ],
+  "access_token_max_ttl_seconds": 600,
+  "refresh_token_rotation": true,
+  "jwks_rotation_days": 14,
+  "hardware_fido2_compensating_controls": [
+    "Bind WebAuthn sessions to TLS 1.3 P-384/RFC10024 transport",
+    "Require step-up re-authentication for high-value actions",
+    "Enforce <= 60 min idle session expiration"
+  ]
+}
