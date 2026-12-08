@@ -1,0 +1,31 @@
+# Plan B [P1.2] — Fail-Closed GitHub Actions Dual-Signing Workflow (Sigstore Keyless OIDC + Mandatory P-384 KMS)
+# Supply-chain note: pin third-party actions to full 40-char commit SHAs in production orgs.
+name: Plan B Dual-Sign Release Artifacts
+
+on:
+  release:
+    types: [published]
+
+permissions:
+  contents: read
+  id-token: write
+
+jobs:
+  dual-sign:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4.2.2
+      - uses: sigstore/cosign-installer@3454372f433991f58a515948a891d04623338f73 # v3.8.0
+      - name: Keyless Fulcio/Rekor OIDC Signature + Mandatory Secondary P-384 KMS Signature
+        env:
+          ARTIFACT: "dist/release-artifact.tar.gz"
+          KMS_P384_KEY_URI: "${{ secrets.COSIGN_KMS_P384_URI }}"
+        run: |
+          set -euo pipefail
+          test -f "$ARTIFACT"
+          # Fail closed if secondary P-384 KMS key URI is missing (never silently downgrade to keyless-only)
+          test -n "$KMS_P384_KEY_URI"
+          # 1. Primary keyless Sigstore OIDC signature recorded in Rekor transparency log
+          cosign sign-blob --yes --bundle "${ARTIFACT}.sigstore.bundle" "$ARTIFACT"
+          # 2. Mandatory secondary P-384 HSM/KMS signature
+          cosign sign-blob --yes --key "$KMS_P384_KEY_URI" --output-signature "${ARTIFACT}.p384.sig" "$ARTIFACT"

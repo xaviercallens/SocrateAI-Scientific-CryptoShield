@@ -1,0 +1,1186 @@
+"""Plan B — General Industry Quick-Win Non-PQC & Hybrid Cryptographic Protection Suite (`v1.1.0`).
+
+Provides turnkey, battle-tested drop-in patches, an automated stack-aware dry-run
+remediation planner (`generate_industry_remediation_plan`), a read-only authorized
+live TLS endpoint & Chrome 164 CA chain auditor (`audit_live_tls_endpoint`), and a
+complete general-industry patch kit (`patches/industry_plan_b/`) covering all 5
+Plan B Priority Workstreams:
+
+  - B1 [P0] WebPKI & Reverse-Proxy / K8s Ingress (Caddy, HAProxy, Envoy, Apache, K8s ConfigMap + cert-manager)
+  - B2 [P0] BN254 -> EIP-2537 BLS12-381 (gnark Go template) & Hash-Based STARK adapter
+  - B3 [P1] Enterprise VPN & IPsec HNDL Shield (Libreswan RFC 8784 PPK + WireGuard coordinated PSK rotator)
+  - B4 [P1] SSH, JWT/OIDC & Supply-Chain Signing (Python & Node.js fail-closed ES384/HS384/HS512 guards,
+            step-ssh P-384 short-lived certs, Cosign fail-closed dual-sign workflow)
+  - B5 [P1] secp256k1 Custody Zero-Hardfork Migration Runbook (Day-1 sweep + Safe/EIP-7702 vault plan)
+"""
+
+from __future__ import annotations
+
+import difflib
+import ipaddress
+import json
+import re
+import subprocess
+import tempfile
+from pathlib import Path
+from typing import Any, Dict, List, Optional, Tuple
+
+from .bn254_migration import audit_bn254_directory
+from .secp256k1_custody import audit_secp256k1_custody_manifest
+from .tls_pki_auditor import audit_config_directory, audit_pem_chain
+
+# ---------------------------------------------------------------------------
+# Workstream B1 [P0]: General Industry WebPKI / Reverse-Proxy / K8s Templates
+# ---------------------------------------------------------------------------
+
+CADDY_P384_TLS13_CADDYFILE = """# Plan B [P0.1] — Caddy v2 Hardened P-384 + TLS 1.3 Configuration
+# Complies with Google Chrome 164 (Mar 15, 2027 P-256 CA cutoff) & NSA PP-26-4956 interim guidance.
+# Let's Encrypt automatically chains P-384 leaf requests onto E5/E6 (P-384) -> ISRG Root X2/X1.
+{
+    key_type p384
+    cert_issuer acme {
+        dir https://acme-v02.api.letsencrypt.org/directory
+        profile shortlived
+    }
+}
+
+app.example.com {
+    tls {
+        protocols tls1.3
+        curves x25519mlkem768 secp384r1 secp521r1
+    }
+    header Strict-Transport-Security "max-age=63072000; includeSubDomains; preload"
+    reverse_proxy 127.0.0.1:8080
+}
+"""
+
+HAPROXY_P384_TLS13_CFG = """# Plan B [P0.1] — HAProxy 3.x Hardened TLS 1.3 + P-384 / RFC 10024 Hybrid Profile
+global
+    ssl-default-bind-options ssl-min-ver TLSv1.3 no-tls-tickets
+    ssl-default-bind-ciphersuites TLS_AES_256_GCM_SHA384:TLS_CHACHA20_POLY1305_SHA256
+    ssl-default-bind-curves X25519MLKEM768:secp384r1:secp521r1
+    ssl-default-server-options ssl-min-ver TLSv1.3 no-tls-tickets
+    ssl-default-server-ciphersuites TLS_AES_256_GCM_SHA384:TLS_CHACHA20_POLY1305_SHA256
+    ssl-default-server-curves X25519MLKEM768:secp384r1:secp521r1
+
+defaults
+    mode http
+    timeout connect 5s
+    timeout client  30s
+    timeout server  30s
+
+frontend https_in
+    # Certificate bundle MUST be signed by a P-384 or RSA>=3072 CA (Chrome 164 Mar 15, 2027)
+    bind *:443 ssl crt /etc/haproxy/certs/p384_fullchain.pem alpn h2,http/1.1
+    http-response set-header Strict-Transport-Security "max-age=63072000; includeSubDomains"
+    default_backend app_servers
+
+backend app_servers
+    server app1 127.0.0.1:8080 check
+"""
+
+ENVOY_P384_TLS13_YAML = """# Plan B [P0.1] — Envoy Proxy Hardened TLS 1.3 + P-384 / RFC 10024 Hybrid Listener
+static_resources:
+  listeners:
+    - name: https_p384_tls13
+      address:
+        socket_address:
+          address: 0.0.0.0
+          port_value: 8443
+      filter_chains:
+        - transport_socket:
+            name: envoy.transport_sockets.tls
+            typed_config:
+              "@type": type.googleapis.com/envoy.extensions.transport_sockets.tls.v3.DownstreamTlsContext
+              common_tls_context:
+                tls_params:
+                  tls_minimum_protocol_version: TLSv1_3
+                  tls_maximum_protocol_version: TLSv1_3
+                  ecdh_curves:
+                    - X25519MLKEM768
+                    - P-384
+                    - P-521
+                tls_certificates:
+                  - certificate_chain:
+                      filename: /etc/envoy/certs/p384_fullchain.pem
+                    private_key:
+                      filename: /etc/envoy/certs/p384_privkey.key
+          filters:
+            - name: envoy.filters.network.http_connection_manager
+              typed_config:
+                "@type": type.googleapis.com/envoy.extensions.filters.network.http_connection_manager.v3.HttpConnectionManager
+                stat_prefix: ingress_https
+                route_config:
+                  name: local_route
+                  virtual_hosts:
+                    - name: backend
+                      domains: ["*"]
+                      routes:
+                        - match: { prefix: "/" }
+                          route: { cluster: app_backend }
+                http_filters:
+                  - name: envoy.filters.http.router
+                    typed_config:
+                      "@type": type.googleapis.com/envoy.extensions.filters.http.router.v3.Router
+  clusters:
+    - name: app_backend
+      connect_timeout: 5s
+      type: STATIC
+      load_assignment:
+        cluster_name: app_backend
+        endpoints:
+          - lb_endpoints:
+              - endpoint:
+                  address:
+                    socket_address:
+                      address: 127.0.0.1
+                      port_value: 8080
+"""
+
+APACHE_P384_TLS13_CONF = """# Plan B [P0.1] — Apache HTTPD 2.4+ Hardened TLS 1.3 + P-384 / RFC 10024 Hybrid VHost
+<VirtualHost *:443>
+    ServerName app.example.com
+    SSLEngine on
+    SSLProtocol -all +TLSv1.3
+    SSLCipherSuite TLSv1.3 TLS_AES_256_GCM_SHA384:TLS_CHACHA20_POLY1305_SHA256
+    SSLOpenSSLConfCmd Curves X25519MLKEM768:secp384r1:secp521r1
+    SSLHonorCipherOrder on
+    SSLSessionTickets off
+
+    SSLCertificateFile      /etc/apache2/ssl/p384_fullchain.pem
+    SSLCertificateKeyFile   /etc/apache2/ssl/p384_privkey.key
+    Header always set Strict-Transport-Security "max-age=63072000; includeSubDomains; preload"
+</VirtualHost>
+"""
+
+K8S_INGRESS_P384_TLS13_YAML = """# Plan B [P0.1] — Kubernetes ingress-nginx Controller ConfigMap + cert-manager P-384 Certificate + Ingress
+# Uses controller ConfigMap (NOT unsafe snippet annotations disabled after CVE-2025-1974).
+apiVersion: v1
+kind: ConfigMap
+metadata:
+  name: ingress-nginx-controller
+  namespace: ingress-nginx
+data:
+  ssl-protocols: "TLSv1.3"
+  ssl-ecdh-curve: "X25519MLKEM768:secp384r1:secp521r1"
+  ssl-session-tickets: "false"
+  use-http2: "true"
+  hsts: "true"
+  hsts-max-age: "63072000"
+  hsts-include-subdomains: "true"
+---
+apiVersion: cert-manager.io/v1
+kind: Certificate
+metadata:
+  name: app-p384-tls
+  namespace: production
+spec:
+  secretName: app-p384-tls-secret
+  duration: 720h
+  renewBefore: 240h
+  privateKey:
+    algorithm: ECDSA
+    size: 384
+    rotationPolicy: Always
+  issuerRef:
+    name: letsencrypt-prod-p384
+    kind: ClusterIssuer
+  dnsNames:
+    - app.example.com
+---
+apiVersion: networking.k8s.io/v1
+kind: Ingress
+metadata:
+  name: app-tls13-ingress
+  namespace: production
+  annotations:
+    nginx.ingress.kubernetes.io/force-ssl-redirect: "true"
+spec:
+  ingressClassName: nginx
+  tls:
+    - hosts:
+        - app.example.com
+      secretName: app-p384-tls-secret
+  rules:
+    - host: app.example.com
+      http:
+        paths:
+          - path: /
+            pathType: Prefix
+            backend:
+              service:
+                name: app-service
+                port:
+                  number: 8080
+"""
+
+# ---------------------------------------------------------------------------
+# Workstream B2 [P0]: EIP-2537 BLS12-381 (gnark) & Hash-Based STARK Adapter
+# ---------------------------------------------------------------------------
+
+GNARK_BLS12_381_MIGRATION_GO = """// Plan B [P0.2] — Consensys gnark Migration Reference: Legacy 254-bit Pairing -> BLS12-381 (120.4b EIP-2537)
+// Targets live Ethereum Pectra EIP-2537 precompiles (0x0b..0x11) with +25 bits STNFS margin.
+package main
+
+import (
+	"fmt"
+	"os"
+
+	"github.com/consensys/gnark-crypto/ecc"
+	"github.com/consensys/gnark/backend/groth16"
+	"github.com/consensys/gnark/frontend"
+	"github.com/consensys/gnark/frontend/cs/r1cs"
+)
+
+type SampleCircuit struct {
+	SecretPreimage frontend.Variable `gnark:",secret"`
+	PublicTarget   frontend.Variable `gnark:",public"`
+}
+
+func (c *SampleCircuit) Define(api frontend.API) error {
+	api.AssertIsEqual(api.Mul(c.SecretPreimage, c.SecretPreimage), c.PublicTarget)
+	return nil
+}
+
+func main() {
+	// CRITICAL PLAN B SWITCH: Compile circuit directly onto ecc.BLS12_381 (EIP-2537)!
+	ccs, err := frontend.Compile(ecc.BLS12_381.ScalarField(), r1cs.NewBuilder, &SampleCircuit{})
+	if err != nil {
+		panic(err)
+	}
+	_, vk, err := groth16.Setup(ccs)
+	if err != nil {
+		panic(err)
+	}
+	out, err := os.Create("Bls12381Groth16Verifier.sol")
+	if err != nil {
+		panic(err)
+	}
+	defer out.Close()
+	if err := vk.ExportSolidity(out); err != nil {
+		panic(err)
+	}
+	fmt.Println("Exported EIP-2537 BLS12-381 Groth16 verifier (+25 bits STNFS margin).")
+}
+"""
+
+STARK_VERIFIER_BRIDGE_ADAPTER_SOL = """// SPDX-License-Identifier: MIT
+pragma solidity ^0.8.24;
+
+/// @title Plan B [P0.2] — Hash-Based STARK / FRI Bridge Verifier Adapter (Zero Pairing Exposure)
+/// @notice Drop-in settlement adapter migrating bridges onto hash-based STARK/FRI verifiers
+///         (SP1 / Plonky3 / RISC0) with domain-separated deterministic nullifier binding.
+interface IHashStarkVerifier {
+    /// @notice Must return `true` strictly for valid proofs (and revert or return `false` otherwise).
+    function verifyProof(
+        bytes32 programVKey,
+        bytes calldata publicValues,
+        bytes calldata proofBytes
+    ) external view returns (bool);
+}
+
+contract StarkBridgeSettlementAdapter {
+    address public immutable governance;
+    IHashStarkVerifier public immutable starkVerifier;
+    bytes32 public immutable allowedProgramVKey;
+    bool public paused;
+    mapping(bytes32 => bool) public consumedNullifiers;
+
+    error Unauthorized();
+    error ContractPaused();
+    error InvalidVerifierContract();
+    error ProofVerificationFailed();
+    error NullifierAlreadyConsumed();
+
+    event PauseStateChanged(bool paused, address indexed caller);
+    event StarkSettlementVerified(bytes32 indexed nullifier, bytes32 indexed programVKey, address indexed caller);
+
+    constructor(address _governance, address _starkVerifier, bytes32 _allowedProgramVKey) {
+        require(
+            _governance != address(0)
+                && _governance != address(this)
+                && _starkVerifier != address(0)
+                && _allowedProgramVKey != bytes32(0),
+            "INVALID_CONSTRUCTOR_ARG"
+        );
+        if (_starkVerifier.code.length == 0) revert InvalidVerifierContract();
+        governance = _governance;
+        starkVerifier = IHashStarkVerifier(_starkVerifier);
+        allowedProgramVKey = _allowedProgramVKey;
+    }
+
+    function setPaused(bool _paused) external {
+        if (msg.sender != governance) revert Unauthorized();
+        paused = _paused;
+        emit PauseStateChanged(_paused, msg.sender);
+    }
+
+    /// @notice Verify a hash-based STARK proof and consume its domain-bound deterministic nullifier.
+    /// @dev Binds nullifier to (chainid, contract, programVKey, publicValues) so valid proofs
+    ///      cannot be replayed under alternate caller-supplied nullifiers or front-run griefed.
+    function settleWithStarkProof(
+        bytes calldata publicValues,
+        bytes calldata proofBytes
+    ) external returns (bytes32 nullifier) {
+        if (paused) revert ContractPaused();
+        require(publicValues.length > 0 && proofBytes.length > 0, "EMPTY_INPUT");
+        nullifier = keccak256(abi.encode(block.chainid, address(this), allowedProgramVKey, publicValues));
+        if (consumedNullifiers[nullifier]) revert NullifierAlreadyConsumed();
+        consumedNullifiers[nullifier] = true;
+        bool ok = starkVerifier.verifyProof(allowedProgramVKey, publicValues, proofBytes);
+        if (!ok) revert ProofVerificationFailed();
+        emit StarkSettlementVerified(nullifier, allowedProgramVKey, msg.sender);
+    }
+}
+"""
+
+# ---------------------------------------------------------------------------
+# Workstream B3 [P1]: Enterprise VPN & IPsec HNDL Shield (Libreswan + WG Rotator)
+# ---------------------------------------------------------------------------
+
+LIBRESWAN_RFC8784_PPK_CONF = """# Plan B [P1.1] — Libreswan 4.x/5.x Hardened IKEv2 + Mandatory RFC 8784 PPK (RHEL/Ubuntu/Debian)
+# Closes HNDL immediately with a 256-bit symmetric floor (~0% CPU overhead) & strips NSA Action 2 groups 22-24.
+conn enterprise-site-to-site-ppk
+    ikev2=insist
+    ppk=insist
+    ppk-ids=site-ab-ppk-2026q4
+    # Strict CNSA 2.0 / NSA PP-26-4956 interim profile: AES-256-GCM + SHA-384 + ECP-384 (DH Group 20)
+    ike=aes_gcm_c256-sha2_384;dh20
+    esp=aes_gcm_c256-null;dh20
+    pfs=yes
+    ikelifetime=4h
+    salifetime=1h
+    left=%defaultroute
+    leftid=@gw-a.example.com
+    right=203.0.113.20
+    rightid=@gw-b.example.com
+    authby=ecdsa
+    auto=start
+"""
+
+WIREGUARD_PSK_ROTATOR_SH = """#!/usr/bin/env bash
+set -euo pipefail
+# Plan B [P1.1] — Coordinated 256-Bit WireGuard PresharedKey Rotation Utility (DRY-RUN BY DEFAULT)
+# Enforces strict interface & 32-byte Base64 peer-key validation, requires an operator-distributed
+# 0600 PSK file (`--psk-file`) for coordinated peer rotation (avoiding single-side tunnel lockout),
+# and validates non-zero 256-bit PSK formatting before applying.
+#
+# Usage:
+#   wg genpsk > /dev/shm/peer_ab.psk && chmod 0600 /dev/shm/peer_ab.psk   # distribute securely to both peers
+#   bash wireguard_psk_rotator.sh --iface wg0 --peer <BASE64_PUBKEY> --psk-file /dev/shm/peer_ab.psk [--apply]
+
+IFACE=""
+PEER_PUB=""
+PSK_FILE=""
+APPLY=false
+
+while [[ $# -gt 0 ]]; do
+  case "$1" in
+    --iface) IFACE="${2:?Missing --iface}"; shift 2 ;;
+    --peer) PEER_PUB="${2:?Missing --peer}"; shift 2 ;;
+    --psk-file) PSK_FILE="${2:?Missing --psk-file}"; shift 2 ;;
+    --apply) APPLY=true; shift ;;
+    *) echo "Usage: $0 --iface <wg0> --peer <BASE64_PUBKEY> --psk-file <0600_FILE> [--apply]" >&2; exit 2 ;;
+  esac
+done
+
+if [[ -z "$IFACE" || -z "$PEER_PUB" || -z "$PSK_FILE" ]]; then
+  echo "Usage: $0 --iface <wg0> --peer <BASE64_PUBKEY> --psk-file <0600_FILE> [--apply]" >&2
+  exit 2
+fi
+
+# Reject leading '-' (blocks flag injection into `wg set`) and enforce Linux IFNAMSIZ <= 15
+if [[ ! "$IFACE" =~ ^[a-zA-Z0-9][a-zA-Z0-9_-]{0,14}$ ]]; then
+  echo "ERROR: Invalid WireGuard interface name: $IFACE" >&2
+  exit 1
+fi
+
+# Exact canonical Base64 regex for 32-byte (256-bit) WireGuard keys/PSKs:
+# 42*6 + 4 = 256 bits -> 2 trailing zero bits -> 16 valid 43rd Base64 chars [AEIMQUYcgkosw048]
+if [[ ! "$PEER_PUB" =~ ^[A-Za-z0-9+/]{42}[AEIMQUYcgkosw048]=$ ]]; then
+  echo "ERROR: Invalid canonical Base64 32-byte WireGuard public key" >&2
+  exit 1
+fi
+
+if [[ ! -f "$PSK_FILE" || -L "$PSK_FILE" ]]; then
+  echo "ERROR: --psk-file must be an existing regular file (not a symlink): $PSK_FILE" >&2
+  exit 1
+fi
+
+PERM="$(stat -c '%a' "$PSK_FILE")"
+if [[ "$PERM" != "600" && "$PERM" != "400" ]]; then
+  echo "ERROR: Refusing PSK file with insecure permissions ($PERM); require 600 or 400" >&2
+  exit 1
+fi
+
+PSK_CONTENT="$(tr -d '[:space:]' < "$PSK_FILE")"
+if [[ ! "$PSK_CONTENT" =~ ^[A-Za-z0-9+/]{42}[AEIMQUYcgkosw048]=$ ]]; then
+  echo "ERROR: PSK file does not contain a valid canonical 32-byte Base64 WireGuard PSK" >&2
+  exit 1
+fi
+if [[ "$PSK_CONTENT" == "AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA=" ]]; then
+  echo "ERROR: Refusing all-zero WireGuard PSK" >&2
+  exit 1
+fi
+
+if [[ "$APPLY" != "true" ]]; then
+  echo "[DRY-RUN] Validated iface=$IFACE, peer=$PEER_PUB, and 0600 256-bit PSK file ($PSK_FILE)."
+  echo "[DRY-RUN] Command with --apply: wg set $IFACE peer $PEER_PUB preshared-key $PSK_FILE"
+  exit 0
+fi
+
+command -v wg >/dev/null 2>&1 || { echo "ERROR: wireguard-tools ('wg') not installed" >&2; exit 1; }
+wg set "$IFACE" peer "$PEER_PUB" preshared-key "$PSK_FILE"
+echo "ROTATED_WG_PSK_OK iface=$IFACE peer=$PEER_PUB"
+"""
+
+# ---------------------------------------------------------------------------
+# Workstream B4 [P1]: Fail-Closed JWT Guards (Python & Node.js), step-ssh, Cosign
+# ---------------------------------------------------------------------------
+
+JWT_ES384_HS384_GUARD_PY = '''"""Plan B [P1.2] — Zero-Dependency Fail-Closed JWT Policy & HMAC Guard (Python 3.11+).
+
+Enforces strict Plan B B4 policy with zero algorithm-confusion surface:
+  - `verify_hmac_jwt(...)`: strictly ALLOWS ONLY `HS384` (>=48B key) and `HS512` (>=64B key),
+    verifying canonical Base64URL encoding and constant-time HMAC (`hmac.compare_digest`).
+  - `validate_asymmetric_jwt_policy_precheck(...)`: strictly ALLOWS ONLY `ES384` and `PS384`
+    for pre-verification policy enforcement before passing to a verified asymmetric JWS library.
+  - Strictly REJECTS `none`, legacy 256-bit algorithms, non-canonical Base64URL, `crit` headers,
+    future `iat`/`nbf`, expired `exp`, and TTL > 900s (15 min).
+"""
+
+from __future__ import annotations
+
+import base64
+import hashlib
+import hmac
+import json
+import re
+import time
+from typing import Any, Dict, FrozenSet, Optional, Tuple
+
+ALLOWED_HMAC_ALGS: FrozenSet[str] = frozenset({"HS384", "HS512"})
+ALLOWED_ASYMMETRIC_ALGS: FrozenSet[str] = frozenset({"ES384", "PS384"})
+MAX_TTL_SECONDS = 900
+CLOCK_SKEW_SECONDS = 60
+_B64URL_RE = re.compile(r"^[A-Za-z0-9_-]+$")
+
+
+def _b64url_decode_strict(segment: str) -> bytes:
+    """Strictly decode canonical unpadded Base64URL (rejects non-alphabet chars & non-zero trailing bits)."""
+    if not segment or not _B64URL_RE.match(segment):
+        raise ValueError("Non-canonical Base64URL segment")
+    pad = "=" * ((4 - len(segment) % 4) % 4)
+    raw = base64.urlsafe_b64decode(segment + pad)
+    reencoded = base64.urlsafe_b64encode(raw).rstrip(b"=").decode("ascii")
+    if reencoded != segment:
+        raise ValueError("Non-canonical Base64URL trailing bits rejected")
+    return raw
+
+
+def _validate_structure_and_claims(
+    token: str,
+    allowed_algs: FrozenSet[str],
+    expected_iss: str,
+    expected_aud: str,
+    now_ts: Optional[int],
+) -> Tuple[str, Dict[str, Any], Dict[str, Any], Tuple[str, str, str]]:
+    if not isinstance(token, str):
+        raise ValueError("Token must be a string")
+    if not isinstance(expected_iss, str) or not expected_iss.strip():
+        raise ValueError("expected_iss must be a non-empty string")
+    if not isinstance(expected_aud, str) or not expected_aud.strip():
+        raise ValueError("expected_aud must be a non-empty string")
+
+    parts = token.split(".")
+    if len(parts) != 3 or any(not p for p in parts):
+        raise ValueError("Malformed compact JWS token")
+
+    header = json.loads(_b64url_decode_strict(parts[0]).decode("utf-8"))
+    claims = json.loads(_b64url_decode_strict(parts[1]).decode("utf-8"))
+    _ = _b64url_decode_strict(parts[2])
+    if not isinstance(header, dict) or not isinstance(claims, dict):
+        raise ValueError("JWT header and claims must be JSON objects")
+
+    alg = header.get("alg")
+    if not isinstance(alg, str) or alg not in allowed_algs:
+        raise ValueError(f"Disallowed JWT algorithm '{alg}'; required one of {sorted(allowed_algs)}")
+    if "crit" in header:
+        raise ValueError("Unsupported critical header extensions rejected fail-closed")
+
+    now = int(time.time()) if now_ts is None else int(now_ts)
+    exp = claims.get("exp")
+    iat = claims.get("iat")
+    if not isinstance(exp, int) or isinstance(exp, bool) or not isinstance(iat, int) or isinstance(iat, bool):
+        raise ValueError("JWT requires integer exp and iat claims")
+    if exp <= now:
+        raise ValueError("JWT is expired")
+    if iat > now + CLOCK_SKEW_SECONDS:
+        raise ValueError("JWT issued-at (iat) is in the future")
+    if "nbf" in claims:
+        nbf = claims["nbf"]
+        if not isinstance(nbf, int) or isinstance(nbf, bool):
+            raise ValueError("JWT nbf claim must be an integer")
+        if nbf > now + CLOCK_SKEW_SECONDS:
+            raise ValueError("JWT is not yet valid (nbf in future)")
+    if (exp - iat) <= 0 or (exp - iat) > MAX_TTL_SECONDS:
+        raise ValueError(f"JWT TTL ({exp - iat}s) exceeds Plan B maximum ({MAX_TTL_SECONDS}s)")
+    if claims.get("iss") != expected_iss:
+        raise ValueError("JWT issuer mismatch")
+    aud = claims.get("aud")
+    if aud != expected_aud and not (isinstance(aud, list) and expected_aud in aud):
+        raise ValueError("JWT audience mismatch")
+
+    return alg, header, claims, (parts[0], parts[1], parts[2])
+
+
+def verify_hmac_jwt(
+    token: str,
+    expected_iss: str,
+    expected_aud: str,
+    hmac_secret: bytes,
+    now_ts: Optional[int] = None,
+) -> Dict[str, Any]:
+    """Fail-closed verifier for symmetric HS384 (>=48B key) / HS512 (>=64B key) JWTs ONLY."""
+    if not isinstance(hmac_secret, (bytes, bytearray)):
+        raise ValueError("hmac_secret must be bytes or bytearray")
+    alg, header, claims, parts = _validate_structure_and_claims(
+        token, ALLOWED_HMAC_ALGS, expected_iss, expected_aud, now_ts
+    )
+    min_key_len = 48 if alg == "HS384" else 64
+    if len(hmac_secret) < min_key_len:
+        raise ValueError(f"{alg} requires >= {min_key_len}-byte symmetric secret (RFC 7518 §3.2)")
+
+    digest_fn = hashlib.sha384 if alg == "HS384" else hashlib.sha512
+    signing_input = f"{parts[0]}.{parts[1]}".encode("ascii")
+    expected_sig = hmac.new(bytes(hmac_secret), signing_input, digest_fn).digest()
+    provided_sig = _b64url_decode_strict(parts[2])
+    if not hmac.compare_digest(expected_sig, provided_sig):
+        raise ValueError("Invalid HMAC JWT signature")
+    return {"alg": alg, "header": header, "claims": claims, "verified_hmac": True}
+
+
+def validate_asymmetric_jwt_policy_precheck(
+    token: str,
+    expected_iss: str,
+    expected_aud: str,
+    now_ts: Optional[int] = None,
+) -> Dict[str, Any]:
+    """Pre-verification Plan B policy check for ES384/PS384 tokens (caller MUST still verify signature!)."""
+    alg, header, claims, _parts = _validate_structure_and_claims(
+        token, ALLOWED_ASYMMETRIC_ALGS, expected_iss, expected_aud, now_ts
+    )
+    return {
+        "alg": alg,
+        "header": header,
+        "claims": claims,
+        "signature_verified": False,
+        "note": "Pre-check only; pass to verified ES384/PS384 cryptographic verifier before trusting claims.",
+    }
+'''
+
+JWT_ES384_HS384_GUARD_MJS = """// Plan B [P1.2] — Zero-Dependency Fail-Closed JWT Policy & HMAC Guard (Node.js 20+ ESM)
+// Strictly separates verifyHmacJwt (HS384 >=48B / HS512 >=64B ONLY) from
+// validateAsymmetricJwtPolicyPrecheck (ES384 / PS384 ONLY) to eliminate algorithm confusion.
+import crypto from "node:crypto";
+
+export const ALLOWED_HMAC_ALGS = new Set(["HS384", "HS512"]);
+export const ALLOWED_ASYMMETRIC_ALGS = new Set(["ES384", "PS384"]);
+export const MAX_TTL_SECONDS = 900;
+export const CLOCK_SKEW_SECONDS = 60;
+const B64URL_RE = /^[A-Za-z0-9_-]+$/;
+
+function b64urlDecodeStrict(seg) {
+  if (typeof seg !== "string" || !seg || !B64URL_RE.test(seg)) {
+    throw new Error("Non-canonical Base64URL segment");
+  }
+  const buf = Buffer.from(seg, "base64url");
+  if (buf.toString("base64url") !== seg) {
+    throw new Error("Non-canonical Base64URL trailing bits rejected");
+  }
+  return buf;
+}
+
+function isPlainObject(v) {
+  return v !== null && typeof v === "object" && !Array.isArray(v);
+}
+
+function validateStructureAndClaims(token, allowedAlgs, expectedIss, expectedAud, nowSec) {
+  if (typeof token !== "string") throw new Error("Token must be a string");
+  if (typeof expectedIss !== "string" || !expectedIss.trim()) throw new Error("expectedIss must be a non-empty string");
+  if (typeof expectedAud !== "string" || !expectedAud.trim()) throw new Error("expectedAud must be a non-empty string");
+
+  const parts = token.split(".");
+  if (parts.length !== 3 || parts.some((p) => !p)) throw new Error("Malformed compact JWS token");
+
+  const header = JSON.parse(b64urlDecodeStrict(parts[0]).toString("utf8"));
+  const claims = JSON.parse(b64urlDecodeStrict(parts[1]).toString("utf8"));
+  const sigBytes = b64urlDecodeStrict(parts[2]);
+  if (!isPlainObject(header) || !isPlainObject(claims)) {
+    throw new Error("JWT header and claims must be plain JSON objects");
+  }
+  if (typeof header.alg !== "string" || !allowedAlgs.has(header.alg)) {
+    throw new Error(`Disallowed JWT alg '${header.alg}'; required one of ${[...allowedAlgs].join(",")}`);
+  }
+  if ("crit" in header) throw new Error("Unsupported crit header rejected fail-closed");
+
+  const now = nowSec ?? Math.floor(Date.now() / 1000);
+  if (!Number.isInteger(claims.exp) || !Number.isInteger(claims.iat)) {
+    throw new Error("JWT requires integer exp and iat");
+  }
+  if (claims.exp <= now) throw new Error("JWT is expired");
+  if (claims.iat > now + CLOCK_SKEW_SECONDS) throw new Error("JWT iat is in the future");
+  if ("nbf" in claims) {
+    if (!Number.isInteger(claims.nbf)) throw new Error("JWT nbf must be an integer");
+    if (claims.nbf > now + CLOCK_SKEW_SECONDS) throw new Error("JWT is not yet valid (nbf in future)");
+  }
+  if (claims.exp - claims.iat <= 0 || claims.exp - claims.iat > MAX_TTL_SECONDS) {
+    throw new Error(`JWT TTL (${claims.exp - claims.iat}s) exceeds max ${MAX_TTL_SECONDS}s`);
+  }
+  if (claims.iss !== expectedIss) throw new Error("JWT issuer mismatch");
+  const audOk = claims.aud === expectedAud || (Array.isArray(claims.aud) && claims.aud.includes(expectedAud));
+  if (!audOk) throw new Error("JWT audience mismatch");
+
+  return { alg: header.alg, header, claims, parts, sigBytes };
+}
+
+export function verifyHmacJwt(token, { expectedIss, expectedAud, hmacSecret, nowSec } = {}) {
+  if (!Buffer.isBuffer(hmacSecret)) throw new Error("hmacSecret must be a Node.js Buffer");
+  const { alg, header, claims, parts, sigBytes } = validateStructureAndClaims(
+    token, ALLOWED_HMAC_ALGS, expectedIss, expectedAud, nowSec
+  );
+  const minKeyLen = alg === "HS384" ? 48 : 64;
+  if (hmacSecret.length < minKeyLen) {
+    throw new Error(`${alg} requires >= ${minKeyLen}-byte Buffer secret (RFC 7518 §3.2)`);
+  }
+  const hash = alg === "HS384" ? "sha384" : "sha512";
+  const expected = crypto.createHmac(hash, hmacSecret).update(`${parts[0]}.${parts[1]}`).digest();
+  if (expected.length !== sigBytes.length || !crypto.timingSafeEqual(expected, sigBytes)) {
+    throw new Error("Invalid HMAC JWT signature");
+  }
+  return { alg, header, claims, verifiedHmac: true };
+}
+
+export function validateAsymmetricJwtPolicyPrecheck(token, { expectedIss, expectedAud, nowSec } = {}) {
+  const { alg, header, claims } = validateStructureAndClaims(
+    token, ALLOWED_ASYMMETRIC_ALGS, expectedIss, expectedAud, nowSec
+  );
+  return {
+    alg,
+    header,
+    claims,
+    signatureVerified: false,
+    note: "Pre-check only; pass to verified ES384/PS384 cryptographic verifier before trusting claims.",
+  };
+}
+"""
+
+STEP_SSH_P384_CA_SH = """#!/usr/bin/env bash
+set -euo pipefail
+# Plan B [P1.2] — Smallstep `step-ca` Short-Lived P-384 SSH Certificate Provisioning (DRY-RUN BY DEFAULT)
+# Replaces static RSA-2048/P-256 SSH keys with 8-hour short-lived user certs & 720-hour P-384 host certs.
+APPLY=false
+[[ "${1:-}" == "--apply" ]] && APPLY=true
+
+echo "=== Plan B [P1.2] Short-Lived P-384 SSH CA Plan ==="
+if [[ "$APPLY" != "true" ]]; then
+  echo "[DRY-RUN] Commands to initialize an SSH CA and issue P-384 host (720h) & user (8h) certificates:"
+  echo "  1) step ca init --ssh --name 'Enterprise-P384-SSH-CA' --dns ca.internal --address :9000 --provisioner admin@example.com"
+  echo "  2) ssh-keygen -t ecdsa -b 384 -f /etc/ssh/ssh_host_ecdsa_key -N ''"
+  echo "  3) step ssh certificate --host --kty EC --crv P-384 --not-after 720h host.internal /etc/ssh/ssh_host_ecdsa_key.pub"
+  echo "  4) step ssh certificate --kty EC --crv P-384 --not-after 8h alice@example.com id_ecdsa_p384"
+  echo "  5) Configure /etc/ssh/sshd_config:"
+  echo "       HostKey /etc/ssh/ssh_host_ecdsa_key"
+  echo "       HostCertificate /etc/ssh/ssh_host_ecdsa_key-cert.pub"
+  echo "       TrustedUserCAKeys /etc/ssh/ssh_user_key.pub"
+  echo "       HostKeyAlgorithms ecdsa-sha2-nistp384-cert-v01@openssh.com,ecdsa-sha2-nistp384"
+  echo "  6) Audit live daemon: ssh-audit -j localhost | grep ecdsa-sha2-nistp384"
+  exit 0
+fi
+command -v step >/dev/null 2>&1 || { echo "ERROR: smallstep 'step' CLI not installed" >&2; exit 1; }
+step version
+"""
+
+COSIGN_DUAL_SIGN_WORKFLOW_YML = """# Plan B [P1.2] — Fail-Closed GitHub Actions Dual-Signing Workflow (Sigstore Keyless OIDC + Mandatory P-384 KMS)
+# Supply-chain note: pin third-party actions to full 40-char commit SHAs in production orgs.
+name: Plan B Dual-Sign Release Artifacts
+
+on:
+  release:
+    types: [published]
+
+permissions:
+  contents: read
+  id-token: write
+
+jobs:
+  dual-sign:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4.2.2
+      - uses: sigstore/cosign-installer@3454372f433991f58a515948a891d04623338f73 # v3.8.0
+      - name: Keyless Fulcio/Rekor OIDC Signature + Mandatory Secondary P-384 KMS Signature
+        env:
+          ARTIFACT: "dist/release-artifact.tar.gz"
+          KMS_P384_KEY_URI: "${{ secrets.COSIGN_KMS_P384_URI }}"
+        run: |
+          set -euo pipefail
+          test -f "$ARTIFACT"
+          # Fail closed if secondary P-384 KMS key URI is missing (never silently downgrade to keyless-only)
+          test -n "$KMS_P384_KEY_URI"
+          # 1. Primary keyless Sigstore OIDC signature recorded in Rekor transparency log
+          cosign sign-blob --yes --bundle "${ARTIFACT}.sigstore.bundle" "$ARTIFACT"
+          # 2. Mandatory secondary P-384 HSM/KMS signature
+          cosign sign-blob --yes --key "$KMS_P384_KEY_URI" --output-signature "${ARTIFACT}.p384.sig" "$ARTIFACT"
+"""
+
+# ---------------------------------------------------------------------------
+# Industry Patch Kit Generator (`patches/industry_plan_b/`)
+# ---------------------------------------------------------------------------
+
+def generate_industry_plan_b_kit(out_dir: Path) -> Dict[str, Any]:
+    """Write all general-industry Plan B (Workstreams B1–B5) drop-in templates to `out_dir`."""
+    files_map: Dict[str, str] = {
+        "b1_webpki_proxies/Caddyfile.p384_tls13": CADDY_P384_TLS13_CADDYFILE,
+        "b1_webpki_proxies/haproxy_p384_tls13.cfg": HAPROXY_P384_TLS13_CFG,
+        "b1_webpki_proxies/envoy_p384_tls13.yaml": ENVOY_P384_TLS13_YAML,
+        "b1_webpki_proxies/apache_p384_tls13.conf": APACHE_P384_TLS13_CONF,
+        "b1_webpki_proxies/k8s_ingress_p384_tls13.yaml": K8S_INGRESS_P384_TLS13_YAML,
+        "b2_bn254_zk/gnark_bls12_381_migration.go": GNARK_BLS12_381_MIGRATION_GO,
+        "b2_bn254_zk/StarkBridgeSettlementAdapter.sol": STARK_VERIFIER_BRIDGE_ADAPTER_SOL,
+        "b3_vpn_ipsec/libreswan_rfc8784_ppk.conf": LIBRESWAN_RFC8784_PPK_CONF,
+        "b3_vpn_ipsec/wireguard_psk_rotator.sh": WIREGUARD_PSK_ROTATOR_SH,
+        "b4_ssh_jwt_supplychain/jwt_es384_hs384_guard.py": JWT_ES384_HS384_GUARD_PY,
+        "b4_ssh_jwt_supplychain/jwt_es384_hs384_guard.mjs": JWT_ES384_HS384_GUARD_MJS,
+        "b4_ssh_jwt_supplychain/step_ssh_p384_ca.sh": STEP_SSH_P384_CA_SH,
+        "b4_ssh_jwt_supplychain/cosign_dual_sign_workflow.yml": COSIGN_DUAL_SIGN_WORKFLOW_YML,
+    }
+
+    written: List[str] = []
+    for rel, content in files_map.items():
+        p = out_dir / rel
+        p.parent.mkdir(parents=True, exist_ok=True)
+        p.write_text(content, encoding="utf-8")
+        if p.suffix == ".sh":
+            p.chmod(0o755)
+        written.append(rel)
+
+    manifest = {
+        "kit_version": "1.1.0-industry-plan-b",
+        "scope": "Plan B General Industry Quick-Win Non-PQC & Hybrid Protection Suite (Workstreams B1-B5)",
+        "epistemic_basis": "OFFICIAL_POLICY (Chrome 164 Mar 15 2027, NSA PP-26-4956, NIST IR 8547, RFC 8784, RFC 10024, EIP-2537)",
+        "workstreams": {
+            "B1_P0_WebPKI_Proxies": ["Caddy", "HAProxy", "Envoy", "Apache HTTPD", "Kubernetes ingress-nginx ConfigMap + cert-manager"],
+            "B2_P0_BN254_ZK": ["gnark BLS12-381 EIP-2537", "Hash-Based STARK Settlement Adapter"],
+            "B3_P1_VPN_IPsec": ["Libreswan RFC 8784 Mandatory PPK", "WireGuard Coordinated PSK Rotator"],
+            "B4_P1_SSH_JWT_SupplyChain": ["Python HS384/HS512/ES384 Guard", "Node.js HS384/HS512/ES384 Guard", "step-ssh P-384 CA", "Cosign Fail-Closed Dual-Sign Workflow"],
+            "B5_P1_secp256k1_Custody": ["Offline Custody Sweep & Safe/EIP-7702 Planner (CLI industry-plan)"],
+        },
+        "file_count": len(written),
+        "files": sorted(written),
+    }
+    (out_dir / "manifest.json").write_text(json.dumps(manifest, indent=2) + "\n", encoding="utf-8")
+    return manifest
+
+
+# ---------------------------------------------------------------------------
+# Safe Automated Dry-Run Config Patch & Unified Diff Generator (Plan B Engine)
+# ---------------------------------------------------------------------------
+
+_NGINX_SSL_PROTO_RE = re.compile(r"^(\s*ssl_protocols\s+)([^;]+)(;.*)$", re.IGNORECASE)
+_NGINX_ECDH_RE = re.compile(r"^(\s*ssl_ecdh_curve\s+)([^;]+)(;.*)$", re.IGNORECASE)
+_APACHE_SSL_PROTO_RE = re.compile(r"^(\s*SSLProtocol\s+)(.+)$", re.IGNORECASE)
+_HAPROXY_BIND_OPT_RE = re.compile(r"^(\s*ssl-default-bind-options\s+)(.+)$", re.IGNORECASE)
+_HAPROXY_MIN_VER_RE = re.compile(r"\bssl-min-ver\s+\S+", re.IGNORECASE)
+_IKE_DIRECTIVE_RE = re.compile(r"^(\s*(?:ike|esp|proposals|esp_proposals|ssl_dhparam|ssl_ecdh_curve)\s*[=:]?\s*)(.+)$", re.IGNORECASE)
+_SSH_ALG_DIRECTIVE_RE = re.compile(
+    r"^(\s*(?:HostKeyAlgorithms|PubkeyAcceptedAlgorithms|PubkeyAcceptedKeyTypes|CASignatureAlgorithms)\s+)(.+)$",
+    re.IGNORECASE,
+)
+
+# Complete 100% coverage of CONFIG_AUDIT_RULES (tls_pki_auditor) + BN254 rules (bn254_migration)
+_RULE_TO_WORKSTREAM: Dict[str, Tuple[str, str, str]] = {
+    # B1 [P0] WebPKI / TLS / Curves
+    "chrome164-p256-ca-distrust": ("B1", "P0", "Re-chain CA/intermediate to P-384 (Let's Encrypt E5/E6 or step-ca P-384) before Mar 15, 2027"),
+    "tls-legacy-protocol": ("B1", "P0", "Enforce TLSv1.3 minimum using B1 proxy template (nginx/Caddy/HAProxy/Envoy/Apache/K8s)"),
+    "ecc-p256-standalone": ("B1", "P0", "Upgrade key exchange to X25519MLKEM768:secp384r1 and leaf/CA certs to P-384"),
+    "ecc-binary-or-legacy-curve": ("B1", "P0", "Remove P-192/P-224/K-233/B-233 immediately; migrate to P-384/RFC 10024"),
+    "ecc-25519-standalone": ("B1", "P0", "Upgrade standalone Curve25519/Ed25519 to RFC 10024 X25519MLKEM768 or WireGuard 256-bit PSK"),
+    # B2 [P0] BN254 / Pairing ZK
+    "ecc-bn254-pairing-critical": ("B2", "P0", "Wrap bridge in 25-bucket rolling BN254TimelockGuard.sol -> migrate to EIP-2537 BLS12-381 or STARK"),
+    "ecc-bls12-381-pairing": ("B2", "P0", "Plan long-term transition from BLS12-381 pairings onto hash-based STARK/FRI (SP1/Plonky3)"),
+    "bn254-precompile-ecpairing": ("B2", "P0", "Wrap bridge in 25-bucket rolling BN254TimelockGuard.sol -> migrate to EIP-2537 BLS12-381 or STARK"),
+    "bn254-precompile-ecadd-ecmul": ("B2", "P0", "Recompile circuit onto EIP-2537 BLS12-381 (gnark/snarkjs) or SP1/Plonky3 STARK"),
+    "bn254-curve-identifier": ("B2", "P0", "Replace BN254/alt_bn128 dependency with EIP-2537 BLS12-381 or hash-based STARK"),
+    "bn254-hardcoded-field-prime": ("B2", "P0", "Eliminate hardcoded BN254 field modulus; recompile onto BLS12-381 or hash-based STARK"),
+    # B3 [P1] VPN / IKE / DH
+    "crypto-deprecated-dh-ike": ("B3", "P1", "Strip IKE groups 22-24 & MODP<=2048/ffdhe2048; enable RFC 8784 mandatory PPK / WireGuard PSK"),
+    # B4 [P1] SSH / JWT / Hash / Keys
+    "crypto-weak-hash": ("B4", "P1", "Upgrade MD5/SHA-1 to SHA-384/SHA-512 (CNSA 2.0)"),
+    "sec-hardcoded-private-key": ("B4", "P1", "Revoke exposed key immediately; move signing to KMS/HSM/step-ca/Cosign"),
+    # B5 [P1] secp256k1 Custody
+    "ecc-secp256k1-standalone": ("B5", "P1", "Audit on-chain key exposure & adopt hash-hidden P2WPKH/unspent EOAs + CommitRevealCustodyVault"),
+}
+
+
+def _split_line_and_comment(raw_line: str) -> Tuple[str, str, str]:
+    """Split a line into `(code_part, comment_part, eol)` preserving inline `#` comments and CRLF/LF."""
+    if raw_line.endswith("\r\n"):
+        body, eol = raw_line[:-2], "\r\n"
+    elif raw_line.endswith("\n"):
+        body, eol = raw_line[:-1], "\n"
+    else:
+        body, eol = raw_line, ""
+    if "#" in body:
+        idx = body.index("#")
+        return body[:idx], body[idx:], eol
+    return body, "", eol
+
+
+def _rewrite_config_line_safely(raw_line: str) -> Tuple[str, List[str]]:
+    """Apply conservative, directive-anchored Plan B rewrites preserving comments, CRLF, and unrelated flags."""
+    code, comment, eol = _split_line_and_comment(raw_line)
+    if not code.strip():
+        return raw_line, []
+
+    notes: List[str] = []
+    updated = code
+    trail_ws = ""
+    if comment:
+        stripped_end = updated.rstrip(" \t")
+        trail_ws = updated[len(stripped_end):]
+        updated = stripped_end
+
+    # 1. Nginx ssl_protocols -> TLSv1.3 (only if legacy protocol present)
+    m = _NGINX_SSL_PROTO_RE.match(updated)
+    if m and re.search(r"\b(?:TLSv1(?:\.[012])?|SSLv[23])\b", m.group(2), re.IGNORECASE):
+        updated = f"{m.group(1)}TLSv1.3{m.group(3)}"
+        notes.append("Enforce TLS 1.3 minimum (NSA PP-26-4956 Action 2)")
+
+    # 2. Nginx ssl_ecdh_curve -> hybrid + P-384 (only if P-256/prime256v1/X25519-only/ffdhe present)
+    m = _NGINX_ECDH_RE.match(updated)
+    if m and re.search(r"\b(?:prime256v1|secp256r1|P-256|ffdhe2048)\b", m.group(2), re.IGNORECASE):
+        updated = f"{m.group(1)}X25519MLKEM768:secp384r1:secp521r1{m.group(3)}"
+        notes.append("Upgrade ECDH curve allowlist to RFC 10024 hybrid + P-384 interim")
+
+    # 3. Apache SSLProtocol -> -all +TLSv1.3 (only if not already strictly TLSv1.3)
+    m = _APACHE_SSL_PROTO_RE.match(updated)
+    if m and m.group(2).strip().lower() != "-all +tlsv1.3":
+        updated = f"{m.group(1)}-all +TLSv1.3"
+        notes.append("Enforce Apache HTTPD TLS 1.3 minimum")
+
+    # 4. HAProxy ssl-default-bind-options: preserve ALL other flags (e.g., prefer-client-ciphers)!
+    m = _HAPROXY_BIND_OPT_RE.match(updated)
+    if m:
+        opts = m.group(2)
+        if _HAPROXY_MIN_VER_RE.search(opts):
+            if not re.search(r"\bssl-min-ver\s+TLSv1\.3\b", opts, re.IGNORECASE):
+                new_opts = _HAPROXY_MIN_VER_RE.sub("ssl-min-ver TLSv1.3", opts)
+                updated = f"{m.group(1)}{new_opts}"
+                notes.append("Enforce HAProxy TLS 1.3 minimum while preserving existing flags")
+        else:
+            updated = f"{m.group(1)}ssl-min-ver TLSv1.3 {opts}"
+            notes.append("Add HAProxy ssl-min-ver TLSv1.3 while preserving existing flags")
+
+    # 5. IKE/DH directives ONLY (anchored; never touches arbitrary YAML/TOML descriptions)
+    m = _IKE_DIRECTIVE_RE.match(updated)
+    if m:
+        val = m.group(2)
+        val2 = re.sub(r"\bmodp(?:768|1024|1536|2048)\b", "ecp384", val, flags=re.IGNORECASE)
+        val2 = re.sub(r"\bffdhe2048\b", "secp384r1", val2, flags=re.IGNORECASE)
+        if val2 != val:
+            updated = f"{m.group(1)}{val2}"
+            notes.append("Replace deprecated MODP<=2048/ffdhe2048 DH group with ECP-384/secp384r1")
+
+    # 6. OpenSSH algorithm directives ONLY: skip negation tokens (`-ssh-rsa`) & deduplicate lists!
+    m = _SSH_ALG_DIRECTIVE_RE.match(updated)
+    if m:
+        raw_list = m.group(2).strip()
+        if not raw_list.startswith("-"):
+            prefix_op = "+" if raw_list.startswith("+") else "^" if raw_list.startswith("^") else ""
+            tokens = [t.strip() for t in raw_list[len(prefix_op):].split(",") if t.strip()]
+            new_tokens: List[str] = []
+            changed_ssh = False
+            for tok in tokens:
+                if tok in ("ssh-rsa", "ssh-dss"):
+                    changed_ssh = True
+                    repl = "ecdsa-sha2-nistp384"
+                    if repl not in new_tokens:
+                        new_tokens.append(repl)
+                elif tok not in new_tokens:
+                    new_tokens.append(tok)
+            if changed_ssh:
+                updated = f"{m.group(1)}{prefix_op}{','.join(new_tokens)}"
+                notes.append("Replace deprecated ssh-rsa/ssh-dss with deduplicated ecdsa-sha2-nistp384")
+
+    return f"{updated}{trail_ws}{comment}{eol}", notes
+
+
+def generate_industry_remediation_plan(
+    target_dir: Path,
+    custody_manifest: Optional[Path] = None,
+) -> Dict[str, Any]:
+    """Scan any repository and produce a prioritized Plan B (B1–B5) remediation plan + safe dry-run diffs.
+
+    Strictly READ-ONLY: never modifies files in `target_dir`.
+    """
+    if not target_dir.exists() or not target_dir.is_dir():
+        raise ValueError(f"target_dir does not exist or is not a directory: {target_dir}")
+
+    cfg_rep = audit_config_directory(target_dir)
+    bn_rep = audit_bn254_directory(target_dir)
+
+    workstream_hits: Dict[str, Dict[str, Any]] = {
+        "B1": {"workstream": "B1", "priority": "P0", "domain": "WebPKI / TLS / Proxies", "findings": 0, "actions": set()},
+        "B2": {"workstream": "B2", "priority": "P0", "domain": "BN254 / ZK Bridges", "findings": 0, "actions": set()},
+        "B3": {"workstream": "B3", "priority": "P1", "domain": "VPN / IPsec / WireGuard PSK-PPK", "findings": 0, "actions": set()},
+        "B4": {"workstream": "B4", "priority": "P1", "domain": "SSH / JWT / Code Signing", "findings": 0, "actions": set()},
+        "B5": {"workstream": "B5", "priority": "P1", "domain": "secp256k1 Custody (Zero Hardfork)", "findings": 0, "actions": set()},
+    }
+
+    for f in list(cfg_rep.get("findings", [])) + list(bn_rep.get("findings", [])):
+        rid = str(f.get("rule_id", ""))
+        ws, _prio, action = _RULE_TO_WORKSTREAM.get(rid, ("B4", "P1", str(f.get("remediation") or "Remediate cryptographic finding")))
+        workstream_hits[ws]["findings"] += 1
+        workstream_hits[ws]["actions"].add(action)
+
+    custody_plan: Optional[Dict[str, Any]] = None
+    if custody_manifest is not None:
+        if not custody_manifest.is_file():
+            raise ValueError(f"custody_manifest not found: {custody_manifest}")
+        raw_cust = json.loads(custody_manifest.read_text(encoding="utf-8"))
+        cust_rep = audit_secp256k1_custody_manifest(raw_cust)
+        exposed = [a for a in cust_rep.get("accounts", []) if a.get("pubkey_exposed_on_chain")]
+        workstream_hits["B5"]["findings"] += len(exposed)
+        if exposed:
+            workstream_hits["B5"]["actions"].add(
+                "Day-1 sweep of exposed P2PK/P2TR/reused accounts to fresh hash-hidden P2WPKH/EOAs + CommitRevealCustodyVault"
+            )
+        custody_plan = {
+            "accounts_total": len(cust_rep.get("accounts", [])),
+            "exposed_accounts": len(exposed),
+            "exposed_usd": cust_rep.get("total_exposed_usd", 0.0),
+            "immediate_sweep_queue": [
+                {
+                    "chain": a.get("chain"),
+                    "address": a.get("address"),
+                    "type": a.get("script_or_account_type"),
+                    "balance_usd": a.get("balance_usd"),
+                    "risk_level": a.get("risk_level"),
+                }
+                for a in exposed
+            ],
+        }
+
+    # Generate safe dry-run unified diffs on scannable config files (never mutating disk!)
+    ignore_dirs = {".git", ".venv", "__pycache__", "node_modules", "target", ".pytest_cache"}
+    config_exts = {".conf", ".cfg", ".cnf", ".ini", ".yaml", ".yml", ".toml", ".caddyfile", ".nginx"}
+    config_names = {"caddyfile", "sshd_config", "ssh_config"}
+    root_resolved = target_dir.resolve()
+    dry_run_diffs: List[Dict[str, Any]] = []
+
+    for path in sorted(target_dir.rglob("*")):
+        rel = path.relative_to(target_dir)
+        if any(part in ignore_dirs for part in rel.parts):
+            continue
+        # Unconditional containment check blocks file AND directory symlink escapes (L2)
+        try:
+            path.resolve().relative_to(root_resolved)
+        except (ValueError, OSError, RuntimeError):
+            continue
+        if not path.is_file():
+            continue
+        if path.suffix.lower() not in config_exts and path.name.lower() not in config_names:
+            continue
+        try:
+            orig_lines = path.read_text(encoding="utf-8", errors="ignore").splitlines(keepends=True)
+        except OSError:
+            continue
+
+        new_lines: List[str] = []
+        applied_notes: List[str] = []
+        for line in orig_lines:
+            rewritten, line_notes = _rewrite_config_line_safely(line)
+            new_lines.append(rewritten)
+            for n in line_notes:
+                if n not in applied_notes:
+                    applied_notes.append(n)
+
+        if new_lines != orig_lines:
+            rel_posix = rel.as_posix()
+            diff_text = "".join(
+                difflib.unified_diff(
+                    orig_lines,
+                    new_lines,
+                    fromfile=f"a/{rel_posix}",
+                    tofile=f"b/{rel_posix}",
+                )
+            )
+            dry_run_diffs.append({
+                "file": rel_posix,
+                "changes_summary": applied_notes,
+                "unified_diff": diff_text,
+            })
+
+    workstreams_out = []
+    for k in ("B1", "B2", "B3", "B4", "B5"):
+        item = workstream_hits[k]
+        workstreams_out.append({
+            "workstream": item["workstream"],
+            "priority": item["priority"],
+            "domain": item["domain"],
+            "findings": item["findings"],
+            "status": "ACTION_REQUIRED" if item["findings"] > 0 else "CLEAN",
+            "recommended_actions": sorted(item["actions"]),
+        })
+
+    return {
+        "plan": "SocrateAI-CryptoShield-Industry-Plan-B",
+        "version": "1.1.0-industry-plan-b",
+        "mode": "DRY_RUN_READ_ONLY",
+        "target_dir": target_dir.name,
+        "total_findings": sum(w["findings"] for w in workstreams_out),
+        "p0_findings": sum(w["findings"] for w in workstreams_out if w["priority"] == "P0"),
+        "p1_findings": sum(w["findings"] for w in workstreams_out if w["priority"] == "P1"),
+        "workstreams": workstreams_out,
+        "dry_run_patch_diffs_count": len(dry_run_diffs),
+        "dry_run_patch_diffs": dry_run_diffs,
+        "custody_migration_plan": custody_plan,
+    }
+
+
+# ---------------------------------------------------------------------------
+# Read-Only Authorized Live TLS Endpoint & Chrome 164 CA Chain Auditor
+# ---------------------------------------------------------------------------
+
+_HOSTNAME_RE = re.compile(r"^(?=.{1,253}$)(?!-)[A-Za-z0-9-]{1,63}(?<!-)(\.(?!-)[A-Za-z0-9-]{1,63}(?<!-))*\.?$")
+
+
+def _validate_host_and_connect(host: str, port: int) -> Tuple[str, bool]:
+    """Validate host as IPv4, IPv6 (raw or bracketed), or RFC 1123 hostname. Returns `(connect_arg, is_ip)`."""
+    if not isinstance(host, str) or not host or host.startswith("-"):
+        raise ValueError(f"Invalid host identifier: {host!r}")
+    if isinstance(port, bool) or not isinstance(port, int) or not (1 <= port <= 65535):
+        raise ValueError(f"Port must be an integer in 1..65535, got {port!r}")
+
+    bare = host[1:-1] if (host.startswith("[") and host.endswith("]")) else host
+    if "%" in bare:
+        raise ValueError(f"IPv6 scope/zone identifiers are not permitted: {host!r}")
+    try:
+        ip_obj = ipaddress.ip_address(bare)
+        if ip_obj.version == 6:
+            return f"[{ip_obj.compressed}]:{port}", True
+        return f"{ip_obj.compressed}:{port}", True
+    except ValueError:
+        pass
+
+    if not _HOSTNAME_RE.match(host):
+        raise ValueError(f"Invalid RFC 1123 hostname or IP address: {host!r}")
+    return f"{host}:{port}", False
+
+
+def audit_live_tls_endpoint(
+    host: str,
+    port: int = 443,
+    servername: Optional[str] = None,
+    timeout_sec: float = 8.0,
+) -> Dict[str, Any]:
+    """Audit an explicitly authorized TLS endpoint's live handshake, TLS 1.2 rejection & X.509 chain.
+
+    Hardened against certificate-DN spoofing (parses strictly after certificate chain & inside
+    `SSL-Session:`), supports IPv4/IPv6/hostnames cleanly, and runs a negative `-tls1_2 -no_tls1_3`
+    probe to verify true TLS 1.3 enforcement (NSA PP-26-4956 Action 2). Read-only inspection only.
+    """
+    connect_target, is_ip = _validate_host_and_connect(host, port)
+    sni: Optional[str] = None
+    if servername is not None:
+        if not isinstance(servername, str) or not _HOSTNAME_RE.match(servername):
+            raise ValueError(f"Invalid SNI servername: {servername!r}")
+        sni = servername
+    elif not is_ip:
+        sni = host
+
+    base_cmd = ["openssl", "s_client", "-connect", connect_target]
+    if sni is not None:
+        base_cmd.extend(["-servername", sni])
+
+    # 1. Primary handshake & full presented X.509 certificate chain probe
+    proc = subprocess.run(base_cmd + ["-showcerts"], input="", capture_output=True, text=True, timeout=timeout_sec)
+    combined = proc.stdout + "\n" + proc.stderr
+
+    pems = re.findall(r"-----BEGIN CERTIFICATE-----.*?-----END CERTIFICATE-----", combined, flags=re.DOTALL)
+    if not pems:
+        raise RuntimeError(f"Failed to retrieve X.509 certificate chain from {connect_target}")
+
+    # Parse ONLY after the last certificate block so attacker CN/OU DNs CANNOT spoof Protocol/Temp Key! (C2)
+    last_cert_end = combined.rfind("-----END CERTIFICATE-----")
+    post_certs = combined[last_cert_end + len("-----END CERTIFICATE-----") :]
+
+    sess_idx = post_certs.rfind("SSL-Session:")
+    session_block = post_certs[sess_idx:] if sess_idx != -1 else ""
+
+    proto_m = re.search(r"(?m)^\s*Protocol\s*:\s*([^\s,\r\n]+)", session_block) or re.search(
+        r"(?m)^New,\s*(TLSv[0-9.]+),\s*Cipher\s+is\s+([^\s,\r\n]+)", post_certs
+    )
+    cipher_m = re.search(r"(?m)^\s*Cipher\s*:\s*([^\s,\r\n]+)", session_block) or re.search(
+        r"(?m)^New,\s*TLSv[0-9.]+,\s*Cipher\s+is\s+([^\s,\r\n]+)", post_certs
+    )
+    kex_m = re.search(r"(?m)^Server Temp Key:\s*([^\r\n]+)", post_certs)
+
+    protocol = proto_m.group(1) if proto_m else "UNKNOWN"
+    cipher = cipher_m.group(1) if cipher_m else "UNKNOWN"
+    server_temp_key = kex_m.group(1).strip() if kex_m else "UNKNOWN"
+
+    # 2. Negative probe: attempt legacy TLS 1.2-only handshake (`-tls1_2`) -> MUST be rejected (H3)
+    tls12_proc = subprocess.run(
+        base_cmd + ["-tls1_2"],
+        input="",
+        capture_output=True,
+        text=True,
+        timeout=timeout_sec,
+    )
+    t12_out = tls12_proc.stdout + "\n" + tls12_proc.stderr
+    t12_sess_idx = t12_out.rfind("SSL-Session:")
+    t12_sess = t12_out[t12_sess_idx:] if t12_sess_idx != -1 else ""
+    t12_proto_m = re.search(r"(?m)^\s*Protocol\s*:\s*([^\s,\r\n]+)", t12_sess)
+    t12_cipher_m = re.search(r"(?m)^\s*Cipher\s*:\s*([^\s,\r\n]+)", t12_sess)
+    t12_sess_ok = bool(
+        t12_proto_m
+        and t12_proto_m.group(1) == "TLSv1.2"
+        and t12_cipher_m
+        and t12_cipher_m.group(1) not in ("0000", "(NONE)", "NONE")
+    )
+    tls12_accepted = bool(
+        t12_sess_ok
+        or re.search(r"(?m)^New,\s*TLSv1\.2,\s*Cipher\s+is\s+(?!\(NONE\))\S+", t12_out)
+    )
+    tls12_rejected = not tls12_accepted
+
+    with tempfile.TemporaryDirectory(prefix="socrate_live_tls_") as td:
+        chain_file = Path(td) / "presented_chain.pem"
+        chain_file.write_text("\n".join(pems) + "\n", encoding="utf-8")
+        pem_audit = audit_pem_chain(chain_file)
+
+    tls13_negotiated = protocol == "TLSv1.3"
+    tls13_enforced = tls13_negotiated and tls12_rejected
+    kex_upper = server_temp_key.upper()
+    kex_p384_or_hybrid = any(tok in kex_upper for tok in ("SECP384R1", "P-384", "SECP521R1", "P-521", "MLKEM"))
+
+    return {
+        "epistemic_tag": "OFFICIAL_POLICY",
+        "target": connect_target,
+        "sni": sni,
+        "negotiated_protocol": protocol,
+        "negotiated_cipher": cipher,
+        "server_temp_key": server_temp_key,
+        "tls13_negotiated": tls13_negotiated,
+        "tls12_rejected": tls12_rejected,
+        "tls13_enforced": tls13_enforced,
+        "kex_pp26_4956_compliant": kex_p384_or_hybrid,
+        "presented_certs_count": len(pems),
+        "chrome_164_mar2027_compliant": bool(pem_audit["chrome_164_mar2027_compliant"]),
+        "nsa_pp26_4956_interim_compliant": bool(
+            pem_audit["nsa_pp26_4956_interim_compliant"] and tls13_enforced and kex_p384_or_hybrid
+        ),
+        "pem_audit": pem_audit,
+    }

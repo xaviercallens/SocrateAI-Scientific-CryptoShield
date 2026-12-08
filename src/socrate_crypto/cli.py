@@ -29,6 +29,11 @@ from .classical_models import (
     simulate_semaev_s3_toy_curve,
 )
 from .curves import CURVE_CATALOG
+from .industry_plan_b import (
+    audit_live_tls_endpoint,
+    generate_industry_plan_b_kit,
+    generate_industry_remediation_plan,
+)
 from .lattice_reconciliation import benchmark_e8_and_golay_reconciliation
 from .mini_cirg import analyze_firewall_telemetry_anomalies, run_gwaya_ci_gate, scan_amcp_fleet
 from .nist_seeds import summary_dict as nist_seeds_summary
@@ -282,6 +287,27 @@ def main(argv: Optional[List[str]] = None) -> int:
     p_dr.add_argument("--include-live-local", action="store_true", help="Include live local Rust firewall OpenSSL/IKEv2 probe.")
     p_dr.add_argument("--out", type=Path, help="Optional path to write sealed evidence JSON.")
 
+    p_ind_kit = sub.add_parser(
+        "industry-patch-kit",
+        help="Plan B (v1.1.0): Generate general-industry drop-in templates (Caddy, HAProxy, Envoy, Apache, K8s, gnark, STARK, Libreswan, WireGuard, Python/Node JWT, step-ssh, Cosign).",
+    )
+    p_ind_kit.add_argument("--out", type=Path, default=Path("patches/industry_plan_b"), help="Output directory.")
+
+    p_ind_plan = sub.add_parser(
+        "industry-plan",
+        help="Plan B (v1.1.0): Scan any repository & produce prioritized B1-B5 remediation plan + safe read-only unified diffs.",
+    )
+    p_ind_plan.add_argument("--dir", type=Path, required=True, help="Target repository/config directory to analyze (read-only).")
+    p_ind_plan.add_argument("--custody-manifest", type=Path, help="Optional offline secp256k1 custody manifest JSON.")
+
+    p_ep = sub.add_parser(
+        "audit-endpoint",
+        help="Plan B (v1.1.0): Read-only audit of an authorized live TLS endpoint & presented CA chain vs Chrome 164 & NSA PP-26-4956.",
+    )
+    p_ep.add_argument("--host", required=True, help="Authorized target hostname or IP.")
+    p_ep.add_argument("--port", type=int, default=443, help="TLS port (default: 443).")
+    p_ep.add_argument("--servername", help="Optional SNI servername override.")
+
     args = parser.parse_args(argv)
 
     if args.command == "verify-seeds":
@@ -431,6 +457,29 @@ def main(argv: Optional[List[str]] = None) -> int:
             return 2
         print(json.dumps(res, indent=2))
         return 0 if res["verdict"] == "PASS" else 1
+
+    if args.command == "industry-patch-kit":
+        manifest = generate_industry_plan_b_kit(args.out)
+        print(json.dumps(manifest, indent=2))
+        return 0
+
+    if args.command == "industry-plan":
+        try:
+            res = generate_industry_remediation_plan(args.dir, custody_manifest=args.custody_manifest)
+        except (OSError, ValueError, RuntimeError, json.JSONDecodeError) as exc:
+            print(json.dumps({"plan": "SocrateAI-CryptoShield-Industry-Plan-B", "error": str(exc)}, indent=2))
+            return 2
+        print(json.dumps(res, indent=2))
+        return 0 if res["total_findings"] == 0 else 1
+
+    if args.command == "audit-endpoint":
+        try:
+            res = audit_live_tls_endpoint(args.host, port=args.port, servername=args.servername)
+        except (OSError, ValueError, RuntimeError, subprocess.SubprocessError) as exc:
+            print(json.dumps({"target": f"{args.host}:{args.port}", "error": str(exc)}, indent=2))
+            return 2
+        print(json.dumps(res, indent=2))
+        return 0 if (res["chrome_164_mar2027_compliant"] and res["nsa_pp26_4956_interim_compliant"]) else 1
 
     return 2
 

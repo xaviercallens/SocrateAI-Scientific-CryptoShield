@@ -1,0 +1,19 @@
+# Plan B [P0.1] — Caddy v2 Hardened P-384 + TLS 1.3 Configuration
+# Complies with Google Chrome 164 (Mar 15, 2027 P-256 CA cutoff) & NSA PP-26-4956 interim guidance.
+# Let's Encrypt automatically chains P-384 leaf requests onto E5/E6 (P-384) -> ISRG Root X2/X1.
+{
+    key_type p384
+    cert_issuer acme {
+        dir https://acme-v02.api.letsencrypt.org/directory
+        profile shortlived
+    }
+}
+
+app.example.com {
+    tls {
+        protocols tls1.3
+        curves x25519mlkem768 secp384r1 secp521r1
+    }
+    header Strict-Transport-Security "max-age=63072000; includeSubDomains; preload"
+    reverse_proxy 127.0.0.1:8080
+}

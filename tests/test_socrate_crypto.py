@@ -1474,6 +1474,246 @@ class TestWave5V1Release(unittest.TestCase):
             self.assertNotIn("gen-lang-client-", bsh)
 
 
+class TestIndustryPlanBSolution(unittest.TestCase):
+    """Verify Plan B (v1.1.0) general-industry patch kit, dry-run planner, JWT guards & live local TLS auditor."""
+
+    def test_industry_plan_b_kit_generation_and_redteam_hardening(self) -> None:
+        from socrate_crypto.industry_plan_b import _RULE_TO_WORKSTREAM, generate_industry_plan_b_kit
+        from socrate_crypto.tls_pki_auditor import CONFIG_AUDIT_RULES
+
+        # H4: 100% coverage of all CONFIG_AUDIT_RULES + BN254 rules in _RULE_TO_WORKSTREAM
+        for rule_id, *_ in CONFIG_AUDIT_RULES:
+            self.assertIn(rule_id, _RULE_TO_WORKSTREAM, f"Missing rule_id in _RULE_TO_WORKSTREAM: {rule_id}")
+        for bn_rule in ("bn254-precompile-ecpairing", "bn254-precompile-ecadd-ecmul", "bn254-curve-identifier", "bn254-hardcoded-field-prime"):
+            self.assertIn(bn_rule, _RULE_TO_WORKSTREAM)
+
+        with tempfile.TemporaryDirectory() as td:
+            out = Path(td) / "plan_b"
+            manifest = generate_industry_plan_b_kit(out)
+            self.assertEqual(manifest["file_count"], 13)
+
+            # L1: Plan B kit passes SocrateAI's OWN config & BN254 self-audit cleanly!
+            # (Only expected interim finding is ecc-bls12-381-pairing inside the explicit BLS12-381 EIP-2537 migration template.)
+            rep_all = audit_config_directory(out)
+            bad = [
+                f for f in rep_all["findings"]
+                if f["severity"] in ("CRITICAL", "HIGH")
+                and not (f["rule_id"] == "ecc-bls12-381-pairing" and ("gnark_bls12_381_migration.go" in f["location"] or "manifest.json" in f["location"]))
+            ]
+            self.assertEqual(bad, [], f"Plan B kit triggered unexpected CRITICAL/HIGH self-audit findings: {bad}")
+            bn_self = audit_bn254_directory(out / "b2_bn254_zk")
+            self.assertFalse(bn_self["bn254_exposed"], f"Plan B b2_bn254_zk flagged bn254_exposed: {bn_self}")
+
+            # H1, M5: StarkBridgeSettlementAdapter binds deterministic nullifier, checks bool return, code.length & pause
+            stark_sol = (out / "b2_bn254_zk/StarkBridgeSettlementAdapter.sol").read_text(encoding="utf-8")
+            self.assertIn("keccak256(abi.encode(block.chainid, address(this), allowedProgramVKey, publicValues))", stark_sol)
+            self.assertIn("returns (bool)", stark_sol)
+            self.assertIn("_starkVerifier.code.length == 0", stark_sol)
+            self.assertIn("function setPaused(bool _paused)", stark_sol)
+
+            # H6, M2, M3, M4: K8s ConfigMap (no snippet), Caddy valid tls block, step-ssh HostCertificate, Cosign fail-closed
+            k8s_yml = (out / "b1_webpki_proxies/k8s_ingress_p384_tls13.yaml").read_text(encoding="utf-8")
+            self.assertIn("kind: ConfigMap", k8s_yml)
+            self.assertNotIn("configuration-snippet", k8s_yml)
+            caddy = (out / "b1_webpki_proxies/Caddyfile.p384_tls13").read_text(encoding="utf-8")
+            self.assertEqual(caddy.count("key_type p384"), 1)
+            cosign_yml = (out / "b4_ssh_jwt_supplychain/cosign_dual_sign_workflow.yml").read_text(encoding="utf-8")
+            self.assertIn('test -n "$KMS_P384_KEY_URI"', cosign_yml)
+            self.assertNotIn("packages: write", cosign_yml)
+
+            # M1: wireguard_psk_rotator.sh syntax, leading-dash reject, insecure perm reject, valid dry-run
+            wg_sh = out / "b3_vpn_ipsec/wireguard_psk_rotator.sh"
+            step_sh = out / "b4_ssh_jwt_supplychain/step_ssh_p384_ca.sh"
+            for sh in (wg_sh, step_sh):
+                subprocess.run(["bash", "-n", str(sh)], check=True, capture_output=True)
+            # Real 32-byte Base64 PSK ending in 'o=' (base64(b"\x5a"*32)) MUST be accepted (L2-H1)
+            good_pub = "WlpaWlpaWlpaWlpaWlpaWlpaWlpaWlpaWlpaWlpaWlo="
+            psk_f = Path(td) / "peer.psk"
+            psk_f.write_text("WlpaWlpaWlpaWlpaWlpaWlpaWlpaWlpaWlpaWlpaWlo=\n", encoding="utf-8")
+            psk_f.chmod(0o600)
+            # Leading-dash iface MUST fail
+            self.assertNotEqual(subprocess.run(["bash", str(wg_sh), "--iface", "-bad", "--peer", good_pub, "--psk-file", str(psk_f)], capture_output=True).returncode, 0)
+            # Valid 0600 PSK dry-run MUST succeed
+            ok_wg = subprocess.run(["bash", str(wg_sh), "--iface", "wg0", "--peer", good_pub, "--psk-file", str(psk_f)], capture_output=True, text=True, check=True)
+            self.assertIn("[DRY-RUN]", ok_wg.stdout)
+
+            # C1 & H5: Python JWT guard (separate verify_hmac_jwt vs asymmetric precheck, canonical B64URL, nbf, HS512 >=64B)
+            import base64, hashlib, hmac, importlib.util, time
+
+            spec = importlib.util.spec_from_file_location("jwt_guard", out / "b4_ssh_jwt_supplychain/jwt_es384_hs384_guard.py")
+            mod = importlib.util.module_from_spec(spec)
+            assert spec.loader is not None
+            spec.loader.exec_module(mod)
+
+            secret64 = b"S" * 64
+            secret48 = b"S" * 48
+            now = int(time.time())
+            def make_tok(alg: str, ttl: int = 300, extra: dict | None = None, sig_suffix: str = "") -> str:
+                h = base64.urlsafe_b64encode(json.dumps({"alg": alg, "typ": "JWT"}).encode()).rstrip(b"=").decode()
+                cl = {"iss": "auth.example", "aud": "api", "iat": now - 5, "exp": now + ttl}
+                if extra:
+                    cl.update(extra)
+                c = base64.urlsafe_b64encode(json.dumps(cl).encode()).rstrip(b"=").decode()
+                hfn = hashlib.sha512 if alg == "HS512" else hashlib.sha384
+                sig = hmac.new(secret64, f"{h}.{c}".encode(), hfn).digest()
+                s = base64.urlsafe_b64encode(sig).rstrip(b"=").decode() + sig_suffix
+                return f"{h}.{c}.{s}"
+
+            ok = mod.verify_hmac_jwt(make_tok("HS384", 300), "auth.example", "api", secret64, now_ts=now)
+            self.assertTrue(ok["verified_hmac"])
+            ok512 = mod.verify_hmac_jwt(make_tok("HS512", 300), "auth.example", "api", secret64, now_ts=now)
+            self.assertTrue(ok512["verified_hmac"])
+            # Forged ES384 passed to verify_hmac_jwt MUST raise (C1)
+            for bad_tok in (
+                make_tok("ES384", 300),
+                make_tok("PS384", 300),
+                make_tok("HS256", 300),
+                make_tok("none", 300),
+                make_tok("HS384", 7200),
+                make_tok("HS384", 300, extra={"nbf": now + 3600}),
+                make_tok("HS384", 300, sig_suffix="!!!"),
+            ):
+                with self.assertRaises(ValueError):
+                    mod.verify_hmac_jwt(bad_tok, "auth.example", "api", secret64, now_ts=now)
+            # HS512 with 48-byte key MUST raise (H5)
+            with self.assertRaises(ValueError):
+                mod.verify_hmac_jwt(make_tok("HS512", 300), "auth.example", "api", secret48, now_ts=now)
+            # Asymmetric precheck accepts ES384 (explicitly marking signature_verified=False) & rejects HS384
+            pre = mod.validate_asymmetric_jwt_policy_precheck(make_tok("ES384", 300), "auth.example", "api", now_ts=now)
+            self.assertFalse(pre["signature_verified"])
+            with self.assertRaises(ValueError):
+                mod.validate_asymmetric_jwt_policy_precheck(make_tok("HS384", 300), "auth.example", "api", now_ts=now)
+
+            # Node.js ESM guard live execution (if node installed)
+            if __import__("shutil").which("node"):
+                mjs_path = (out / "b4_ssh_jwt_supplychain/jwt_es384_hs384_guard.mjs").as_posix()
+                node_script = (
+                    f"import {{ verifyHmacJwt }} from 'file://{mjs_path}';\n"
+                    f"const sec = Buffer.alloc(64, 0x53);\n"
+                    f"const ok = verifyHmacJwt({json.dumps(make_tok('HS384', 300))}, {{ expectedIss: 'auth.example', expectedAud: 'api', hmacSecret: sec, nowSec: {now} }});\n"
+                    f"if (!ok.verifiedHmac) process.exit(1);\n"
+                    f"for (const bad of [{json.dumps(make_tok('ES384', 300))}, {json.dumps(make_tok('HS384', 300, sig_suffix='!!!'))}, {json.dumps(make_tok('HS384', 300, extra={'nbf': now + 3600}))}]) {{\n"
+                    f"  let threw = false; try {{ verifyHmacJwt(bad, {{ expectedIss: 'auth.example', expectedAud: 'api', hmacSecret: sec, nowSec: {now} }}); }} catch {{ threw = true; }}\n"
+                    f"  if (!threw) process.exit(2);\n"
+                    f"}}\n"
+                    f"console.log('NODE_JWT_GUARD_PASS');\n"
+                )
+                n_proc = subprocess.run(["node", "--input-type=module", "-e", node_script], capture_output=True, text=True, check=True)
+                self.assertIn("NODE_JWT_GUARD_PASS", n_proc.stdout)
+
+    def test_industry_remediation_planner_and_dry_run_diffs(self) -> None:
+        from socrate_crypto.industry_plan_b import generate_industry_remediation_plan
+
+        with tempfile.TemporaryDirectory() as td:
+            t = Path(td)
+            app = t / "legacy_enterprise"
+            app.mkdir()
+            (app / "nginx.conf").write_text(
+                "# ssl_protocols TLSv1.0;\nssl_protocols TLSv1.2;\nssl_ecdh_curve prime256v1;\n",
+                encoding="utf-8",
+            )
+            (app / "ipsec.conf").write_text("ike=aes256-sha256-modp2048!\n", encoding="utf-8")
+            # H2 regressions: -ssh-rsa negation MUST NOT invert; duplicates deduplicated; HAProxy flags & inline comments preserved
+            (app / "sshd_config").write_text(
+                "HostKeyAlgorithms -ssh-rsa\n"
+                "PubkeyAcceptedAlgorithms ecdsa-sha2-nistp384,ssh-rsa,ssh-dss # legacy\n",
+                encoding="utf-8",
+            )
+            (app / "haproxy.cfg").write_text(
+                "    ssl-default-bind-options ssl-min-ver TLSv1.2 prefer-client-ciphers # keep me\r\n",
+                encoding="utf-8",
+            )
+            (app / "Bridge.sol").write_text(
+                "contract B { function v() external view { assembly { pop(staticcall(sub(gas(), 2000), 8, 0, 0, 0, 0x20)) } } }\n",
+                encoding="utf-8",
+            )
+            cust = t / "custody.json"
+            cust.write_text(json.dumps({"accounts": [
+                {"chain": "bitcoin", "address": "bc1p" + "q" * 58, "balance_usd": 2_000_000}
+            ]}), encoding="utf-8")
+
+            plan = generate_industry_remediation_plan(app, custody_manifest=cust)
+            self.assertEqual(plan["mode"], "DRY_RUN_READ_ONLY")
+            self.assertGreaterEqual(plan["p0_findings"], 2)
+            self.assertGreaterEqual(plan["p1_findings"], 2)
+            diffs_by_file = {d["file"]: d["unified_diff"] for d in plan["dry_run_patch_diffs"]}
+            self.assertIn("+ssl_protocols TLSv1.3;", diffs_by_file["nginx.conf"])
+            # Negated -ssh-rsa untouched; PubkeyAcceptedAlgorithms deduplicated & inline comment preserved!
+            self.assertNotIn("-ecdsa-sha2-nistp384", diffs_by_file["sshd_config"])
+            self.assertIn("+PubkeyAcceptedAlgorithms ecdsa-sha2-nistp384 # legacy", diffs_by_file["sshd_config"])
+            # HAProxy preserves prefer-client-ciphers & inline comment
+            self.assertIn("+    ssl-default-bind-options ssl-min-ver TLSv1.3 prefer-client-ciphers # keep me", diffs_by_file["haproxy.cfg"])
+            self.assertEqual(plan["custody_migration_plan"]["exposed_accounts"], 1)
+
+    def test_audit_live_tls_endpoint_cn_spoof_dual_tls12_and_ipv6(self) -> None:
+        from socrate_crypto.industry_plan_b import _validate_host_and_connect, audit_live_tls_endpoint
+        import socket, time
+
+        # H3: IPv6 validation (both ::1 and [::1]) & invalid host/port fail-closed
+        self.assertEqual(_validate_host_and_connect("::1", 443), ("[::1]:443", True))
+        self.assertEqual(_validate_host_and_connect("[::1]", 8443), ("[::1]:8443", True))
+        for bad_host in ("-malicious-flag", "127.0.0.1:443", "bad host", "::1%lo -x", "[::1%foo bar]"):
+            with self.assertRaises(ValueError):
+                audit_live_tls_endpoint(bad_host, 443)
+        with self.assertRaises(ValueError):
+            audit_live_tls_endpoint("127.0.0.1", 0)
+
+        def start_ephemeral_server(cert_subj: str, extra_args: list[str]) -> tuple[subprocess.Popen, int, tempfile.TemporaryDirectory]:
+            td = tempfile.TemporaryDirectory()
+            t = Path(td.name)
+            key, pem = t / "s.key", t / "s.pem"
+            subprocess.run(["openssl", "ecparam", "-name", "secp384r1", "-genkey", "-noout", "-out", str(key)], check=True, capture_output=True)
+            subprocess.run(["openssl", "req", "-new", "-x509", "-sha384", "-key", str(key), "-out", str(pem), "-days", "1", "-subj", cert_subj], check=True, capture_output=True)
+            with socket.socket(socket.AF_INET, socket.SOCK_STREAM) as s:
+                s.bind(("127.0.0.1", 0))
+                port = s.getsockname()[1]
+            srv = subprocess.Popen(
+                ["openssl", "s_server", "-accept", f"127.0.0.1:{port}", "-cert", str(pem), "-key", str(key), "-www"] + extra_args,
+                stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
+            )
+            for _ in range(25):
+                try:
+                    with socket.create_connection(("127.0.0.1", port), timeout=0.2):
+                        break
+                except OSError:
+                    time.sleep(0.08)
+            return srv, port, td
+
+        # 1. Strictly compliant TLS 1.3-only + P-384 server -> PASS all checks
+        srv1, port1, td1 = start_ephemeral_server("/CN=localhost", ["-tls1_3", "-groups", "P-384"])
+        try:
+            r1 = audit_live_tls_endpoint("127.0.0.1", port=port1, servername="localhost")
+            self.assertTrue(r1["tls13_negotiated"])
+            self.assertTrue(r1["tls12_rejected"])
+            self.assertTrue(r1["tls13_enforced"])
+            self.assertTrue(r1["kex_pp26_4956_compliant"])
+            self.assertTrue(r1["nsa_pp26_4956_interim_compliant"])
+        finally:
+            srv1.terminate(); srv1.wait(timeout=3); td1.cleanup()
+
+        # 2. C2: CN-spoofed TLS 1.2 + P-256 server MUST NOT spoof TLSv1.3 or X25519MLKEM768!
+        srv2, port2, td2 = start_ephemeral_server("/CN=Protocol : TLSv1.3/OU=Server Temp Key: X25519MLKEM768", ["-tls1_2", "-groups", "P-256"])
+        try:
+            r2 = audit_live_tls_endpoint("127.0.0.1", port=port2)
+            self.assertEqual(r2["negotiated_protocol"], "TLSv1.2")
+            self.assertFalse(r2["tls13_enforced"])
+            self.assertFalse(r2["kex_pp26_4956_compliant"])
+            self.assertFalse(r2["nsa_pp26_4956_interim_compliant"])
+        finally:
+            srv2.terminate(); srv2.wait(timeout=3); td2.cleanup()
+
+        # 3. H3: Dual TLS 1.2 + TLS 1.3 server MUST fail tls12_rejected & tls13_enforced!
+        srv3, port3, td3 = start_ephemeral_server("/CN=dual.local", ["-groups", "P-384"])
+        try:
+            r3 = audit_live_tls_endpoint("127.0.0.1", port=port3)
+            self.assertTrue(r3["tls13_negotiated"])
+            self.assertFalse(r3["tls12_rejected"])
+            self.assertFalse(r3["tls13_enforced"])
+            self.assertFalse(r3["nsa_pp26_4956_interim_compliant"])
+        finally:
+            srv3.terminate(); srv3.wait(timeout=3); td3.cleanup()
+
+
 class TestSkillSelftests(unittest.TestCase):
     """Run every Antigravity skill helper script's --selftest cleanly."""
 
