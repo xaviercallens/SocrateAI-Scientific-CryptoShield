@@ -82,15 +82,42 @@ IKE_FORBIDDEN_DH_GROUPS = {1, 2, 5, 14, 15, 19, 22, 23, 24, 25, 26, 27, 28, 31}
 IKE_PP26_4956_ALLOWED_DH_GROUPS = {16, 17, 18, 20, 21}  # MODP-4096/6144/8192, ECP-384, ECP-521
 
 MAX_TLS_EXTENSIONS = 64
+MAX_REASSEMBLED_HANDSHAKE_LEN = 32_768
+MAX_HANDSHAKE_FRAGMENTS = 4
+TLS_EXT_EARLY_DATA = 0x002A
+TLS_EXT_ENCRYPTED_CLIENT_HELLO = 0xFE0D
 MAX_IKE_PAYLOADS = 32
 MAX_IKE_TRANSFORMS = 32
 MIN_PPK_LEN = 32
 MAX_PPK_LEN = 128
+MAX_PPK_ID_LEN = 64
 
 
 def is_tls_grease(val: int) -> bool:
     """RFC 8701 GREASE check: 0x0A0A, 0x1A1A, ..., 0xFAFA."""
     return (val & 0x0F0F) == 0x0A0A and ((val >> 8) & 0xFF) == (val & 0xFF)
+
+
+def is_quic_long_header(pkt: bytes) -> bool:
+    """RFC 9000 §17.2: QUIC Long Header has bit 7 (Form=1) and bit 6 (Fixed=1) set and >= 7 bytes."""
+    return len(pkt) >= 7 and (pkt[0] & 0xC0) == 0xC0
+
+
+def inspect_quic_packet_pp26_4956(pkt: bytes) -> Dict[str, Any]:
+    """Fail-closed QUIC/HTTP3 UDP:443 uninspected-bypass blocker (matches Rust `inspect_quic_packet` 1-to-1)."""
+    if not pkt:
+        return {
+            "action": "DROP",
+            "reason": "MALFORMED_PACKET",
+            "protocol": "quic",
+            "quic_long_header": False,
+        }
+    return {
+        "action": "DROP",
+        "reason": "QUIC_UNINSPECTED_BYPASS",
+        "protocol": "quic",
+        "quic_long_header": is_quic_long_header(pkt),
+    }
 
 
 # ---------------------------------------------------------------------------
@@ -152,17 +179,20 @@ def build_tls_handshake_record(
 
 def inspect_tls_handshake_pp26_4956(
     record: bytes,
-    require_hybrid_pqc: bool = False,
+    require_hybrid_pqc: bool = True,
     strict_client_groups: bool = False,
+    allow_ech: bool = False,
 ) -> Dict[str, Any]:
     """Fail-closed RunuX eBPF wire inspector enforcing NSA PP-26-4956 Action 6 on TLS handshakes.
 
     Security invariants (matching Rust `pp26_4956_ebpf_guard::inspect_tls_handshake` 1-to-1):
-    - Exact single-record / single-handshake framing (blocks multi-record & coalesced smuggling).
-    - Rejects ALL duplicate extension types (RFC 8446 §4.2).
+    - Default-ON `require_hybrid_pqc=True` (anti-HNDL; pass `require_hybrid_pqc=False` explicitly for P-384 interim).
+    - Bounded multi-record TLS `0x16` reassembly (1..=4 records, <= 32 KiB) for large PQC ClientHello,
+      while still enforcing exact single-handshake framing (`4 + hs_len == len(reassembled_hs)`) to block smuggling.
+    - Rejects TLS 1.3 0-RTT `early_data` (`0x002A`), uninspected `ECH` (`0xFE0D`, unless `allow_ech=True`),
+      and ALL duplicate extension types (RFC 8446 §4.2).
     - Properly filters RFC 8701 GREASE values while blocking SSL 3.0 / TLS 1.0 / TLS 1.1 & non-PFS ciphers.
     - Supports RFC 8446 / RFC 10024 HelloRetryRequest (`HRR_RANDOM`, 2-byte `key_share`).
-    - Deploy bidirectionally (ClientHello + ServerHello) or set `strict_client_groups=True` on egress.
     """
     allowed_set = TLS_HYBRID_PQC_GROUPS if require_hybrid_pqc else TLS_PP26_4956_ALLOWED_GROUPS
 
@@ -173,19 +203,35 @@ def inspect_tls_handshake_pp26_4956(
 
     if len(record) < 9:
         return drop("TRUNCATED_TLS_RECORD")
-    content_type, _rec_ver, rec_len = struct.unpack_from("!BHH", record, 0)
-    if content_type != 0x16:
-        return drop("NOT_TLS_HANDSHAKE_RECORD")
-    # Exact framing: reject truncated records AND concatenated multi-record smuggling
-    if rec_len < 4 or 5 + rec_len != len(record):
-        return drop("MALFORMED_TLS_RECORD_LENGTH")
 
-    hs = record[5 : 5 + rec_len]
+    # Bounded reassembly of 1..=MAX_HANDSHAKE_FRAGMENTS consecutive TLS 0x16 records (<= 32 KiB)
+    hs_chunks: List[bytes] = []
+    total_hs_bytes = 0
+    rec_pos = 0
+    frag_count = 0
+    while rec_pos < len(record):
+        frag_count += 1
+        if frag_count > MAX_HANDSHAKE_FRAGMENTS or rec_pos + 5 > len(record):
+            return drop("MALFORMED_TLS_RECORD_LENGTH")
+        content_type, _rec_ver, rec_len = struct.unpack_from("!BHH", record, rec_pos)
+        if content_type != 0x16:
+            return drop("NOT_TLS_HANDSHAKE_RECORD")
+        if rec_len == 0 or rec_len > 16384 or rec_pos + 5 + rec_len > len(record):
+            return drop("MALFORMED_TLS_RECORD_LENGTH")
+        total_hs_bytes += rec_len
+        if total_hs_bytes > MAX_REASSEMBLED_HANDSHAKE_LEN:
+            return drop("MALFORMED_TLS_RECORD_LENGTH")
+        hs_chunks.append(record[rec_pos + 5 : rec_pos + 5 + rec_len])
+        rec_pos += 5 + rec_len
+
+    hs = b"".join(hs_chunks)
+    if len(hs) < 4:
+        return drop("MALFORMED_TLS_RECORD_LENGTH")
     hs_type = hs[0]
     hs_len = (hs[1] << 16) | (hs[2] << 8) | hs[3]
     if hs_type not in (1, 2):
         return drop("UNSUPPORTED_HANDSHAKE_TYPE", handshake_type=hs_type)
-    # Exact framing: reject coalesced second handshake inside same TLS record
+    # Exact framing: reject truncated handshakes AND coalesced/concatenated multi-handshake smuggling
     if 4 + hs_len != len(hs):
         return drop("MALFORMED_HANDSHAKE_LENGTH")
 
@@ -252,6 +298,12 @@ def inspect_tls_handshake_pp26_4956(
         if ext_type in seen_ext_types:
             return drop("DUPLICATE_TLS_EXTENSION", extension_type=hex(ext_type))
         seen_ext_types.add(ext_type)
+
+        # Scenario #2 / #9: fail-closed on uninspected TLS 1.3 0-RTT early_data & ECH outer ClientHello
+        if ext_type == TLS_EXT_EARLY_DATA:
+            return drop("FORBIDDEN_EARLY_DATA_0RTT", extension_type=hex(ext_type))
+        if ext_type == TLS_EXT_ENCRYPTED_CLIENT_HELLO and not allow_ech:
+            return drop("ENCRYPTED_CLIENT_HELLO_BYPASS", extension_type=hex(ext_type))
 
         ext_data = body[pos : pos + ext_len]
         pos += ext_len
@@ -871,7 +923,7 @@ pub mod esp_rfc8784_ppk;
 pub mod pp26_4956_ebpf_guard;
 """
 
-RUNUX_EBPF_GUARD_RS = """//! RunuX `ebpf_firewall` Extension — NSA PP-26-4956 Action 2/6 & RFC 8784 Wire Filter.
+RUNUX_EBPF_GUARD_RS = r"""//! RunuX `ebpf_firewall` Extension — NSA PP-26-4956 Action 2/6 & RFC 8784 Wire Filter.
 //!
 //! Strictly `#![no_std]`, `#![forbid(unsafe_code)]`, bounded loops, panic-free `.get()` indexing.
 //! Maintains 1-to-1 behavioral parity with `socrate_crypto.runux_policy`.
@@ -879,6 +931,11 @@ RUNUX_EBPF_GUARD_RS = """//! RunuX `ebpf_firewall` Extension — NSA PP-26-4956 
 pub const MAX_TLS_EXTENSIONS: usize = 64;
 pub const MAX_IKE_PAYLOADS: usize = 32;
 pub const MAX_IKE_TRANSFORMS: usize = 32;
+pub const MAX_REASSEMBLED_HANDSHAKE_LEN: usize = 32_768;
+pub const MAX_HANDSHAKE_FRAGMENTS: usize = 4;
+
+pub const TLS_EXT_EARLY_DATA: u16 = 0x002A;
+pub const TLS_EXT_ENCRYPTED_CLIENT_HELLO: u16 = 0xFE0D;
 
 pub const IKE_PAYLOAD_SA: u8 = 33;
 pub const IKE_PAYLOAD_KE: u8 = 34;
@@ -919,6 +976,9 @@ pub enum DropReason {
     ForbiddenIkeDhGroup = 7,
     MissingRfc8784Ppk = 8,
     Rfc8784NoPpkDowngrade = 9,
+    EncryptedClientHelloBypass = 10,
+    ForbiddenEarlyData0Rtt = 11,
+    QuicUninspectedBypass = 12,
 }
 
 #[repr(C)]
@@ -993,11 +1053,80 @@ pub const fn is_ike_allowed_dh(group: u16) -> bool {
     matches!(group, 16 | 17 | 18 | 20 | 21)
 }
 
-/// Inspect a single TLS Record containing ClientHello (1), ServerHello (2), or HelloRetryRequest.
+/// Detect RFC 9000 §17.2 QUIC Long Header packets (Initial / 0-RTT / Handshake / Retry: >= 7 bytes).
+#[inline]
+pub const fn is_quic_long_header(pkt: &[u8]) -> bool {
+    pkt.len() >= 7 && (pkt[0] & 0xC0) == 0xC0
+}
+
+/// Fail-closed QUIC bypass guard: drops ALL QUIC UDP datagrams (preventing UDP:443/8443 bypass).
+pub fn inspect_quic_packet(pkt: &[u8]) -> FilterDecision {
+    if pkt.is_empty() {
+        return FilterDecision::drop(DropReason::MalformedPacket);
+    }
+    FilterDecision::drop(DropReason::QuicUninspectedBypass)
+}
+
+/// Inspect one TLS handshake (single-record fast path OR bounded 2..=4 record fragmented PQC
+/// reassembly up to `MAX_REASSEMBLED_HANDSHAKE_LEN`) with default ECH blocking (`allow_ech = false`).
 pub fn inspect_tls_handshake(
     record: &[u8],
     require_hybrid_pqc: bool,
     strict_client_groups: bool,
+) -> FilterDecision {
+    inspect_tls_handshake_with_policy(record, require_hybrid_pqc, strict_client_groups, false)
+}
+
+#[inline(never)]
+fn inspect_tls_handshake_multirecord(
+    records: &[u8],
+    require_hybrid_pqc: bool,
+    strict_client_groups: bool,
+    allow_ech: bool,
+) -> FilterDecision {
+    let mut reassembled = [0u8; MAX_REASSEMBLED_HANDSHAKE_LEN];
+    let mut total = 0usize;
+    let mut pos = 0usize;
+    let mut frags = 0usize;
+
+    while pos < records.len() {
+        frags += 1;
+        if frags > MAX_HANDSHAKE_FRAGMENTS || pos + 5 > records.len() {
+            return FilterDecision::drop(DropReason::MalformedPacket);
+        }
+        if records[pos] != 0x16 {
+            return FilterDecision::drop(DropReason::MalformedPacket);
+        }
+        let Some(rec_len_u16) = read_u16_be(records, pos + 3) else {
+            return FilterDecision::drop(DropReason::MalformedPacket);
+        };
+        let rec_len = usize::from(rec_len_u16);
+        if rec_len == 0 || rec_len > 16_384 || pos.saturating_add(5).saturating_add(rec_len) > records.len() {
+            return FilterDecision::drop(DropReason::MalformedPacket);
+        }
+        if total.saturating_add(rec_len) > MAX_REASSEMBLED_HANDSHAKE_LEN {
+            return FilterDecision::drop(DropReason::MalformedPacket);
+        }
+        reassembled[total..total + rec_len].copy_from_slice(&records[pos + 5..pos + 5 + rec_len]);
+        total += rec_len;
+        pos += 5 + rec_len;
+    }
+
+    inspect_tls_handshake_message(
+        &reassembled[..total],
+        require_hybrid_pqc,
+        strict_client_groups,
+        allow_ech,
+    )
+}
+
+/// Inspect a single or bounded multi-record (1..=4 records, <= 32 KiB) TLS Handshake
+/// (ClientHello, ServerHello, or HelloRetryRequest) with configurable ECH policy (`allow_ech`).
+pub fn inspect_tls_handshake_with_policy(
+    record: &[u8],
+    require_hybrid_pqc: bool,
+    strict_client_groups: bool,
+    allow_ech: bool,
 ) -> FilterDecision {
     if record.len() < 9 || record[0] != 0x16 {
         return FilterDecision::drop(DropReason::MalformedPacket);
@@ -1006,10 +1135,34 @@ pub fn inspect_tls_handshake(
         return FilterDecision::drop(DropReason::MalformedPacket);
     };
     let rec_len = usize::from(rec_len_u16);
-    if rec_len < 4 || 5usize.saturating_add(rec_len) != record.len() {
+    if rec_len == 0 || rec_len > 16_384 || 5usize.saturating_add(rec_len) > record.len() {
         return FilterDecision::drop(DropReason::MalformedPacket);
     }
-    let hs = &record[5..5 + rec_len];
+    if 5usize.saturating_add(rec_len) == record.len() {
+        if rec_len < 4 {
+            return FilterDecision::drop(DropReason::MalformedPacket);
+        }
+        return inspect_tls_handshake_message(
+            &record[5..5 + rec_len],
+            require_hybrid_pqc,
+            strict_client_groups,
+            allow_ech,
+        );
+    }
+    inspect_tls_handshake_multirecord(record, require_hybrid_pqc, strict_client_groups, allow_ech)
+}
+
+/// Inspect a raw TLS Handshake message (`[hs_type, len_24b, body...]`), supporting both single-record
+/// and multi-record reassembled ClientHello/ServerHello messages up to `MAX_REASSEMBLED_HANDSHAKE_LEN`.
+pub fn inspect_tls_handshake_message(
+    hs: &[u8],
+    require_hybrid_pqc: bool,
+    strict_client_groups: bool,
+    allow_ech: bool,
+) -> FilterDecision {
+    if hs.len() < 4 || hs.len() > MAX_REASSEMBLED_HANDSHAKE_LEN {
+        return FilterDecision::drop(DropReason::MalformedPacket);
+    }
     let hs_type = hs[0];
     if hs_type != 1 && hs_type != 2 {
         return FilterDecision::drop(DropReason::MalformedPacket);
@@ -1141,7 +1294,11 @@ pub fn inspect_tls_handshake(
         let edata = &body[data_start..data_end];
         pos = data_end;
 
-        if ext_type == 0x002B {
+        if ext_type == TLS_EXT_EARLY_DATA {
+            return FilterDecision::drop(DropReason::ForbiddenEarlyData0Rtt);
+        } else if ext_type == TLS_EXT_ENCRYPTED_CLIENT_HELLO && !allow_ech {
+            return FilterDecision::drop(DropReason::EncryptedClientHelloBypass);
+        } else if ext_type == 0x002B {
             saw_ver_ext = true;
             if hs_type == 1 {
                 let Some(&vlen) = edata.first() else {
@@ -1773,37 +1930,226 @@ mod tests {
             FilterDecision::drop(DropReason::Rfc8784NoPpkDowngrade)
         );
     }
+
+    fn build_client_hello_with_extra_exts(
+        vers: &[u16],
+        cipher: u16,
+        groups: &[u16],
+        extra_exts: &[(u16, &[u8])],
+    ) -> Vec<u8> {
+        let mut exts = Vec::new();
+        let mut sv = vec![(vers.len() * 2) as u8];
+        for &v in vers {
+            sv.extend_from_slice(&v.to_be_bytes());
+        }
+        exts.extend_from_slice(&[0x00, 0x2B]);
+        exts.extend_from_slice(&(sv.len() as u16).to_be_bytes());
+        exts.extend_from_slice(&sv);
+
+        let mut sg = ((groups.len() * 2) as u16).to_be_bytes().to_vec();
+        for &g in groups {
+            sg.extend_from_slice(&g.to_be_bytes());
+        }
+        exts.extend_from_slice(&[0x00, 0x0A]);
+        exts.extend_from_slice(&(sg.len() as u16).to_be_bytes());
+        exts.extend_from_slice(&sg);
+
+        for &(etype, eval) in extra_exts {
+            exts.extend_from_slice(&etype.to_be_bytes());
+            exts.extend_from_slice(&(eval.len() as u16).to_be_bytes());
+            exts.extend_from_slice(eval);
+        }
+
+        let mut body = vec![0x03, 0x03];
+        body.extend_from_slice(&[0x11u8; 32]);
+        body.push(0x00);
+        body.extend_from_slice(&[0x00, 0x02]);
+        body.extend_from_slice(&cipher.to_be_bytes());
+        body.extend_from_slice(&[0x01, 0x00]);
+        body.extend_from_slice(&(exts.len() as u16).to_be_bytes());
+        body.extend_from_slice(&exts);
+
+        let hs_len = body.len();
+        let mut hs = vec![
+            0x01,
+            ((hs_len >> 16) & 0xFF) as u8,
+            ((hs_len >> 8) & 0xFF) as u8,
+            (hs_len & 0xFF) as u8,
+        ];
+        hs.extend_from_slice(&body);
+        hs
+    }
+
+    #[test]
+    fn quic_bypass_ech_0rtt_and_large_reassembled_handshake_checks() {
+        // Scenario #2: QUIC Long Header detection (RFC 9000 §17.2 >= 7 bytes) + fail-closed drop
+        assert!(is_quic_long_header(&[0xC3, 0x00, 0x00, 0x00, 0x01, 0x08, 0xAA]));
+        assert!(is_quic_long_header(&[0xD0, 0x00, 0x00, 0x00, 0x01, 0x00, 0x00]));
+        assert!(!is_quic_long_header(&[0x40, 0x00, 0x00, 0x00, 0x01, 0x00, 0x00])); // Short Header
+        assert!(!is_quic_long_header(&[0xC3, 0x00, 0x00, 0x00, 0x01, 0x00])); // < 7 bytes
+        assert_eq!(
+            inspect_quic_packet(&[0xC3, 0x00, 0x00, 0x00, 0x01, 0x08, 0xAA]),
+            FilterDecision::drop(DropReason::QuicUninspectedBypass)
+        );
+        assert_eq!(
+            inspect_quic_packet(&[0x40, 0x11, 0x22]),
+            FilterDecision::drop(DropReason::QuicUninspectedBypass)
+        );
+        assert_eq!(
+            inspect_quic_packet(&[]),
+            FilterDecision::drop(DropReason::MalformedPacket)
+        );
+
+        // Scenario #2: TLS ECH (0xFE0D) blocked by default, allowed with allow_ech=true
+        let hs_ech = build_client_hello_with_extra_exts(
+            &[0x0304],
+            0x1302,
+            &[0x11ED], // SecP384r1MLKEM1024
+            &[(TLS_EXT_ENCRYPTED_CLIENT_HELLO, &[0x00, 0x01, 0x02, 0x03])],
+        );
+        let mut rec_ech = vec![0x16, 0x03, 0x01];
+        rec_ech.extend_from_slice(&(hs_ech.len() as u16).to_be_bytes());
+        rec_ech.extend_from_slice(&hs_ech);
+        assert_eq!(
+            inspect_tls_handshake(&rec_ech, true, true),
+            FilterDecision::drop(DropReason::EncryptedClientHelloBypass)
+        );
+        assert_eq!(
+            inspect_tls_handshake_with_policy(&rec_ech, true, true, false),
+            FilterDecision::drop(DropReason::EncryptedClientHelloBypass)
+        );
+        assert_eq!(
+            inspect_tls_handshake_with_policy(&rec_ech, true, true, true).verdict,
+            FilterVerdict::Allow
+        );
+
+        // Scenario #2 & #9: TLS 0-RTT early_data (0x002A) ALWAYS DROPPED even when allow_ech=true & classical interim
+        let hs_0rtt = build_client_hello_with_extra_exts(
+            &[0x0304],
+            0x1302,
+            &[0x11EC],
+            &[(TLS_EXT_EARLY_DATA, &[])],
+        );
+        assert_eq!(
+            inspect_tls_handshake_message(&hs_0rtt, false, false, true),
+            FilterDecision::drop(DropReason::ForbiddenEarlyData0Rtt)
+        );
+
+        // Scenario #9: Large (>16 KiB, <32 KiB) reassembled SecP384r1MLKEM1024 ClientHello -> ALLOW!
+        let large_pad = vec![0x00u8; 18_000];
+        let hs_large = build_client_hello_with_extra_exts(
+            &[0x0304],
+            0x1302,
+            &[0x11ED],
+            &[(0x0015, &large_pad)], // padding extension pushing ClientHello past 16 KiB
+        );
+        assert!(hs_large.len() > 16_384 && hs_large.len() <= MAX_REASSEMBLED_HANDSHAKE_LEN);
+        assert_eq!(
+            inspect_tls_handshake_message(&hs_large, true, true, false).verdict,
+            FilterVerdict::Allow
+        );
+
+        // > 32 KiB reassembled handshake -> MalformedPacket
+        let huge_pad = vec![0x00u8; MAX_REASSEMBLED_HANDSHAKE_LEN];
+        let hs_huge = build_client_hello_with_extra_exts(
+            &[0x0304],
+            0x1302,
+            &[0x11ED],
+            &[(0x0015, &huge_pad)],
+        );
+        assert!(hs_huge.len() > MAX_REASSEMBLED_HANDSHAKE_LEN);
+        assert_eq!(
+            inspect_tls_handshake_message(&hs_huge, true, true, false),
+            FilterDecision::drop(DropReason::MalformedPacket)
+        );
+
+        // Loop 1 #5 parity: direct inspect_tls_handshake supports 2-record >16 KiB PQC ClientHello,
+        // rejects single records >16,384B, and is_quic_long_header enforces RFC 9000 >= 7 bytes.
+        assert!(!is_quic_long_header(&[0xC0, 0x00, 0x00, 0x00, 0x01, 0x00]));
+        assert!(is_quic_long_header(&[0xC0, 0x00, 0x00, 0x00, 0x01, 0x00, 0x00]));
+        let split = 12_000usize;
+        let mut frag_wire = Vec::new();
+        frag_wire.extend_from_slice(&[0x16, 0x03, 0x03]);
+        frag_wire.extend_from_slice(&(split as u16).to_be_bytes());
+        frag_wire.extend_from_slice(&hs_large[..split]);
+        frag_wire.extend_from_slice(&[0x16, 0x03, 0x03]);
+        frag_wire.extend_from_slice(&((hs_large.len() - split) as u16).to_be_bytes());
+        frag_wire.extend_from_slice(&hs_large[split..]);
+        assert_eq!(
+            inspect_tls_handshake(&frag_wire, true, true).verdict,
+            FilterVerdict::Allow
+        );
+        // Oversized single TLS record (>16,384 bytes) MUST DROP per RFC 8446 §5.1
+        let mut bad_single_rec = vec![0x16, 0x03, 0x03];
+        bad_single_rec.extend_from_slice(&(hs_large.len() as u16).to_be_bytes());
+        bad_single_rec.extend_from_slice(&hs_large);
+        assert_eq!(
+            inspect_tls_handshake(&bad_single_rec, true, true),
+            FilterDecision::drop(DropReason::MalformedPacket)
+        );
+    }
 }
 """
 
-RUNUX_ESP_PPK_RS = """//! RunuX `esp4`/`esp6` & `security_keyring` Extension — Fail-Closed RFC 8784 PPK Enforcement.
+RUNUX_ESP_PPK_RS = r"""//! RunuX `esp4`/`esp6` & `security_keyring` Extension — Fail-Closed RFC 8784 PPK Enforcement.
 //!
 //! Strictly `#![no_std]`, `#![forbid(unsafe_code)]`:
 //! - Variable-length PPK support (`32..=128` bytes, never silently truncating Base64/long PPKs).
-//! - Constant-time byte comparison (`ct_eq`) wired into `PpkSecret::verify_ppk_id`.
-//! - Compiler-resistant Drop zeroization via `[AtomicU8; N]` (`Ordering::SeqCst`) + `compiler_fence(SeqCst)`.
+//! - Constant-length, constant-time PPK_ID comparison (`ct_eq_padded`) wired into `PpkSecret::verify_ppk_id`.
+//! - Constant-time masked `copy_to` & `copy_to_fixed` across all `MAX_PPK_LEN` bytes (zero length leakage).
+//! - Compiler-resistant Drop zeroization of BOTH `bytes` & `ppk_id` via `[AtomicU8; N]` (`Ordering::SeqCst`) + `compiler_fence(SeqCst)`.
 //! - RFC 4303 §2.1 reserved SPI (`< 256`) rejection on `EspChildSa::install`.
 
 use core::hint::black_box;
-use core::sync::atomic::{compiler_fence, AtomicU8, Ordering};
+use core::sync::atomic::{compiler_fence, AtomicU8, AtomicUsize, Ordering};
 
-pub const MIN_PPK_LEN: usize = 32;  // 256-bit symmetric floor
-pub const MAX_PPK_LEN: usize = 128; // Supports 256-bit..1024-bit raw or Base64 RFC 8784 PPKs
+pub const MIN_PPK_LEN: usize = 32;     // 256-bit symmetric floor
+pub const MAX_PPK_LEN: usize = 128;    // Supports 256-bit..1024-bit raw or Base64 RFC 8784 PPKs
+pub const MAX_PPK_ID_LEN: usize = 64;  // Fixed padded PPK_ID slot eliminating length side-channel
 pub const MIN_VALID_ESP_SPI: u32 = 256; // RFC 4303 §2.1: SPIs 0..255 are reserved
 
-/// Constant-time byte-slice equality (XOR accumulator with black_box compiler barrier).
+/// Constant-time byte-slice equality without early return on length mismatch.
 #[inline(never)]
 pub fn ct_eq(a: &[u8], b: &[u8]) -> bool {
-    if a.len() != b.len() {
-        return false;
-    }
+    let mut acc: usize = a.len() ^ b.len();
+    let max_len = if a.len() > b.len() { a.len() } else { b.len() };
     let mut diff: u8 = 0;
     let mut i = 0;
-    while i < a.len() {
-        diff |= a[i] ^ b[i];
+    while i < max_len {
+        let av = a.get(i).copied().unwrap_or(0);
+        let bv = b.get(i).copied().unwrap_or(0);
+        diff |= av ^ bv;
         i += 1;
     }
-    black_box(diff) == 0
+    acc |= usize::from(diff);
+    black_box(acc) == 0
+}
+
+/// Constant-length padded PPK_ID equality (Scenarios #5/#6).
+///
+/// ALWAYS iterates across all `MAX_PPK_ID_LEN` (64) bytes with branchless masking and folds
+/// `stored_len ^ candidate.len()` into the accumulator — zero early return on length mismatch.
+#[inline(never)]
+pub fn ct_eq_padded(
+    stored: &[AtomicU8; MAX_PPK_ID_LEN],
+    stored_len: usize,
+    candidate: &[u8],
+) -> bool {
+    let mut acc: usize = stored_len ^ candidate.len();
+    acc |= usize::from(stored_len > MAX_PPK_ID_LEN);
+    acc |= usize::from(candidate.len() > MAX_PPK_ID_LEN);
+    let mut diff: u8 = 0;
+    let mut i = 0usize;
+    while i < MAX_PPK_ID_LEN {
+        let s_mask = 0u8.wrapping_sub(u8::from(i < stored_len));
+        let c_mask = 0u8.wrapping_sub(u8::from(i < candidate.len()));
+        let s_byte = stored[i].load(Ordering::Relaxed) & s_mask;
+        let c_byte = candidate.get(i).copied().unwrap_or(0) & c_mask;
+        diff |= s_byte ^ c_byte;
+        i += 1;
+    }
+    acc |= usize::from(diff);
+    black_box(acc) == 0
 }
 
 /// Constant-time check that a secret buffer is NOT all-zero across its ENTIRE length.
@@ -1842,9 +2188,9 @@ pub enum PpkError {
 /// Zeroize-on-Drop variable-length (32..=128 byte) RFC 8784 PPK holder for RunuX `security_keyring`.
 pub struct PpkSecret {
     bytes: [AtomicU8; MAX_PPK_LEN],
-    len: usize,
-    ppk_id: [u8; 64],
-    ppk_id_len: usize,
+    len: AtomicUsize,
+    ppk_id: [AtomicU8; MAX_PPK_ID_LEN],
+    ppk_id_len: AtomicUsize,
 }
 
 impl PpkSecret {
@@ -1855,7 +2201,7 @@ impl PpkSecret {
         if src.len() > MAX_PPK_LEN {
             return Err(PpkError::PpkTooLong);
         }
-        if ppk_id.is_empty() || ppk_id.len() > 64 {
+        if ppk_id.is_empty() || ppk_id.len() > MAX_PPK_ID_LEN {
             return Err(PpkError::PpkIdMismatch);
         }
         if !ct_is_nonzero(src) {
@@ -1867,51 +2213,89 @@ impl PpkSecret {
             bytes[i].store(src[i], Ordering::Relaxed);
             i += 1;
         }
-        let mut id_buf = [0u8; 64];
-        id_buf[..ppk_id.len()].copy_from_slice(ppk_id);
+        let id_buf = [const { AtomicU8::new(0) }; MAX_PPK_ID_LEN];
+        let mut j = 0;
+        while j < ppk_id.len() {
+            id_buf[j].store(ppk_id[j], Ordering::Relaxed);
+            j += 1;
+        }
         Ok(Self {
             bytes,
-            len: src.len(),
+            len: AtomicUsize::new(src.len()),
             ppk_id: id_buf,
-            ppk_id_len: ppk_id.len(),
+            ppk_id_len: AtomicUsize::new(ppk_id.len()),
         })
     }
 
     pub fn len(&self) -> usize {
-        self.len
+        self.len.load(Ordering::Relaxed)
     }
 
     pub fn is_empty(&self) -> bool {
-        self.len == 0
+        self.len() == 0
     }
 
-    /// Constant-time PPK_ID verification prior to RFC 8784 SK_d/SK_pi/SK_pr derivation.
+    /// Constant-time, constant-length PPK_ID verification prior to RFC 8784 SK_d/SK_pi/SK_pr derivation.
     pub fn verify_ppk_id(&self, received_id: &[u8]) -> Result<(), PpkError> {
-        if ct_eq(&self.ppk_id[..self.ppk_id_len], received_id) {
+        if ct_eq_padded(&self.ppk_id, self.ppk_id_len.load(Ordering::Relaxed), received_id) {
             Ok(())
         } else {
             Err(PpkError::PpkIdMismatch)
         }
     }
 
-    /// Copy the full secret into a caller-provided stack buffer (returns copied length).
-    pub fn copy_to(&self, dst: &mut [u8]) -> Result<usize, PpkError> {
-        if dst.len() < self.len {
-            return Err(PpkError::PpkTooLong);
-        }
-        let mut i = 0;
-        while i < self.len {
-            dst[i] = self.bytes[i].load(Ordering::Relaxed);
+    /// Copy secret into a fixed `MAX_PPK_LEN` buffer across all 128 iterations using branchless masking
+    /// (zeroes unused tail bytes and eliminates PPK-length timing leakage).
+    #[inline(never)]
+    pub fn copy_to_fixed(&self, dst: &mut [u8; MAX_PPK_LEN]) -> usize {
+        let cur_len = self.len.load(Ordering::Relaxed);
+        let mut i = 0usize;
+        while i < MAX_PPK_LEN {
+            let in_bounds = u8::from(i < cur_len);
+            let mask = 0u8.wrapping_sub(in_bounds);
+            dst[i] = self.bytes[i].load(Ordering::Relaxed) & mask;
             i += 1;
         }
-        Ok(self.len)
+        black_box(cur_len)
+    }
+
+    /// Copy the full secret into a caller-provided stack buffer (returns copied length).
+    /// Always loops across `0..MAX_PPK_LEN` with branchless masking to avoid PPK-length timing leakage.
+    #[inline(never)]
+    pub fn copy_to(&self, dst: &mut [u8]) -> Result<usize, PpkError> {
+        let cur_len = self.len.load(Ordering::Relaxed);
+        if dst.len() < cur_len {
+            return Err(PpkError::PpkTooLong);
+        }
+        let mut sink: u8 = 0;
+        let mut i = 0usize;
+        while i < MAX_PPK_LEN {
+            let in_bounds = u8::from(i < cur_len);
+            let mask = 0u8.wrapping_sub(in_bounds);
+            let val = self.bytes[i].load(Ordering::Relaxed);
+            if i < dst.len() {
+                dst[i] = (dst[i] & !mask) | (val & mask);
+            } else {
+                sink ^= val & mask;
+            }
+            i += 1;
+        }
+        let _ = black_box(sink);
+        Ok(cur_len)
+    }
+
+    fn zeroize_in_place(&mut self) {
+        zeroize_atomic_buf(&self.bytes);
+        zeroize_atomic_buf(&self.ppk_id);
+        self.len.store(0, Ordering::SeqCst);
+        self.ppk_id_len.store(0, Ordering::SeqCst);
+        compiler_fence(Ordering::SeqCst);
     }
 }
 
 impl Drop for PpkSecret {
     fn drop(&mut self) {
-        zeroize_atomic_buf(&self.bytes);
-        self.len = 0;
+        self.zeroize_in_place();
     }
 }
 
@@ -1978,10 +2362,10 @@ mod tests {
         // 48-byte PPK with 32 leading zeros MUST be accepted without truncation!
         let mut long_ppk = [0u8; 48];
         long_ppk[47] = 0x5A;
-        let sec = PpkSecret::from_slice(&long_ppk, b"\x02site-ab").unwrap();
+        let sec = PpkSecret::from_slice(&long_ppk, b"site-ab").unwrap();
         assert_eq!(sec.len(), 48);
-        assert!(sec.verify_ppk_id(b"\x02site-ab").is_ok());
-        assert_eq!(sec.verify_ppk_id(b"\x02site-ac").err(), Some(PpkError::PpkIdMismatch));
+        assert!(sec.verify_ppk_id(b"site-ab").is_ok());
+        assert_eq!(sec.verify_ppk_id(b"site-ac").err(), Some(PpkError::PpkIdMismatch));
 
         let key = [0xAAu8; 32];
         assert_eq!(EspChildSa::install(0, &key, true, XfrmPpkPolicy::RequirePpk256).err(), Some(PpkError::ReservedSpi));
@@ -1994,11 +2378,67 @@ mod tests {
         assert_eq!(buf[0].load(Ordering::SeqCst), 0);
         assert_eq!(buf[1].load(Ordering::SeqCst), 0);
     }
+
+    #[test]
+    fn constant_length_ppk_id_copy_to_fixed_and_full_drop_zeroize() {
+        // PPK_ID length validation (1..=64 bytes)
+        assert_eq!(PpkSecret::from_slice(&[0x5Au8; 32], b"").err(), Some(PpkError::PpkIdMismatch));
+        assert_eq!(PpkSecret::from_slice(&[0x5Au8; 32], &[0x42u8; 65]).err(), Some(PpkError::PpkIdMismatch));
+
+        // 4-byte ID vs 64-byte candidate, prefix+NUL, empty, and oversized candidate (>64B)
+        let mut sec = PpkSecret::from_slice(&[0x7Cu8; 48], b"abcd").unwrap();
+        assert!(sec.verify_ppk_id(b"abcd").is_ok());
+        assert_eq!(sec.verify_ppk_id(b"abcd\0").err(), Some(PpkError::PpkIdMismatch));
+        assert_eq!(sec.verify_ppk_id(b"").err(), Some(PpkError::PpkIdMismatch));
+        assert_eq!(sec.verify_ppk_id(&[b'a'; 64]).err(), Some(PpkError::PpkIdMismatch));
+        assert_eq!(sec.verify_ppk_id(&[b'a'; 100]).err(), Some(PpkError::PpkIdMismatch));
+
+        // Direct ct_eq_padded check ignoring dirty tail bytes beyond stored_len
+        let padded = [const { AtomicU8::new(0xEE) }; MAX_PPK_ID_LEN];
+        for (idx, &b) in b"edge".iter().enumerate() {
+            padded[idx].store(b, Ordering::Relaxed);
+        }
+        assert!(ct_eq_padded(&padded, 4, b"edge"));
+        assert!(!ct_eq_padded(&padded, 4, b"edge\xEE"));
+        assert!(!ct_eq_padded(&padded, 65, &[0xEEu8; 65]));
+
+        // Max 64-byte PPK_ID roundtrip
+        let max_id = [0x3Du8; MAX_PPK_ID_LEN];
+        let sec_max_id = PpkSecret::from_slice(&[0x11u8; MAX_PPK_LEN], &max_id).unwrap();
+        assert!(sec_max_id.verify_ppk_id(&max_id).is_ok());
+
+        // copy_to_fixed copies exact secret & zeroes unused tail [48..128]
+        let mut fixed_dst = [0xFFu8; MAX_PPK_LEN];
+        let copied = sec.copy_to_fixed(&mut fixed_dst);
+        assert_eq!(copied, 48);
+        assert_eq!(&fixed_dst[..48], &[0x7Cu8; 48]);
+        assert!(fixed_dst[48..].iter().all(|&b| b == 0));
+
+        // copy_to backward-compatibility across exact, oversized, and undersized slices
+        let mut exact_dst = [0u8; 48];
+        assert_eq!(sec.copy_to(&mut exact_dst), Ok(48));
+        assert_eq!(exact_dst, [0x7Cu8; 48]);
+
+        let mut wide_dst = [0xCCu8; 128];
+        assert_eq!(sec.copy_to(&mut wide_dst), Ok(48));
+        assert_eq!(&wide_dst[..48], &[0x7Cu8; 48]);
+        assert!(wide_dst[48..].iter().all(|&b| b == 0xCC));
+
+        let mut short_dst = [0u8; 47];
+        assert_eq!(sec.copy_to(&mut short_dst), Err(PpkError::PpkTooLong));
+
+        // Drop zeroization zeroes BOTH bytes AND ppk_id AND resets atomic lengths
+        sec.zeroize_in_place();
+        assert_eq!(sec.len(), 0);
+        assert_eq!(sec.ppk_id_len.load(Ordering::SeqCst), 0);
+        assert!(sec.bytes.iter().all(|a| a.load(Ordering::SeqCst) == 0));
+        assert!(sec.ppk_id.iter().all(|a| a.load(Ordering::SeqCst) == 0));
+    }
 }
 """
 
 
-RUNUX_FIREWALL_BIN_RS = """#![forbid(unsafe_code)]
+RUNUX_FIREWALL_BIN_RS = r"""#![forbid(unsafe_code)]
 #![deny(clippy::all)]
 //! `runux-crypto-fw` — Zero-Unsafe Intelligent Cryptographic Firewall Daemon (Local & Low-Cost GCP VM).
 //!
@@ -2006,14 +2446,17 @@ RUNUX_FIREWALL_BIN_RS = """#![forbid(unsafe_code)]
 //! policies at L4/L5 with ZERO TLS termination (never handles private keys or plaintext; < 4 MB RSS).
 //!
 //! Usage:
-//!   runux-crypto-fw \\
-//!     --tls-listen 0.0.0.0:8443 --tls-upstream 127.0.0.1:9443 \\
-//!     --ike-listen 0.0.0.0:8500 --ike-upstream 127.0.0.1:9500 \\
-//!     --health-listen 0.0.0.0:8080 \\
-//!     [--require-hybrid-pqc] [--strict-client-groups] [--no-ppk-mandatory]
+//!   runux-crypto-fw \
+//!     --tls-listen 0.0.0.0:8443 --tls-upstream 127.0.0.1:9443 \
+//!     --ike-listen 0.0.0.0:8500 --ike-upstream 127.0.0.1:9500 \
+//!     --health-listen 0.0.0.0:8080 \
+//!     [--quic-block-listen 0.0.0.0:8443] \
+//!     [--require-hybrid-pqc | --allow-classical-p384-interim] \
+//!     [--strict-client-groups] [--allow-ech] [--no-ppk-mandatory]
 
 use runux_pp26_4956_crypto_guard::pp26_4956_ebpf_guard::{
-    inspect_ikev2_packet, inspect_tls_handshake, FilterVerdict, TLS_HRR_RANDOM,
+    inspect_ikev2_packet, inspect_quic_packet, inspect_tls_handshake_message, FilterVerdict,
+    MAX_HANDSHAKE_FRAGMENTS, MAX_REASSEMBLED_HANDSHAKE_LEN, TLS_HRR_RANDOM,
 };
 use std::env;
 use std::io::{self, Read, Write};
@@ -2040,10 +2483,12 @@ struct Config {
     tls_upstream: Option<SocketAddr>,
     ike_listen: Option<SocketAddr>,
     ike_upstream: Option<SocketAddr>,
+    quic_block_listen: Option<SocketAddr>,
     health_listen: Option<SocketAddr>,
     require_hybrid_pqc: bool,
     strict_client_groups: bool,
     ppk_mandatory: bool,
+    allow_ech: bool,
 }
 
 struct Metrics {
@@ -2051,6 +2496,7 @@ struct Metrics {
     tls_dropped: AtomicU64,
     ike_allowed: AtomicU64,
     ike_dropped: AtomicU64,
+    quic_dropped: AtomicU64,
     active_conns: AtomicUsize,
     ike_inflight: AtomicUsize,
     health_conns: AtomicUsize,
@@ -2063,6 +2509,7 @@ impl Metrics {
             tls_dropped: AtomicU64::new(0),
             ike_allowed: AtomicU64::new(0),
             ike_dropped: AtomicU64::new(0),
+            quic_dropped: AtomicU64::new(0),
             active_conns: AtomicUsize::new(0),
             ike_inflight: AtomicUsize::new(0),
             health_conns: AtomicUsize::new(0),
@@ -2100,7 +2547,7 @@ fn unix_ts() -> u64 {
 
 fn log_event(proto: &str, dir: &str, peer: SocketAddr, verdict: &str, reason: &str) {
     eprintln!(
-        "{{\\"ts\\":{},\\"proto\\":\\"{}\\",\\"dir\\":\\"{}\\",\\"peer\\":\\"{}\\",\\"verdict\\":\\"{}\\",\\"reason\\":\\"{}\\"}}",
+        "{{\"ts\":{},\"proto\":\"{}\",\"dir\":\"{}\",\"peer\":\"{}\",\"verdict\":\"{}\",\"reason\":\"{}\"}}",
         unix_ts(), proto, dir, peer, verdict, reason
     );
 }
@@ -2109,16 +2556,26 @@ fn is_dummy_ccs(rec: &[u8]) -> bool {
     rec == DUMMY_CCS_RECORD
 }
 
-fn is_tls_client_hello(rec: &[u8]) -> bool {
-    rec.len() >= 6 && rec[0] == 0x16 && rec[5] == 0x01
+fn is_hs_client_hello(hs: &[u8]) -> bool {
+    !hs.is_empty() && hs[0] == 0x01
 }
 
-fn is_tls_server_hello(rec: &[u8]) -> bool {
-    rec.len() >= 6 && rec[0] == 0x16 && rec[5] == 0x02
+fn is_hs_server_hello(hs: &[u8]) -> bool {
+    !hs.is_empty() && hs[0] == 0x02
 }
 
-fn is_server_hrr(rec: &[u8]) -> bool {
-    rec.len() >= 43 && rec[0] == 0x16 && rec[5] == 0x02 && rec[11..43] == TLS_HRR_RANDOM
+fn is_hs_server_hrr(hs: &[u8]) -> bool {
+    hs.len() >= 38 && hs[0] == 0x02 && hs[6..38] == TLS_HRR_RANDOM
+}
+
+fn has_unsolicited_client_bytes(client: &mut TcpStream) -> bool {
+    if client.set_nonblocking(true).is_err() {
+        return false;
+    }
+    let mut peek_byte = [0u8; 1];
+    let has_pipelined = matches!(client.peek(&mut peek_byte), Ok(n) if n > 0);
+    let _ = client.set_nonblocking(false);
+    has_pipelined
 }
 
 /// Read exact bytes under a cumulative wall-clock deadline (defeats 1-byte/4s Slowloris).
@@ -2155,18 +2612,98 @@ fn read_tls_record_deadline(stream: &mut TcpStream, deadline: Instant) -> io::Re
     Ok(buf)
 }
 
-/// Read next handshake record, transparently forwarding AT MOST ONE RFC 8446 §D.4 dummy CCS record.
+/// Continue reassembling up to `MAX_HANDSHAKE_FRAGMENTS` (4) TLS `0x16` records into `(raw_wire, assembled_hs)`.
+fn finish_tls_handshake_reassembly(
+    first_rec: Vec<u8>,
+    stream: &mut TcpStream,
+    deadline: Instant,
+) -> io::Result<(Vec<u8>, Vec<u8>)> {
+    let mut raw_wire = Vec::new();
+    let mut assembled_hs = Vec::new();
+    let mut expected_total_hs_len: Option<usize> = None;
+    let mut current_rec = Some(first_rec);
+
+    for _frag in 0..MAX_HANDSHAKE_FRAGMENTS {
+        let rec = match current_rec.take() {
+            Some(r) => r,
+            None => read_tls_record_deadline(stream, deadline)?,
+        };
+        if rec[0] != 0x16 {
+            return Err(io::Error::new(
+                io::ErrorKind::InvalidData,
+                "expected TLS handshake record (0x16)",
+            ));
+        }
+        let frag_payload = &rec[5..];
+        if frag_payload.is_empty() {
+            return Err(io::Error::new(
+                io::ErrorKind::InvalidData,
+                "empty TLS handshake fragment",
+            ));
+        }
+        if assembled_hs.len().saturating_add(frag_payload.len()) > MAX_REASSEMBLED_HANDSHAKE_LEN {
+            return Err(io::Error::new(
+                io::ErrorKind::InvalidData,
+                "reassembled TLS handshake exceeds 32 KiB",
+            ));
+        }
+        raw_wire.extend_from_slice(&rec);
+        assembled_hs.extend_from_slice(frag_payload);
+
+        if expected_total_hs_len.is_none() && assembled_hs.len() >= 4 {
+            let hs_len = ((usize::from(assembled_hs[1])) << 16)
+                | ((usize::from(assembled_hs[2])) << 8)
+                | usize::from(assembled_hs[3]);
+            let total = 4usize.saturating_add(hs_len);
+            if total > MAX_REASSEMBLED_HANDSHAKE_LEN {
+                return Err(io::Error::new(
+                    io::ErrorKind::InvalidData,
+                    "declared TLS handshake length exceeds 32 KiB",
+                ));
+            }
+            expected_total_hs_len = Some(total);
+        }
+
+        if let Some(total) = expected_total_hs_len {
+            if assembled_hs.len() > total {
+                return Err(io::Error::new(
+                    io::ErrorKind::InvalidData,
+                    "coalesced excess bytes overshoot TLS handshake boundary",
+                ));
+            }
+            if assembled_hs.len() == total {
+                return Ok((raw_wire, assembled_hs));
+            }
+        }
+    }
+
+    Err(io::Error::new(
+        io::ErrorKind::InvalidData,
+        "TLS handshake exceeded MAX_HANDSHAKE_FRAGMENTS (4)",
+    ))
+}
+
+/// Read 1..=4 consecutive TLS `0x16` records forming one handshake message, preserving exact wire bytes.
+fn read_tls_handshake_message_deadline(
+    stream: &mut TcpStream,
+    deadline: Instant,
+) -> io::Result<(Vec<u8>, Vec<u8>)> {
+    let first = read_tls_record_deadline(stream, deadline)?;
+    finish_tls_handshake_reassembly(first, stream, deadline)
+}
+
+/// Read next reassembled handshake message, transparently forwarding AT MOST ONE RFC 8446 §D.4 dummy CCS record.
 fn read_handshake_allowing_one_ccs(
     src: &mut TcpStream,
     dst: &mut TcpStream,
     deadline: Instant,
-) -> io::Result<Vec<u8>> {
-    let rec = read_tls_record_deadline(src, deadline)?;
-    if is_dummy_ccs(&rec) {
-        dst.write_all(&rec)?;
-        read_tls_record_deadline(src, deadline)
+) -> io::Result<(Vec<u8>, Vec<u8>)> {
+    let first = read_tls_record_deadline(src, deadline)?;
+    if is_dummy_ccs(&first) {
+        dst.write_all(&first)?;
+        read_tls_handshake_message_deadline(src, deadline)
     } else {
-        Ok(rec)
+        finish_tls_handshake_reassembly(first, src, deadline)
     }
 }
 
@@ -2181,40 +2718,40 @@ fn handle_tls_client(
     let deadline = Instant::now() + IO_TIMEOUT;
     let _ = client.set_write_timeout(Some(IO_TIMEOUT));
 
-    // 1. Inspect ClientHello BEFORE opening upstream socket (strict handshake direction check)
-    let ch_rec = match read_tls_record_deadline(&mut client, deadline) {
-        Ok(r) => r,
+    // 1. Reassemble & inspect ClientHello BEFORE opening upstream socket (strict handshake direction check)
+    let (ch_raw, ch_hs) = match read_tls_handshake_message_deadline(&mut client, deadline) {
+        Ok(pair) => pair,
         Err(_) => {
             metrics.tls_dropped.fetch_add(1, Ordering::Relaxed);
             log_event("tls", "client", peer, "DROP", "READ_CLIENT_HELLO_FAILED");
             return;
         }
     };
-    if !is_tls_client_hello(&ch_rec) {
+    if !is_hs_client_hello(&ch_hs) {
         metrics.tls_dropped.fetch_add(1, Ordering::Relaxed);
         log_event("tls", "client", peer, "DROP", "EXPECTED_CLIENT_HELLO");
         return;
     }
-    let ch_dec = inspect_tls_handshake(&ch_rec, cfg.require_hybrid_pqc, cfg.strict_client_groups);
+    let ch_dec = inspect_tls_handshake_message(
+        &ch_hs,
+        cfg.require_hybrid_pqc,
+        cfg.strict_client_groups,
+        cfg.allow_ech,
+    );
     if ch_dec.verdict != FilterVerdict::Allow {
         metrics.tls_dropped.fetch_add(1, Ordering::Relaxed);
         log_event("tls", "client", peer, "DROP", &format!("{:?}", ch_dec.reason));
         return;
     }
 
-    // Reject pipelined/coalesced trailing client records before ServerHello (LIVE-RT-M1; blocks 0-RTT/smuggling)
-    if client.set_nonblocking(true).is_ok() {
-        let mut peek_byte = [0u8; 1];
-        let has_pipelined = matches!(client.peek(&mut peek_byte), Ok(n) if n > 0);
-        let _ = client.set_nonblocking(false);
-        if has_pipelined {
-            metrics.tls_dropped.fetch_add(1, Ordering::Relaxed);
-            log_event("tls", "client", peer, "DROP", "UNEXPECTED_PIPELINED_CLIENT_BYTES");
-            return;
-        }
+    // Barrier #1: reject pipelined/coalesced trailing client bytes BEFORE connecting upstream (blocks 0-RTT/smuggling)
+    if has_unsolicited_client_bytes(&mut client) {
+        metrics.tls_dropped.fetch_add(1, Ordering::Relaxed);
+        log_event("tls", "client", peer, "DROP", "UNEXPECTED_PIPELINED_CLIENT_BYTES");
+        return;
     }
 
-    // 2. Connect upstream within remaining deadline & forward ClientHello
+    // 2. Connect upstream within remaining deadline & forward verbatim ClientHello wire records
     let connect_timeout = deadline
         .checked_duration_since(Instant::now())
         .unwrap_or(Duration::from_millis(1));
@@ -2227,64 +2764,82 @@ fn handle_tls_client(
         }
     };
     let _ = upstream.set_write_timeout(Some(IO_TIMEOUT));
-    if upstream.write_all(&ch_rec).is_err() {
+    if upstream.write_all(&ch_raw).is_err() {
         metrics.tls_dropped.fetch_add(1, Ordering::Relaxed);
         return;
     }
 
-    // 3. Inspect ServerHello (and optional RFC 8446 §4.1.4 / §D.4 HelloRetryRequest + dummy CCS!)
-    let sh_rec = match read_tls_record_deadline(&mut upstream, deadline) {
-        Ok(r) => r,
+    // 3. Reassemble & inspect ServerHello (and optional RFC 8446 §4.1.4 / §D.4 HelloRetryRequest + dummy CCS!)
+    let (sh_raw, sh_hs) = match read_tls_handshake_message_deadline(&mut upstream, deadline) {
+        Ok(pair) => pair,
         Err(_) => {
             metrics.tls_dropped.fetch_add(1, Ordering::Relaxed);
             log_event("tls", "server", peer, "DROP", "READ_SERVER_HELLO_FAILED");
             return;
         }
     };
-    if !is_tls_server_hello(&sh_rec) {
+    if !is_hs_server_hello(&sh_hs) {
         metrics.tls_dropped.fetch_add(1, Ordering::Relaxed);
         log_event("tls", "server", peer, "DROP", "EXPECTED_SERVER_HELLO");
         return;
     }
-    let sh_dec = inspect_tls_handshake(&sh_rec, cfg.require_hybrid_pqc, false);
+    let sh_dec = inspect_tls_handshake_message(&sh_hs, cfg.require_hybrid_pqc, false, cfg.allow_ech);
     if sh_dec.verdict != FilterVerdict::Allow {
         metrics.tls_dropped.fetch_add(1, Ordering::Relaxed);
         log_event("tls", "server", peer, "DROP", &format!("{:?}", sh_dec.reason));
         return;
     }
-    if client.write_all(&sh_rec).is_err() {
+
+    // Barrier #2: re-check BEFORE writing ServerHello to client (catches delayed TCP / 0-RTT smuggling with zero FP)
+    if has_unsolicited_client_bytes(&mut client) {
+        metrics.tls_dropped.fetch_add(1, Ordering::Relaxed);
+        log_event("tls", "client", peer, "DROP", "UNEXPECTED_POST_SH_EARLY_BYTES");
+        return;
+    }
+
+    if client.write_all(&sh_raw).is_err() {
         metrics.tls_dropped.fetch_add(1, Ordering::Relaxed);
         return;
     }
 
     // If ServerHello was a HelloRetryRequest, inspect the second ClientHello + ServerHello
     // while transparently forwarding at most 1 RFC 8446 §D.4 dummy ChangeCipherSpec per direction.
-    if is_server_hrr(&sh_rec) {
-        let ch2 = match read_handshake_allowing_one_ccs(&mut client, &mut upstream, deadline) {
-            Ok(r) => r,
+    if is_hs_server_hrr(&sh_hs) {
+        let (ch2_raw, ch2_hs) = match read_handshake_allowing_one_ccs(&mut client, &mut upstream, deadline) {
+            Ok(pair) => pair,
             Err(_) => {
                 metrics.tls_dropped.fetch_add(1, Ordering::Relaxed);
                 log_event("tls", "client_hrr2", peer, "DROP", "READ_HRR_CLIENT_HELLO_FAILED");
                 return;
             }
         };
-        if !is_tls_client_hello(&ch2) {
+        if !is_hs_client_hello(&ch2_hs) {
             metrics.tls_dropped.fetch_add(1, Ordering::Relaxed);
             log_event("tls", "client_hrr2", peer, "DROP", "EXPECTED_HRR_CLIENT_HELLO");
             return;
         }
-        let d2 = inspect_tls_handshake(&ch2, cfg.require_hybrid_pqc, cfg.strict_client_groups);
+        let d2 = inspect_tls_handshake_message(
+            &ch2_hs,
+            cfg.require_hybrid_pqc,
+            cfg.strict_client_groups,
+            cfg.allow_ech,
+        );
         if d2.verdict != FilterVerdict::Allow {
             metrics.tls_dropped.fetch_add(1, Ordering::Relaxed);
             log_event("tls", "client_hrr2", peer, "DROP", &format!("{:?}", d2.reason));
             return;
         }
-        if upstream.write_all(&ch2).is_err() {
+        if has_unsolicited_client_bytes(&mut client) {
+            metrics.tls_dropped.fetch_add(1, Ordering::Relaxed);
+            log_event("tls", "client_hrr2", peer, "DROP", "UNEXPECTED_PIPELINED_CLIENT_BYTES");
+            return;
+        }
+        if upstream.write_all(&ch2_raw).is_err() {
             metrics.tls_dropped.fetch_add(1, Ordering::Relaxed);
             return;
         }
-        let sh2 = match read_handshake_allowing_one_ccs(&mut upstream, &mut client, deadline) {
-            Ok(r) => r,
+        let (sh2_raw, sh2_hs) = match read_handshake_allowing_one_ccs(&mut upstream, &mut client, deadline) {
+            Ok(pair) => pair,
             Err(_) => {
                 metrics.tls_dropped.fetch_add(1, Ordering::Relaxed);
                 log_event("tls", "server_hrr2", peer, "DROP", "READ_HRR_SERVER_HELLO_FAILED");
@@ -2292,18 +2847,23 @@ fn handle_tls_client(
             }
         };
         // RFC 8446 §4.1.4: second ServerHello MUST be a real ServerHello (reject double HRR!)
-        if !is_tls_server_hello(&sh2) || is_server_hrr(&sh2) {
+        if !is_hs_server_hello(&sh2_hs) || is_hs_server_hrr(&sh2_hs) {
             metrics.tls_dropped.fetch_add(1, Ordering::Relaxed);
             log_event("tls", "server_hrr2", peer, "DROP", "UNEXPECTED_DOUBLE_HRR_OR_TYPE");
             return;
         }
-        let ds2 = inspect_tls_handshake(&sh2, cfg.require_hybrid_pqc, false);
+        let ds2 = inspect_tls_handshake_message(&sh2_hs, cfg.require_hybrid_pqc, false, cfg.allow_ech);
         if ds2.verdict != FilterVerdict::Allow {
             metrics.tls_dropped.fetch_add(1, Ordering::Relaxed);
             log_event("tls", "server_hrr2", peer, "DROP", &format!("{:?}", ds2.reason));
             return;
         }
-        if client.write_all(&sh2).is_err() {
+        if has_unsolicited_client_bytes(&mut client) {
+            metrics.tls_dropped.fetch_add(1, Ordering::Relaxed);
+            log_event("tls", "client_hrr2", peer, "DROP", "UNEXPECTED_POST_SH_EARLY_BYTES");
+            return;
+        }
+        if client.write_all(&sh2_raw).is_err() {
             metrics.tls_dropped.fetch_add(1, Ordering::Relaxed);
             return;
         }
@@ -2329,7 +2889,7 @@ fn handle_tls_client(
 
 fn run_tls_proxy(listener: TcpListener, upstream: SocketAddr, cfg: Arc<Config>, metrics: Arc<Metrics>) {
     let listen = listener.local_addr().unwrap_or(upstream);
-    eprintln!("{{\\"ts\\":{},\\"event\\":\\"tls_proxy_listening\\",\\"addr\\":\\"{}\\"}}", unix_ts(), listen);
+    eprintln!("{{\"ts\":{},\"event\":\"tls_proxy_listening\",\"addr\":\"{}\"}}", unix_ts(), listen);
     for conn in listener.incoming() {
         let Ok((stream, peer)) = conn.map(|s| {
             let p = s.peer_addr().unwrap_or(listen);
@@ -2365,7 +2925,7 @@ fn ephemeral_bind_for_upstream(upstream: SocketAddr) -> SocketAddr {
 
 fn run_ike_proxy(sock: UdpSocket, upstream: SocketAddr, cfg: Arc<Config>, metrics: Arc<Metrics>) {
     let listen = sock.local_addr().unwrap_or(upstream);
-    eprintln!("{{\\"ts\\":{},\\"event\\":\\"ike_proxy_listening\\",\\"addr\\":\\"{}\\"}}", unix_ts(), listen);
+    eprintln!("{{\"ts\":{},\"event\":\"ike_proxy_listening\",\"addr\":\"{}\"}}", unix_ts(), listen);
     let mut buf = [0u8; 4096];
     loop {
         let Ok((n, peer)) = sock.recv_from(&mut buf) else {
@@ -2417,37 +2977,56 @@ fn run_ike_proxy(sock: UdpSocket, upstream: SocketAddr, cfg: Arc<Config>, metric
     }
 }
 
+/// Fail-closed QUIC bypass blocker (Scenario #2): inspects incoming UDP datagrams and NEVER forwards.
+fn run_quic_drop_listener(sock: UdpSocket, metrics: Arc<Metrics>) {
+    let listen = sock.local_addr().map(|a| a.to_string()).unwrap_or_default();
+    eprintln!("{{\"ts\":{},\"event\":\"quic_block_listening\",\"addr\":\"{}\"}}", unix_ts(), listen);
+    let mut buf = [0u8; 4096];
+    loop {
+        let Ok((n, peer)) = sock.recv_from(&mut buf) else {
+            continue;
+        };
+        let dec = inspect_quic_packet(&buf[..n]);
+        if dec.verdict != FilterVerdict::Allow {
+            metrics.quic_dropped.fetch_add(1, Ordering::Relaxed);
+            log_event("quic", "client", peer, "DROP", "QUIC_BYPASS_BLOCKED");
+        }
+    }
+}
+
 fn health_route_response(req_str: &str, cfg: &Config, metrics: &Metrics) -> (&'static str, String) {
-    let first_line = req_str.lines().next().unwrap_or("").trim_end_matches('\\r');
+    let first_line = req_str.lines().next().unwrap_or("").trim_end_matches('\r');
     if matches!(first_line, "GET /metrics HTTP/1.1" | "GET /metrics HTTP/1.0") {
         (
             "200 OK",
             format!(
-                "{{\\"tls_allowed\\":{},\\"tls_dropped\\":{},\\"ike_allowed\\":{},\\"ike_dropped\\":{},\\"active_conns\\":{},\\"ike_inflight\\":{},\\"require_hybrid_pqc\\":{},\\"strict_client_groups\\":{},\\"ppk_mandatory\\":{}}}",
+                "{{\"tls_allowed\":{},\"tls_dropped\":{},\"ike_allowed\":{},\"ike_dropped\":{},\"quic_dropped\":{},\"active_conns\":{},\"ike_inflight\":{},\"require_hybrid_pqc\":{},\"strict_client_groups\":{},\"ppk_mandatory\":{},\"allow_ech\":{}}}",
                 metrics.tls_allowed.load(Ordering::Relaxed),
                 metrics.tls_dropped.load(Ordering::Relaxed),
                 metrics.ike_allowed.load(Ordering::Relaxed),
                 metrics.ike_dropped.load(Ordering::Relaxed),
+                metrics.quic_dropped.load(Ordering::Relaxed),
                 metrics.active_conns.load(Ordering::Relaxed),
                 metrics.ike_inflight.load(Ordering::Relaxed),
                 cfg.require_hybrid_pqc,
                 cfg.strict_client_groups,
                 cfg.ppk_mandatory,
+                cfg.allow_ech,
             ),
         )
     } else if matches!(first_line, "GET /healthz HTTP/1.1" | "GET /healthz HTTP/1.0") {
         (
             "200 OK",
-            "{\\"status\\":\\"ok\\",\\"service\\":\\"runux-crypto-fw\\"}".to_string(),
+            "{\"status\":\"ok\",\"service\":\"runux-crypto-fw\"}".to_string(),
         )
     } else {
-        ("404 Not Found", "{\\"error\\":\\"not_found\\"}".to_string())
+        ("404 Not Found", "{\"error\":\"not_found\"}".to_string())
     }
 }
 
 fn run_health_server(listener: TcpListener, cfg: Arc<Config>, metrics: Arc<Metrics>) {
     let listen = listener.local_addr().map(|a| a.to_string()).unwrap_or_default();
-    eprintln!("{{\\"ts\\":{},\\"event\\":\\"health_listening\\",\\"addr\\":\\"{}\\"}}", unix_ts(), listen);
+    eprintln!("{{\"ts\":{},\"event\":\"health_listening\",\"addr\":\"{}\"}}", unix_ts(), listen);
     for conn in listener.incoming().flatten() {
         // Bounded concurrent health workers defeat single-socket HoL blocking (LIVE-RT-M2)
         if metrics.health_conns.fetch_add(1, Ordering::AcqRel) >= MAX_HEALTH_CONNS {
@@ -2466,7 +3045,7 @@ fn run_health_server(listener: TcpListener, cfg: Arc<Config>, metrics: Arc<Metri
             let req_str = core::str::from_utf8(&req[..n]).unwrap_or("");
             let (status, body) = health_route_response(req_str, &cfg_c, &met_c);
             let resp = format!(
-                "HTTP/1.1 {}\\r\\nContent-Type: application/json\\r\\nContent-Length: {}\\r\\nConnection: close\\r\\n\\r\\n{}",
+                "HTTP/1.1 {}\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{}",
                 status,
                 body.len(),
                 body
@@ -2503,10 +3082,12 @@ fn parse_args_from(args: &[String]) -> Result<Config, String> {
         tls_upstream: None,
         ike_listen: None,
         ike_upstream: None,
+        quic_block_listen: None,
         health_listen: None,
-        require_hybrid_pqc: false,
+        require_hybrid_pqc: true,
         strict_client_groups: false,
         ppk_mandatory: true,
+        allow_ech: false,
     };
     let mut i = 1;
     while i < args.len() {
@@ -2515,9 +3096,12 @@ fn parse_args_from(args: &[String]) -> Result<Config, String> {
             "--tls-upstream" => { i += 1; cfg.tls_upstream = Some(parse_socket_arg("--tls-upstream", args.get(i))?); }
             "--ike-listen" => { i += 1; cfg.ike_listen = Some(parse_socket_arg("--ike-listen", args.get(i))?); }
             "--ike-upstream" => { i += 1; cfg.ike_upstream = Some(parse_socket_arg("--ike-upstream", args.get(i))?); }
+            "--quic-block-listen" => { i += 1; cfg.quic_block_listen = Some(parse_socket_arg("--quic-block-listen", args.get(i))?); }
             "--health-listen" => { i += 1; cfg.health_listen = Some(parse_socket_arg("--health-listen", args.get(i))?); }
             "--require-hybrid-pqc" => cfg.require_hybrid_pqc = true,
+            "--allow-classical-p384-interim" => cfg.require_hybrid_pqc = false,
             "--strict-client-groups" => cfg.strict_client_groups = true,
+            "--allow-ech" => cfg.allow_ech = true,
             "--no-ppk-mandatory" => cfg.ppk_mandatory = false,
             other => return Err(format!("unknown argument: {other}")),
         }
@@ -2529,8 +3113,15 @@ fn parse_args_from(args: &[String]) -> Result<Config, String> {
     if cfg.ike_listen.is_some() != cfg.ike_upstream.is_some() {
         return Err("--ike-listen and --ike-upstream must be provided together".to_string());
     }
-    if cfg.tls_listen.is_none() && cfg.ike_listen.is_none() && cfg.health_listen.is_none() {
-        return Err("at least one listener (--tls-listen/--ike-listen/--health-listen) is required".to_string());
+    if cfg.tls_listen.is_none()
+        && cfg.ike_listen.is_none()
+        && cfg.quic_block_listen.is_none()
+        && cfg.health_listen.is_none()
+    {
+        return Err(
+            "at least one listener (--tls-listen/--ike-listen/--quic-block-listen/--health-listen) is required"
+                .to_string(),
+        );
     }
     Ok(cfg)
 }
@@ -2541,10 +3132,16 @@ fn main() {
         Ok(c) => Arc::new(c),
         Err(msg) => {
             eprintln!("Configuration error: {msg}");
-            eprintln!("Usage: runux-crypto-fw --tls-listen IP:PORT --tls-upstream IP:PORT [--ike-listen IP:PORT --ike-upstream IP:PORT] [--health-listen IP:PORT]");
+            eprintln!("Usage: runux-crypto-fw --tls-listen IP:PORT --tls-upstream IP:PORT [--ike-listen IP:PORT --ike-upstream IP:PORT] [--quic-block-listen IP:PORT] [--health-listen IP:PORT]");
             std::process::exit(2);
         }
     };
+
+    if !cfg.require_hybrid_pqc {
+        eprintln!(
+            "{{\"event\":\"hndl_warning\",\"reason\":\"ALLOW_CLASSICAL_P384_INTERIM_OPT_OUT\",\"warning\":\"P-384 standalone is NOT HNDL-safe; enable hybrid PQC ASAP\"}}"
+        );
+    }
 
     // Bind ALL sockets synchronously before spawning worker threads (fail-closed startup)
     let tls_bound = cfg.tls_listen.map(|l| match TcpListener::bind(l) {
@@ -2558,6 +3155,13 @@ fn main() {
         Ok(sock) => (sock, cfg.ike_upstream.expect("paired upstream")),
         Err(e) => {
             eprintln!("Fatal: failed to bind --ike-listen {l}: {e}");
+            std::process::exit(1);
+        }
+    });
+    let quic_bound = cfg.quic_block_listen.map(|l| match UdpSocket::bind(l) {
+        Ok(sock) => sock,
+        Err(e) => {
+            eprintln!("Fatal: failed to bind --quic-block-listen {l}: {e}");
             std::process::exit(1);
         }
     });
@@ -2580,6 +3184,10 @@ fn main() {
         let (c, m) = (Arc::clone(&cfg), Arc::clone(&metrics));
         handles.push(thread::spawn(move || run_ike_proxy(sock, upstream, c, m)));
     }
+    if let Some(sock) = quic_bound {
+        let m = Arc::clone(&metrics);
+        handles.push(thread::spawn(move || run_quic_drop_listener(sock, m)));
+    }
     if let Some(listener) = health_bound {
         let (c, m) = (Arc::clone(&cfg), Arc::clone(&metrics));
         handles.push(thread::spawn(move || run_health_server(listener, c, m)));
@@ -2593,9 +3201,110 @@ fn main() {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use runux_pp26_4956_crypto_guard::pp26_4956_ebpf_guard::{
+        TLS_EXT_EARLY_DATA, TLS_EXT_ENCRYPTED_CLIENT_HELLO,
+    };
 
     fn s(items: &[&str]) -> Vec<String> {
         items.iter().map(|v| (*v).to_string()).collect()
+    }
+
+    fn is_tls_client_hello(rec: &[u8]) -> bool {
+        rec.len() >= 6 && rec[0] == 0x16 && is_hs_client_hello(&rec[5..])
+    }
+
+    fn is_tls_server_hello(rec: &[u8]) -> bool {
+        rec.len() >= 6 && rec[0] == 0x16 && is_hs_server_hello(&rec[5..])
+    }
+
+    fn is_server_hrr(rec: &[u8]) -> bool {
+        rec.len() >= 43 && rec[0] == 0x16 && is_hs_server_hrr(&rec[5..])
+    }
+
+    fn build_hs_client_hello(group: u16, extra_exts: &[(u16, &[u8])]) -> Vec<u8> {
+        let mut exts = Vec::new();
+        exts.extend_from_slice(&[0x00, 0x2B, 0x00, 0x03, 0x02, 0x03, 0x04]); // supported_versions=TLS1.3
+        exts.extend_from_slice(&[0x00, 0x0A, 0x00, 0x04, 0x00, 0x02]);
+        exts.extend_from_slice(&group.to_be_bytes());
+        for &(etype, eval) in extra_exts {
+            exts.extend_from_slice(&etype.to_be_bytes());
+            exts.extend_from_slice(&(eval.len() as u16).to_be_bytes());
+            exts.extend_from_slice(eval);
+        }
+        let mut body = vec![0x03, 0x03];
+        body.extend_from_slice(&[0x11u8; 32]);
+        body.push(0x00); // sid_len=0
+        body.extend_from_slice(&[0x00, 0x02, 0x13, 0x02]); // TLS_AES_256_GCM_SHA384
+        body.extend_from_slice(&[0x01, 0x00]); // comp=0
+        body.extend_from_slice(&(exts.len() as u16).to_be_bytes());
+        body.extend_from_slice(&exts);
+
+        let hs_len = body.len();
+        let mut hs = vec![
+            0x01,
+            ((hs_len >> 16) & 0xFF) as u8,
+            ((hs_len >> 8) & 0xFF) as u8,
+            (hs_len & 0xFF) as u8,
+        ];
+        hs.extend_from_slice(&body);
+        hs
+    }
+
+    fn build_hs_server_hello(group: u16) -> Vec<u8> {
+        let mut exts = Vec::new();
+        exts.extend_from_slice(&[0x00, 0x2B, 0x00, 0x02, 0x03, 0x04]);
+        exts.extend_from_slice(&[0x00, 0x33, 0x00, 0x06]);
+        exts.extend_from_slice(&group.to_be_bytes());
+        exts.extend_from_slice(&[0x00, 0x02, 0xAB, 0xCD]);
+
+        let mut body = vec![0x03, 0x03];
+        body.extend_from_slice(&[0x22u8; 32]);
+        body.extend_from_slice(&[0x00, 0x13, 0x02, 0x00]);
+        body.extend_from_slice(&(exts.len() as u16).to_be_bytes());
+        body.extend_from_slice(&exts);
+
+        let hs_len = body.len();
+        let mut hs = vec![
+            0x02,
+            ((hs_len >> 16) & 0xFF) as u8,
+            ((hs_len >> 8) & 0xFF) as u8,
+            (hs_len & 0xFF) as u8,
+        ];
+        hs.extend_from_slice(&body);
+        hs
+    }
+
+    fn fragment_as_tls_records(hs: &[u8], chunk_sizes: &[usize]) -> Vec<u8> {
+        let mut out = Vec::new();
+        let mut off = 0usize;
+        for (idx, &sz) in chunk_sizes.iter().enumerate() {
+            let end = if idx + 1 == chunk_sizes.len() {
+                hs.len()
+            } else {
+                (off + sz).min(hs.len())
+            };
+            let frag = &hs[off..end];
+            out.extend_from_slice(&[0x16, 0x03, 0x03]);
+            out.extend_from_slice(&(frag.len() as u16).to_be_bytes());
+            out.extend_from_slice(frag);
+            off = end;
+        }
+        out
+    }
+
+    fn stream_pair_writing(payload: &[u8]) -> (TcpStream, TcpStream) {
+        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        let addr = listener.local_addr().unwrap();
+        let data = payload.to_vec();
+        let writer = thread::spawn(move || {
+            let mut s = TcpStream::connect(addr).unwrap();
+            let _ = s.write_all(&data);
+            let _ = s.shutdown(Shutdown::Write);
+            s
+        });
+        let (reader, _) = listener.accept().unwrap();
+        let client_handle = writer.join().unwrap();
+        (reader, client_handle)
     }
 
     #[test]
@@ -2605,16 +3314,39 @@ mod tests {
         assert!(parse_args_from(&s(&["bin", "--tls-listen", "not-an-ip"])).is_err());
         assert!(parse_args_from(&s(&["bin", "--tls-listen", "127.0.0.1:8443"])).is_err());
         assert!(parse_args_from(&s(&["bin", "--ike-upstream", "127.0.0.1:9500"])).is_err());
+        assert!(parse_args_from(&s(&["bin", "--quic-block-listen", "bad-ip"])).is_err());
 
-        let cfg = parse_args_from(&s(&[
+        // Scenario #1: require_hybrid_pqc defaults to TRUE (fail-closed)
+        let cfg_default = parse_args_from(&s(&[
             "bin",
             "--tls-listen", "127.0.0.1:8443",
             "--tls-upstream", "localhost:9443",
+        ])).unwrap();
+        assert!(cfg_default.require_hybrid_pqc);
+        assert!(cfg_default.ppk_mandatory);
+        assert!(!cfg_default.allow_ech);
+        assert!(cfg_default.quic_block_listen.is_none());
+        assert_eq!(cfg_default.tls_upstream.unwrap().port(), 9443);
+
+        // Explicit --require-hybrid-pqc remains idempotent
+        let cfg_explicit = parse_args_from(&s(&[
+            "bin",
+            "--tls-listen", "127.0.0.1:8443",
+            "--tls-upstream", "127.0.0.1:9443",
             "--require-hybrid-pqc",
         ])).unwrap();
-        assert!(cfg.require_hybrid_pqc);
-        assert!(cfg.ppk_mandatory);
-        assert_eq!(cfg.tls_upstream.unwrap().port(), 9443);
+        assert!(cfg_explicit.require_hybrid_pqc);
+
+        // Opt-out --allow-classical-p384-interim & --allow-ech & --quic-block-listen
+        let cfg_optout = parse_args_from(&s(&[
+            "bin",
+            "--quic-block-listen", "127.0.0.1:8443",
+            "--allow-classical-p384-interim",
+            "--allow-ech",
+        ])).unwrap();
+        assert!(!cfg_optout.require_hybrid_pqc);
+        assert!(cfg_optout.allow_ech);
+        assert_eq!(cfg_optout.quic_block_listen.unwrap().port(), 8443);
     }
 
     #[test]
@@ -2632,11 +3364,194 @@ mod tests {
 
         let cfg = parse_args_from(&s(&["bin", "--health-listen", "127.0.0.1:8080"])).unwrap();
         let m = Metrics::new();
-        assert_eq!(health_route_response("GET /healthz HTTP/1.1\\r\\n", &cfg, &m).0, "200 OK");
-        assert_eq!(health_route_response("GET /metrics HTTP/1.0\\r\\n", &cfg, &m).0, "200 OK");
-        assert_eq!(health_route_response("GET /metrics JUNK_NO_HTTP\\r\\n", &cfg, &m).0, "404 Not Found");
-        assert_eq!(health_route_response("GET /secret HTTP/1.1\\r\\n", &cfg, &m).0, "404 Not Found");
-        assert_eq!(health_route_response("POST /healthz HTTP/1.1\\r\\n", &cfg, &m).0, "404 Not Found");
+        m.quic_dropped.fetch_add(3, Ordering::Relaxed);
+        assert_eq!(health_route_response("GET /healthz HTTP/1.1\r\n", &cfg, &m).0, "200 OK");
+        let (st, body) = health_route_response("GET /metrics HTTP/1.0\r\n", &cfg, &m);
+        assert_eq!(st, "200 OK");
+        assert!(body.contains("\"quic_dropped\":3"));
+        assert!(body.contains("\"allow_ech\":false"));
+        assert!(body.contains("\"require_hybrid_pqc\":true"));
+        assert!(body.contains("\"tls_allowed\":0"));
+        assert!(body.contains("\"ppk_mandatory\":true"));
+        assert_eq!(health_route_response("GET /metrics JUNK_NO_HTTP\r\n", &cfg, &m).0, "404 Not Found");
+        assert_eq!(health_route_response("GET /secret HTTP/1.1\r\n", &cfg, &m).0, "404 Not Found");
+        assert_eq!(health_route_response("POST /healthz HTTP/1.1\r\n", &cfg, &m).0, "404 Not Found");
+    }
+
+    #[test]
+    fn multi_record_tls_handshake_reassembly_and_limits() {
+        let pad = vec![0x00u8; 18_000];
+        let hs = build_hs_client_hello(0x11ED, &[(0x0015, &pad)]);
+        assert!(hs.len() > 16_384 && hs.len() < MAX_REASSEMBLED_HANDSHAKE_LEN);
+
+        // Split across 2 records (10 KiB + rest) -> ALLOW
+        let wire_2 = fragment_as_tls_records(&hs, &[10_000, hs.len() - 10_000]);
+        let (mut r2, _w2) = stream_pair_writing(&wire_2);
+        let (raw2, got2) = read_tls_handshake_message_deadline(&mut r2, Instant::now() + IO_TIMEOUT).unwrap();
+        assert_eq!(raw2, wire_2);
+        assert_eq!(got2, hs);
+        assert_eq!(
+            inspect_tls_handshake_message(&got2, true, true, false).verdict,
+            FilterVerdict::Allow
+        );
+
+        // Split across 3 records (including 2-byte header split) -> ALLOW
+        let wire_3 = fragment_as_tls_records(&hs, &[2, 9_000, hs.len() - 9_002]);
+        let (mut r3, _w3) = stream_pair_writing(&wire_3);
+        let (raw3, got3) = read_tls_handshake_message_deadline(&mut r3, Instant::now() + IO_TIMEOUT).unwrap();
+        assert_eq!(raw3, wire_3);
+        assert_eq!(got3, hs);
+
+        // Split across 4 records (exact max MAX_HANDSHAKE_FRAGMENTS) -> ALLOW
+        let wire_4 = fragment_as_tls_records(&hs, &[4, 5_000, 6_000, hs.len() - 11_004]);
+        let (mut r4, _w4) = stream_pair_writing(&wire_4);
+        assert!(read_tls_handshake_message_deadline(&mut r4, Instant::now() + IO_TIMEOUT).is_ok());
+
+        // Split across 5 records (> MAX_HANDSHAKE_FRAGMENTS) -> DROP/Err
+        let wire_5 = fragment_as_tls_records(&hs, &[4, 1_000, 2_000, 3_000, hs.len() - 6_004]);
+        let (mut r5, _w5) = stream_pair_writing(&wire_5);
+        assert!(read_tls_handshake_message_deadline(&mut r5, Instant::now() + IO_TIMEOUT).is_err());
+
+        // Excess bytes overshooting 4 + hs_len -> DROP/Err
+        let mut hs_smug = hs.clone();
+        hs_smug.extend_from_slice(&[0xAA, 0xBB]);
+        let wire_smug = fragment_as_tls_records(&hs_smug, &[10_000, hs_smug.len() - 10_000]);
+        let (mut rs, _ws) = stream_pair_writing(&wire_smug);
+        assert!(read_tls_handshake_message_deadline(&mut rs, Instant::now() + IO_TIMEOUT).is_err());
+
+        // > 32 KiB total -> DROP/Err
+        let huge_pad = vec![0u8; MAX_REASSEMBLED_HANDSHAKE_LEN];
+        let hs_huge = build_hs_client_hello(0x11ED, &[(0x0015, &huge_pad)]);
+        let wire_huge = fragment_as_tls_records(&hs_huge, &[12_000, 12_000, hs_huge.len() - 24_000]);
+        let (mut rh, _wh) = stream_pair_writing(&wire_huge);
+        assert!(read_tls_handshake_message_deadline(&mut rh, Instant::now() + IO_TIMEOUT).is_err());
+
+        // 1 dummy CCS followed by 2-record reassembled ClientHello -> ALLOW & forwards CCS
+        let mut ccs_then_ch = DUMMY_CCS_RECORD.to_vec();
+        ccs_then_ch.extend_from_slice(&wire_2);
+        let (mut r_ccs, _w_ccs) = stream_pair_writing(&ccs_then_ch);
+        let sink_listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        let sink_addr = sink_listener.local_addr().unwrap();
+        let mut dst_writer = TcpStream::connect(sink_addr).unwrap();
+        let (mut dst_reader, _) = sink_listener.accept().unwrap();
+        let (raw_ccs_ch, hs_ccs_ch) =
+            read_handshake_allowing_one_ccs(&mut r_ccs, &mut dst_writer, Instant::now() + IO_TIMEOUT)
+                .unwrap();
+        assert_eq!(raw_ccs_ch, wire_2);
+        assert_eq!(hs_ccs_ch, hs);
+        let mut ccs_got = [0u8; 6];
+        dst_reader.read_exact(&mut ccs_got).unwrap();
+        assert_eq!(ccs_got, DUMMY_CCS_RECORD);
+    }
+
+    #[test]
+    fn handle_tls_client_enforces_pqc_ech_0rtt_smuggling_and_fragmentation() {
+        let up_listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        let up_addr = up_listener.local_addr().unwrap();
+        let sh = build_hs_server_hello(0x11ED);
+        let sh_wire = fragment_as_tls_records(&sh, &[sh.len()]);
+        let srv_handle = thread::spawn(move || {
+            if let Ok((mut s, _)) = up_listener.accept() {
+                let mut ch_buf = vec![0u8; 20_000];
+                let _ = s.read(&mut ch_buf);
+                let _ = s.write_all(&sh_wire);
+                let _ = s.write_all(b"\x17\x03\x03\x00\x04PING");
+                let _ = s.shutdown(Shutdown::Write);
+            }
+        });
+
+        let cfg = Config {
+            tls_listen: None,
+            tls_upstream: None,
+            ike_listen: None,
+            ike_upstream: None,
+            quic_block_listen: None,
+            health_listen: None,
+            require_hybrid_pqc: true,
+            strict_client_groups: true,
+            ppk_mandatory: true,
+            allow_ech: false,
+        };
+        let metrics = Arc::new(Metrics::new());
+
+        // 1. Valid fragmented 2-record SecP384r1MLKEM1024 ClientHello -> ALLOW end-to-end
+        let pad = vec![0x00u8; 17_000];
+        let ch_ok = build_hs_client_hello(0x11ED, &[(0x0015, &pad)]);
+        let ch_ok_wire = fragment_as_tls_records(&ch_ok, &[9_000, ch_ok.len() - 9_000]);
+        let fe_listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        let fe_addr = fe_listener.local_addr().unwrap();
+        let c_thread = thread::spawn(move || {
+            let mut c = TcpStream::connect(fe_addr).unwrap();
+            c.write_all(&ch_ok_wire).unwrap();
+            let mut resp = Vec::new();
+            let _ = c.read_to_end(&mut resp);
+            resp
+        });
+        let (fe_stream, peer) = fe_listener.accept().unwrap();
+        handle_tls_client(fe_stream, peer, up_addr, &cfg, Arc::clone(&metrics));
+        let got_resp = c_thread.join().unwrap();
+        assert!(got_resp.ends_with(b"PING"));
+        assert_eq!(metrics.tls_allowed.load(Ordering::Relaxed), 1);
+        let _ = srv_handle.join();
+
+        // 2. Smuggled early client bytes after ClientHello -> Barrier #1 DROP
+        let mut ch_smug = fragment_as_tls_records(&build_hs_client_hello(0x11ED, &[]), &[1_000]);
+        ch_smug.extend_from_slice(b"\x17\x03\x03\x00\x05SMUGG");
+        let (s_smug, _keep) = stream_pair_writing(&ch_smug);
+        handle_tls_client(s_smug, up_addr, up_addr, &cfg, Arc::clone(&metrics));
+        assert_eq!(metrics.tls_dropped.load(Ordering::Relaxed), 1);
+
+        // 3. ECH (0xFE0D) & 0-RTT early_data (0x002A) -> DROP
+        let ch_ech = fragment_as_tls_records(
+            &build_hs_client_hello(0x11ED, &[(TLS_EXT_ENCRYPTED_CLIENT_HELLO, &[1, 2])]),
+            &[1_000],
+        );
+        let (s_ech, _k1) = stream_pair_writing(&ch_ech);
+        handle_tls_client(s_ech, up_addr, up_addr, &cfg, Arc::clone(&metrics));
+        assert_eq!(metrics.tls_dropped.load(Ordering::Relaxed), 2);
+
+        let ch_0rtt = fragment_as_tls_records(
+            &build_hs_client_hello(0x11ED, &[(TLS_EXT_EARLY_DATA, &[])]),
+            &[1_000],
+        );
+        let (s_0rtt, _k2) = stream_pair_writing(&ch_0rtt);
+        handle_tls_client(s_0rtt, up_addr, up_addr, &cfg, Arc::clone(&metrics));
+        assert_eq!(metrics.tls_dropped.load(Ordering::Relaxed), 3);
+
+        // 4. Barrier #2: delayed client smuggling bytes arriving AFTER CH & BEFORE ServerHello write -> DROP
+        let up_b2_listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        let up_b2_addr = up_b2_listener.local_addr().unwrap();
+        let sh2_wire = fragment_as_tls_records(&build_hs_server_hello(0x11ED), &[1_000]);
+        let (tx_ready, rx_ready) = std::sync::mpsc::channel::<()>();
+        let b2_srv = thread::spawn(move || {
+            let (mut s, _) = up_b2_listener.accept().unwrap();
+            let mut buf = vec![0u8; 4096];
+            let _ = s.read(&mut buf);
+            // Wait until client sends delayed early bytes before returning ServerHello
+            let _ = rx_ready.recv();
+            let _ = s.write_all(&sh2_wire);
+            let _ = s.shutdown(Shutdown::Write);
+        });
+        let ch_b2_wire = fragment_as_tls_records(&build_hs_client_hello(0x11ED, &[]), &[1_000]);
+        let fe_b2 = TcpListener::bind("127.0.0.1:0").unwrap();
+        let fe_b2_addr = fe_b2.local_addr().unwrap();
+        let b2_cli = thread::spawn(move || {
+            let mut c = TcpStream::connect(fe_b2_addr).unwrap();
+            c.write_all(&ch_b2_wire).unwrap();
+            thread::sleep(Duration::from_millis(40));
+            // Smuggle early app-data BEFORE ServerHello was ever sent back!
+            let _ = c.write_all(b"\x17\x03\x03\x00\x05EARLY");
+            let _ = tx_ready.send(());
+            let mut resp = Vec::new();
+            let _ = c.read_to_end(&mut resp);
+            resp
+        });
+        let (fe_b2_stream, b2_peer) = fe_b2.accept().unwrap();
+        handle_tls_client(fe_b2_stream, b2_peer, up_b2_addr, &cfg, Arc::clone(&metrics));
+        let b2_resp = b2_cli.join().unwrap();
+        assert!(b2_resp.is_empty(), "ServerHello must NOT be written to smuggling client");
+        assert_eq!(metrics.tls_dropped.load(Ordering::Relaxed), 4);
+        let _ = b2_srv.join();
     }
 }
 """

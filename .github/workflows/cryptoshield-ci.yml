@@ -59,6 +59,25 @@ jobs:
           CARGO_BIN: cargo
         run: bash deploy/local_validate_firewall.sh
 
+      - name: Run 10-Scenario Adversarial Leak-Resilience Gate (fail-closed)
+        env:
+          PYTHONPATH: src
+        run: |
+          python3 -W error::SyntaxWarning -m socrate_crypto.cli leak-audit --strict
+
+      - name: Verify Pinned ECDSA-P384 Signed Threat-Intel Feed
+        env:
+          PYTHONPATH: src
+        run: |
+          python3 -m socrate_crypto.cli threat-feed --verify --require-signed
+
+      - name: Run Crypto Red-Team Verifier Skill Self-Test (Wave 1-3 Parity + Leak Gate + Lean 4)
+        env:
+          PYTHONPATH: src
+        run: |
+          export PATH="$HOME/.elan/bin:$PATH"
+          python3 .agents/skills/crypto-redteam-verifier/scripts/run_attack_sim_selftest.py --selftest
+
       - name: Run Mini-CIRG GWAYA Fail-Closed Gate + SARIF 2.1.0 + CycloneDX 1.6 CBOM
         env:
           PYTHONPATH: src

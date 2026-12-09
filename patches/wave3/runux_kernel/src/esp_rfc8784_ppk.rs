@@ -2,30 +2,61 @@
 //!
 //! Strictly `#![no_std]`, `#![forbid(unsafe_code)]`:
 //! - Variable-length PPK support (`32..=128` bytes, never silently truncating Base64/long PPKs).
-//! - Constant-time byte comparison (`ct_eq`) wired into `PpkSecret::verify_ppk_id`.
-//! - Compiler-resistant Drop zeroization via `[AtomicU8; N]` (`Ordering::SeqCst`) + `compiler_fence(SeqCst)`.
+//! - Constant-length, constant-time PPK_ID comparison (`ct_eq_padded`) wired into `PpkSecret::verify_ppk_id`.
+//! - Constant-time masked `copy_to` & `copy_to_fixed` across all `MAX_PPK_LEN` bytes (zero length leakage).
+//! - Compiler-resistant Drop zeroization of BOTH `bytes` & `ppk_id` via `[AtomicU8; N]` (`Ordering::SeqCst`) + `compiler_fence(SeqCst)`.
 //! - RFC 4303 §2.1 reserved SPI (`< 256`) rejection on `EspChildSa::install`.
 
 use core::hint::black_box;
-use core::sync::atomic::{compiler_fence, AtomicU8, Ordering};
+use core::sync::atomic::{compiler_fence, AtomicU8, AtomicUsize, Ordering};
 
-pub const MIN_PPK_LEN: usize = 32;  // 256-bit symmetric floor
-pub const MAX_PPK_LEN: usize = 128; // Supports 256-bit..1024-bit raw or Base64 RFC 8784 PPKs
+pub const MIN_PPK_LEN: usize = 32;     // 256-bit symmetric floor
+pub const MAX_PPK_LEN: usize = 128;    // Supports 256-bit..1024-bit raw or Base64 RFC 8784 PPKs
+pub const MAX_PPK_ID_LEN: usize = 64;  // Fixed padded PPK_ID slot eliminating length side-channel
 pub const MIN_VALID_ESP_SPI: u32 = 256; // RFC 4303 §2.1: SPIs 0..255 are reserved
 
-/// Constant-time byte-slice equality (XOR accumulator with black_box compiler barrier).
+/// Constant-time byte-slice equality without early return on length mismatch.
 #[inline(never)]
 pub fn ct_eq(a: &[u8], b: &[u8]) -> bool {
-    if a.len() != b.len() {
-        return false;
-    }
+    let mut acc: usize = a.len() ^ b.len();
+    let max_len = if a.len() > b.len() { a.len() } else { b.len() };
     let mut diff: u8 = 0;
     let mut i = 0;
-    while i < a.len() {
-        diff |= a[i] ^ b[i];
+    while i < max_len {
+        let av = a.get(i).copied().unwrap_or(0);
+        let bv = b.get(i).copied().unwrap_or(0);
+        diff |= av ^ bv;
         i += 1;
     }
-    black_box(diff) == 0
+    acc |= usize::from(diff);
+    black_box(acc) == 0
+}
+
+/// Constant-length padded PPK_ID equality (Scenarios #5/#6).
+///
+/// ALWAYS iterates across all `MAX_PPK_ID_LEN` (64) bytes with branchless masking and folds
+/// `stored_len ^ candidate.len()` into the accumulator — zero early return on length mismatch.
+#[inline(never)]
+pub fn ct_eq_padded(
+    stored: &[AtomicU8; MAX_PPK_ID_LEN],
+    stored_len: usize,
+    candidate: &[u8],
+) -> bool {
+    let mut acc: usize = stored_len ^ candidate.len();
+    acc |= usize::from(stored_len > MAX_PPK_ID_LEN);
+    acc |= usize::from(candidate.len() > MAX_PPK_ID_LEN);
+    let mut diff: u8 = 0;
+    let mut i = 0usize;
+    while i < MAX_PPK_ID_LEN {
+        let s_mask = 0u8.wrapping_sub(u8::from(i < stored_len));
+        let c_mask = 0u8.wrapping_sub(u8::from(i < candidate.len()));
+        let s_byte = stored[i].load(Ordering::Relaxed) & s_mask;
+        let c_byte = candidate.get(i).copied().unwrap_or(0) & c_mask;
+        diff |= s_byte ^ c_byte;
+        i += 1;
+    }
+    acc |= usize::from(diff);
+    black_box(acc) == 0
 }
 
 /// Constant-time check that a secret buffer is NOT all-zero across its ENTIRE length.
@@ -64,9 +95,9 @@ pub enum PpkError {
 /// Zeroize-on-Drop variable-length (32..=128 byte) RFC 8784 PPK holder for RunuX `security_keyring`.
 pub struct PpkSecret {
     bytes: [AtomicU8; MAX_PPK_LEN],
-    len: usize,
-    ppk_id: [u8; 64],
-    ppk_id_len: usize,
+    len: AtomicUsize,
+    ppk_id: [AtomicU8; MAX_PPK_ID_LEN],
+    ppk_id_len: AtomicUsize,
 }
 
 impl PpkSecret {
@@ -77,7 +108,7 @@ impl PpkSecret {
         if src.len() > MAX_PPK_LEN {
             return Err(PpkError::PpkTooLong);
         }
-        if ppk_id.is_empty() || ppk_id.len() > 64 {
+        if ppk_id.is_empty() || ppk_id.len() > MAX_PPK_ID_LEN {
             return Err(PpkError::PpkIdMismatch);
         }
         if !ct_is_nonzero(src) {
@@ -89,51 +120,89 @@ impl PpkSecret {
             bytes[i].store(src[i], Ordering::Relaxed);
             i += 1;
         }
-        let mut id_buf = [0u8; 64];
-        id_buf[..ppk_id.len()].copy_from_slice(ppk_id);
+        let id_buf = [const { AtomicU8::new(0) }; MAX_PPK_ID_LEN];
+        let mut j = 0;
+        while j < ppk_id.len() {
+            id_buf[j].store(ppk_id[j], Ordering::Relaxed);
+            j += 1;
+        }
         Ok(Self {
             bytes,
-            len: src.len(),
+            len: AtomicUsize::new(src.len()),
             ppk_id: id_buf,
-            ppk_id_len: ppk_id.len(),
+            ppk_id_len: AtomicUsize::new(ppk_id.len()),
         })
     }
 
     pub fn len(&self) -> usize {
-        self.len
+        self.len.load(Ordering::Relaxed)
     }
 
     pub fn is_empty(&self) -> bool {
-        self.len == 0
+        self.len() == 0
     }
 
-    /// Constant-time PPK_ID verification prior to RFC 8784 SK_d/SK_pi/SK_pr derivation.
+    /// Constant-time, constant-length PPK_ID verification prior to RFC 8784 SK_d/SK_pi/SK_pr derivation.
     pub fn verify_ppk_id(&self, received_id: &[u8]) -> Result<(), PpkError> {
-        if ct_eq(&self.ppk_id[..self.ppk_id_len], received_id) {
+        if ct_eq_padded(&self.ppk_id, self.ppk_id_len.load(Ordering::Relaxed), received_id) {
             Ok(())
         } else {
             Err(PpkError::PpkIdMismatch)
         }
     }
 
-    /// Copy the full secret into a caller-provided stack buffer (returns copied length).
-    pub fn copy_to(&self, dst: &mut [u8]) -> Result<usize, PpkError> {
-        if dst.len() < self.len {
-            return Err(PpkError::PpkTooLong);
-        }
-        let mut i = 0;
-        while i < self.len {
-            dst[i] = self.bytes[i].load(Ordering::Relaxed);
+    /// Copy secret into a fixed `MAX_PPK_LEN` buffer across all 128 iterations using branchless masking
+    /// (zeroes unused tail bytes and eliminates PPK-length timing leakage).
+    #[inline(never)]
+    pub fn copy_to_fixed(&self, dst: &mut [u8; MAX_PPK_LEN]) -> usize {
+        let cur_len = self.len.load(Ordering::Relaxed);
+        let mut i = 0usize;
+        while i < MAX_PPK_LEN {
+            let in_bounds = u8::from(i < cur_len);
+            let mask = 0u8.wrapping_sub(in_bounds);
+            dst[i] = self.bytes[i].load(Ordering::Relaxed) & mask;
             i += 1;
         }
-        Ok(self.len)
+        black_box(cur_len)
+    }
+
+    /// Copy the full secret into a caller-provided stack buffer (returns copied length).
+    /// Always loops across `0..MAX_PPK_LEN` with branchless masking to avoid PPK-length timing leakage.
+    #[inline(never)]
+    pub fn copy_to(&self, dst: &mut [u8]) -> Result<usize, PpkError> {
+        let cur_len = self.len.load(Ordering::Relaxed);
+        if dst.len() < cur_len {
+            return Err(PpkError::PpkTooLong);
+        }
+        let mut sink: u8 = 0;
+        let mut i = 0usize;
+        while i < MAX_PPK_LEN {
+            let in_bounds = u8::from(i < cur_len);
+            let mask = 0u8.wrapping_sub(in_bounds);
+            let val = self.bytes[i].load(Ordering::Relaxed);
+            if i < dst.len() {
+                dst[i] = (dst[i] & !mask) | (val & mask);
+            } else {
+                sink ^= val & mask;
+            }
+            i += 1;
+        }
+        let _ = black_box(sink);
+        Ok(cur_len)
+    }
+
+    fn zeroize_in_place(&mut self) {
+        zeroize_atomic_buf(&self.bytes);
+        zeroize_atomic_buf(&self.ppk_id);
+        self.len.store(0, Ordering::SeqCst);
+        self.ppk_id_len.store(0, Ordering::SeqCst);
+        compiler_fence(Ordering::SeqCst);
     }
 }
 
 impl Drop for PpkSecret {
     fn drop(&mut self) {
-        zeroize_atomic_buf(&self.bytes);
-        self.len = 0;
+        self.zeroize_in_place();
     }
 }
 
@@ -215,5 +284,61 @@ mod tests {
         zeroize_atomic_buf(&buf);
         assert_eq!(buf[0].load(Ordering::SeqCst), 0);
         assert_eq!(buf[1].load(Ordering::SeqCst), 0);
+    }
+
+    #[test]
+    fn constant_length_ppk_id_copy_to_fixed_and_full_drop_zeroize() {
+        // PPK_ID length validation (1..=64 bytes)
+        assert_eq!(PpkSecret::from_slice(&[0x5Au8; 32], b"").err(), Some(PpkError::PpkIdMismatch));
+        assert_eq!(PpkSecret::from_slice(&[0x5Au8; 32], &[0x42u8; 65]).err(), Some(PpkError::PpkIdMismatch));
+
+        // 4-byte ID vs 64-byte candidate, prefix+NUL, empty, and oversized candidate (>64B)
+        let mut sec = PpkSecret::from_slice(&[0x7Cu8; 48], b"abcd").unwrap();
+        assert!(sec.verify_ppk_id(b"abcd").is_ok());
+        assert_eq!(sec.verify_ppk_id(b"abcd\0").err(), Some(PpkError::PpkIdMismatch));
+        assert_eq!(sec.verify_ppk_id(b"").err(), Some(PpkError::PpkIdMismatch));
+        assert_eq!(sec.verify_ppk_id(&[b'a'; 64]).err(), Some(PpkError::PpkIdMismatch));
+        assert_eq!(sec.verify_ppk_id(&[b'a'; 100]).err(), Some(PpkError::PpkIdMismatch));
+
+        // Direct ct_eq_padded check ignoring dirty tail bytes beyond stored_len
+        let padded = [const { AtomicU8::new(0xEE) }; MAX_PPK_ID_LEN];
+        for (idx, &b) in b"edge".iter().enumerate() {
+            padded[idx].store(b, Ordering::Relaxed);
+        }
+        assert!(ct_eq_padded(&padded, 4, b"edge"));
+        assert!(!ct_eq_padded(&padded, 4, b"edge\xEE"));
+        assert!(!ct_eq_padded(&padded, 65, &[0xEEu8; 65]));
+
+        // Max 64-byte PPK_ID roundtrip
+        let max_id = [0x3Du8; MAX_PPK_ID_LEN];
+        let sec_max_id = PpkSecret::from_slice(&[0x11u8; MAX_PPK_LEN], &max_id).unwrap();
+        assert!(sec_max_id.verify_ppk_id(&max_id).is_ok());
+
+        // copy_to_fixed copies exact secret & zeroes unused tail [48..128]
+        let mut fixed_dst = [0xFFu8; MAX_PPK_LEN];
+        let copied = sec.copy_to_fixed(&mut fixed_dst);
+        assert_eq!(copied, 48);
+        assert_eq!(&fixed_dst[..48], &[0x7Cu8; 48]);
+        assert!(fixed_dst[48..].iter().all(|&b| b == 0));
+
+        // copy_to backward-compatibility across exact, oversized, and undersized slices
+        let mut exact_dst = [0u8; 48];
+        assert_eq!(sec.copy_to(&mut exact_dst), Ok(48));
+        assert_eq!(exact_dst, [0x7Cu8; 48]);
+
+        let mut wide_dst = [0xCCu8; 128];
+        assert_eq!(sec.copy_to(&mut wide_dst), Ok(48));
+        assert_eq!(&wide_dst[..48], &[0x7Cu8; 48]);
+        assert!(wide_dst[48..].iter().all(|&b| b == 0xCC));
+
+        let mut short_dst = [0u8; 47];
+        assert_eq!(sec.copy_to(&mut short_dst), Err(PpkError::PpkTooLong));
+
+        // Drop zeroization zeroes BOTH bytes AND ppk_id AND resets atomic lengths
+        sec.zeroize_in_place();
+        assert_eq!(sec.len(), 0);
+        assert_eq!(sec.ppk_id_len.load(Ordering::SeqCst), 0);
+        assert!(sec.bytes.iter().all(|a| a.load(Ordering::SeqCst) == 0));
+        assert!(sec.ppk_id.iter().all(|a| a.load(Ordering::SeqCst) == 0));
     }
 }

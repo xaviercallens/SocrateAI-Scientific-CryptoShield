@@ -26,6 +26,7 @@ def run_selftest() -> int:
     repo_root = _bootstrap_src()
     from socrate_crypto.attack_sim import run_all_attack_simulations
     from socrate_crypto.bn254_migration import audit_bn254_directory
+    from socrate_crypto.leak_resilience_loop import run_ten_scenario_leak_resilience_audit
     from socrate_crypto.patch_kit import generate_patch_kit, generate_wave2_patch_kit
     from socrate_crypto.runux_policy import generate_wave3_patch_kit
     from socrate_crypto.tls_pki_auditor import audit_config_directory
@@ -33,6 +34,9 @@ def run_selftest() -> int:
     sim = run_all_attack_simulations()
     assert sim["all_attacks_reproduced"], "Not all defensive attacks reproduced"
     assert sim["all_patches_verified"], "Not all Wave 1-3 patches defeated attacks"
+
+    leak_audit = run_ten_scenario_leak_resilience_audit(repo_root)
+    assert leak_audit["all_passed"], f"10-scenario leak audit failed: {leak_audit}"
 
     # Verify generated patch kits introduce ZERO CRITICAL/HIGH audit findings on non-policy configs
     with tempfile.TemporaryDirectory() as td:
@@ -81,6 +85,8 @@ def run_selftest() -> int:
                 "skill": "crypto-redteam-verifier",
                 "selftest": "PASS",
                 "attacks_reproduced_and_defeated": len(sim["simulations"]),
+                "leak_scenarios_verified": leak_audit["scenarios_passed"],
+                "leak_scenarios_total": leak_audit["scenarios_total"],
                 "patch_kit_self_audit_clean": True,
                 "lean4_zero_sorry_files_verified": lean_files_checked,
             },

@@ -720,6 +720,7 @@ def aggregate_crowd_reports_into_feed(
                 current_sha256=str(base_sum["feed_sha256"]),
                 expected_feed_id=str(base_sum["feed_id"]),
                 hmac_key=hmac_key,
+                allow_unsigned_downgrade=(hmac_key is None),
             )
 
     return {
@@ -732,6 +733,7 @@ def aggregate_crowd_reports_into_feed(
         "promoted_entry_ids": [e["id"] for e in promoted_entries],
         "below_quorum_fingerprints": below_quorum_fps,
         "feed_updated": write_receipt is not None,
+        "signature_rotation_required": bool(write_receipt is not None and hmac_key is None),
         "write_receipt": write_receipt,
         "candidate_sequence": updated_feed["sequence_number"] if updated_feed else base_sum["sequence_number"],
     }

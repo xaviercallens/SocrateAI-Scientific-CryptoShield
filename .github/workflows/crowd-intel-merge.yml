@@ -73,9 +73,9 @@ jobs:
           print("Flat crowd_reports/ hygiene check: PASS")
           PY
 
-      - name: Verify sealed community threat feed & open JEPA-Sec weights
+      - name: Verify sealed & signed community threat feed + open JEPA-Sec weights
         run: |
-          PYTHONPATH=src python3 -m socrate_crypto.cli threat-feed --feed feeds/cryptoshield_threat_feed_v1.json --verify
+          PYTHONPATH=src python3 -m socrate_crypto.cli threat-feed --feed feeds/cryptoshield_threat_feed_v1.json --verify --require-signed
           PYTHONPATH=src python3 -m socrate_crypto.cli jepa-sec --weights models/jepa_sec_micro_open_weights_v1.json
 
       - name: Validate community crowd_reports (Zero-PII, SHA-256 & Byzantine Quorum Dry-Run)

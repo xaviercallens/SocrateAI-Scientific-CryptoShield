@@ -6,7 +6,7 @@ Zero-dependency (Python 3.11 stdlib) hardened web interface designed for small b
   2. Scan their repository/configs (strictly read-only inside `--scan-dir`) for Plan B
      `B1`–`B5` risks, Chrome 164 (Mar 15, 2027) P-256 CA exposure, and dry-run patch diffs.
   3. Match any cryptographic standard / OID / TLS-IKE-JWS-SSH token or CycloneDX 1.6 CBOM
-     against the 42-profile Plan B & CNSA 2.0 / PQC migration matrix.
+     against the 43-profile Plan B & CNSA 2.0 / PQC migration matrix.
   4. Review and apply verified Threat-Intelligence Feed updates (leaks, AI/math discoveries,
      and new wire-attack signatures) with SHA-256 integrity, optional HMAC-SHA384, and
      monotonic anti-rollback protection.
@@ -35,13 +35,14 @@ import urllib.parse
 from http import HTTPStatus
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
-from typing import Any, Dict, FrozenSet, List, Optional, Sequence, Tuple
+from typing import Any, Dict, FrozenSet, List, Optional, Sequence, Tuple, Union
 
 from .crowd_intel import build_github_issue_share_bundle, build_sanitized_attack_report
 from .industry_plan_b import generate_industry_remediation_plan
 from .jepa_sec_gwaya import JepaSecTinyEngine, list_open_weights_models
 from .mini_cirg import analyze_firewall_telemetry_anomalies
 from .risk_engine import rank_all_curves
+from .secure_mem import ZeroizingSecretBuf, disable_core_dumps
 from .standard_matcher import (
     match_cbom_to_plan_b,
     match_standard_algorithm,
@@ -100,8 +101,8 @@ class ShieldState:
         scan_dir: Optional[Path] = None,
         telemetry_log: Optional[Path] = None,
         feed_path: Optional[Path] = None,
-        hmac_key: Optional[bytes] = None,
-        auth_token: Optional[str] = None,
+        hmac_key: Optional[Union[bytes, bytearray, ZeroizingSecretBuf]] = None,
+        auth_token: Optional[Union[str, ZeroizingSecretBuf]] = None,
     ) -> None:
         self._lock = threading.Lock()
         self._scan_lock = threading.Lock()
@@ -112,8 +113,20 @@ class ShieldState:
             raise ValueError(f"Refusing symlink feed_path: {feed_path.name}")
         self.telemetry_log = telemetry_log
         self.feed_path = feed_path
-        self.hmac_key = hmac_key
-        self.auth_token = auth_token
+        if hmac_key is not None or auth_token is not None:
+            disable_core_dumps()
+        if isinstance(hmac_key, ZeroizingSecretBuf):
+            self._hmac_buf: Optional[ZeroizingSecretBuf] = ZeroizingSecretBuf(bytearray(hmac_key.view()), take_ownership=True)
+        elif isinstance(hmac_key, (bytes, bytearray)):
+            self._hmac_buf = ZeroizingSecretBuf.from_bytes(hmac_key)
+        else:
+            self._hmac_buf = None
+        if isinstance(auth_token, ZeroizingSecretBuf):
+            self._auth_buf: Optional[ZeroizingSecretBuf] = ZeroizingSecretBuf(bytearray(auth_token.view()), take_ownership=True)
+        elif isinstance(auth_token, str):
+            self._auth_buf = ZeroizingSecretBuf(bytearray(auth_token, "utf-8"), take_ownership=True)
+        else:
+            self._auth_buf = None
         self._cached_scan: Optional[Dict[str, Any]] = None
         self._jepa_engine = JepaSecTinyEngine()
         # C1: Per-instance high-entropy anonymous reporter seed (never shared globally across shields)
@@ -121,14 +134,32 @@ class ShieldState:
         self._node_reporter_seed = _secrets.token_hex(16)
 
         if self.feed_path is not None and self.feed_path.exists():
-            self._feed_doc, self._feed_summary = load_threat_feed(self.feed_path, hmac_key=self.hmac_key)
+            self._feed_doc, self._feed_summary = load_threat_feed(self.feed_path, hmac_key=self._hmac_buf)
         else:
-            if self.hmac_key is not None:
+            if self._hmac_buf is not None:
                 raise ValueError(
                     "Operator HMAC key is configured, but --feed file does not exist; refusing unsigned built-in fallback"
                 )
             self._feed_doc = build_default_threat_feed()
             _, self._feed_summary = load_threat_feed(None)
+
+    def has_auth_token(self) -> bool:
+        return self._auth_buf is not None
+
+    def verify_bearer_token(self, supplied: str) -> bool:
+        if self._auth_buf is None:
+            return True
+        with ZeroizingSecretBuf(bytearray(supplied, "utf-8"), take_ownership=True) as cand:
+            return self._auth_buf.ct_equals(cand)
+
+    def close(self) -> None:
+        if self._hmac_buf is not None:
+            self._hmac_buf.wipe()
+        if self._auth_buf is not None:
+            self._auth_buf.wipe()
+
+    def __del__(self) -> None:
+        self.close()
 
     def get_feed(self) -> Tuple[Dict[str, Any], Dict[str, Any]]:
         with self._lock:
@@ -141,13 +172,18 @@ class ShieldState:
             cur_fid = str(self._feed_summary["feed_id"])
 
             if self.feed_path is None:
+                cur_signed = bool(self._feed_summary.get("asymmetric_sig_verified"))
                 summary = verify_threat_feed(
                     incoming_doc,
                     current_sequence=cur_seq,
                     current_sha256=cur_sha,
                     expected_feed_id=cur_fid,
-                    hmac_key=self.hmac_key,
+                    hmac_key=self._hmac_buf,
                 )
+                if cur_signed and not summary["signature_authenticated"]:
+                    raise ValueError(
+                        "Anti-downgrade violation: refusing to replace an ECDSA-P384 signed in-memory threat feed with an unsigned feed"
+                    )
                 self._feed_doc = dict(incoming_doc)
                 self._feed_summary = summary
                 return {
@@ -165,9 +201,9 @@ class ShieldState:
                 min_sequence=cur_seq,
                 current_sha256=cur_sha,
                 expected_feed_id=cur_fid,
-                hmac_key=self.hmac_key,
+                hmac_key=self._hmac_buf,
             )
-            self._feed_doc, self._feed_summary = load_threat_feed(self.feed_path, hmac_key=self.hmac_key)
+            self._feed_doc, self._feed_summary = load_threat_feed(self.feed_path, hmac_key=self._hmac_buf)
             receipt["persisted"] = True
             return receipt
 
@@ -364,7 +400,7 @@ INDEX_HTML = """<!DOCTYPE html>
     <section id="panel-scanner" class="panel">
       <div class="two-col">
         <div class="card">
-          <h2 id="h-std-lookup">Instant Standard Algorithm &amp; OID Matcher (42 Profiles)</h2>
+          <h2 id="h-std-lookup">Instant Standard Algorithm &amp; OID Matcher (43 Profiles)</h2>
           <p class="muted small" id="p-std-help">Query any algorithm, OID, TLS/IKE hex, JWS alg, or SSH token (e.g., prime256v1, 0x0017, BN254, RS256, 0xC030, X25519MLKEM768).</p>
           <div class="input-row">
             <input id="std-query" type="text" placeholder="e.g. 1.2.840.10045.3.1.7 or BN254 or 0xC030" autocomplete="off">
@@ -458,13 +494,13 @@ INDEX_HTML = """<!DOCTYPE html>
           <div class="deploy-step">
             <h3>2. Zero-Dependency Local Quickstart</h3>
             <pre class="code">bash deploy/shield_quickstart.sh --scan-dir /path/to/your/project
-# Opens http://127.0.0.1:8484 with live scan + 42-profile matcher</pre>
+# Opens http://127.0.0.1:8484 with live scan + 43-profile matcher</pre>
           </div>
           <div class="deploy-step">
-            <h3>3. Automatic Threat-Feed Updates (CLI / Cron)</h3>
-            <pre class="code">PYTHONPATH=src python3 -m socrate_crypto.cli threat-feed --verify
-PYTHONPATH=src python3 -m socrate_crypto.cli threat-feed --apply new_feed.json
-PYTHONPATH=src python3 -m socrate_crypto.cli threat-feed --fetch-url https://raw.githubusercontent.com/xaviercallens/SocrateAI-Scientific-CryptoShield/main/feeds/cryptoshield_threat_feed_v1.json</pre>
+            <h3>3. Automatic Signed Threat-Feed Updates (CLI / Cron)</h3>
+            <pre class="code">PYTHONPATH=src python3 -m socrate_crypto.cli threat-feed --verify --require-signed
+PYTHONPATH=src python3 -m socrate_crypto.cli threat-feed --apply new_feed.json --require-signed
+PYTHONPATH=src python3 -m socrate_crypto.cli threat-feed --fetch-url https://raw.githubusercontent.com/xaviercallens/SocrateAI-Scientific-CryptoShield/main/feeds/cryptoshield_threat_feed_v1.json --require-signed</pre>
           </div>
           <div class="deploy-step">
             <h3>4. GitHub Actions Fail-Closed CI Gate (SARIF 2.1.0)</h3>
@@ -623,7 +659,7 @@ const I18N = {
     wireAlerts: "Correlated Firewall Alerts (runux-crypto-fw)",
     recentEvents: "Recent Wire Telemetry Events",
     curveRisks: "Top Elliptic Curve Decryption Risk Ranking",
-    stdLookup: "Instant Standard Algorithm & OID Matcher (42 Profiles)",
+    stdLookup: "Instant Standard Algorithm & OID Matcher (43 Profiles)",
     cbomCheck: "CycloneDX 1.6 CBOM Checker",
     repoScan: "Workspace Plan B Diagnosis (Read-Only)",
     feedTitle: "Updatable Threat-Intel Feed (Leaks, AI Discoveries & Wire Attacks)",
@@ -644,7 +680,7 @@ const I18N = {
     wireAlerts: "Alertes Pare-feu Corrélées (runux-crypto-fw)",
     recentEvents: "Derniers Événements Réseau (Télémétrie)",
     curveRisks: "Classement des Courbes Elliptiques à Risque",
-    stdLookup: "Matcher Instantané d'Algorithmes Standards & OID (42 Profils)",
+    stdLookup: "Matcher Instantané d'Algorithmes Standards & OID (43 Profils)",
     cbomCheck: "Analyseur CBOM CycloneDX 1.6",
     repoScan: "Diagnostic Plan B du Projet (Lecture Seule)",
     feedTitle: "Flux de Menaces Dynamique (Leaks, Découvertes IA & Attaques)",
@@ -1105,12 +1141,26 @@ document.addEventListener("DOMContentLoaded", () => {
 
 
 class _BoundedThreadingHTTPServer(ThreadingHTTPServer):
-    """ThreadingHTTPServer with hard concurrency semaphore to resist Slowloris/thread exhaustion."""
+    """ThreadingHTTPServer with hard concurrency semaphore & automatic secret zeroization on close."""
 
-    def __init__(self, server_address: Tuple[str, int], handler_cls: type, max_conns: int = MAX_CONCURRENT_HTTP_CONNS) -> None:
+    def __init__(
+        self,
+        server_address: Tuple[str, int],
+        handler_cls: type,
+        max_conns: int = MAX_CONCURRENT_HTTP_CONNS,
+        shield_state: Optional[ShieldState] = None,
+    ) -> None:
         self._conn_sem = threading.BoundedSemaphore(max_conns)
+        self._shield_state = shield_state
         super().__init__(server_address, handler_cls)
         self.daemon_threads = True
+
+    def server_close(self) -> None:
+        try:
+            super().server_close()
+        finally:
+            if self._shield_state is not None:
+                self._shield_state.close()
 
     def process_request(self, request: Any, client_address: Any) -> None:
         if not self._conn_sem.acquire(blocking=False):
@@ -1158,8 +1208,8 @@ def create_shield_http_server(
     scan_dir: Optional[Path] = None,
     telemetry_log: Optional[Path] = None,
     feed_path: Optional[Path] = None,
-    hmac_key: Optional[bytes] = None,
-    auth_token: Optional[str] = None,
+    hmac_key: Optional[Union[bytes, bytearray, ZeroizingSecretBuf]] = None,
+    auth_token: Optional[Union[str, ZeroizingSecretBuf]] = None,
     allowed_hosts: Optional[Sequence[str]] = None,
 ) -> ThreadingHTTPServer:
     """Create a hardened ThreadingHTTPServer for the CryptoShield Web GUI."""
@@ -1170,7 +1220,11 @@ def create_shield_http_server(
 
     # H5: Fail closed on ANY supplied auth_token (even on loopback) if < 24 chars or whitespace-padded!
     if auth_token is not None:
-        if not isinstance(auth_token, str) or len(auth_token) < 24 or auth_token != auth_token.strip():
+        if isinstance(auth_token, ZeroizingSecretBuf):
+            with auth_token.view() as mv:
+                if len(mv) < 24 or mv[0:1].tobytes().isspace() or mv[-1:].tobytes().isspace():
+                    raise ValueError("auth_token must be >= 24 bytes with no leading/trailing whitespace")
+        elif not isinstance(auth_token, str) or len(auth_token) < 24 or auth_token != auth_token.strip():
             raise ValueError("auth_token must be a >= 24-char string with no leading/trailing whitespace")
     elif not _is_loopback_host(host):
         raise ValueError(
@@ -1243,14 +1297,14 @@ def create_shield_http_server(
             if (self.headers.get("Sec-Fetch-Site") or "").strip().lower() == "cross-site":
                 self._send_json(HTTPStatus.FORBIDDEN, {"error": "Cross-site API request rejected"})
                 return False
-            if state.auth_token is None:
+            if not state.has_auth_token():
                 return True
             hdr = self.headers.get("Authorization", "")
             if not hdr.startswith("Bearer "):
                 self._send_json(HTTPStatus.UNAUTHORIZED, {"error": "Missing Bearer authorization token"})
                 return False
             supplied = hdr[len("Bearer ") :]
-            if not hmac.compare_digest(supplied, state.auth_token):
+            if not state.verify_bearer_token(supplied):
                 self._send_json(HTTPStatus.FORBIDDEN, {"error": "Invalid authorization token"})
                 return False
             return True
@@ -1398,7 +1452,7 @@ def create_shield_http_server(
 
             self._send_json(HTTPStatus.NOT_FOUND, {"error": "Not found"})
 
-    srv = _BoundedThreadingHTTPServer((host, port), CryptoShieldHandler)
+    srv = _BoundedThreadingHTTPServer((host, port), CryptoShieldHandler, shield_state=state)
     actual_host, actual_port = srv.server_address[:2]
     allowed_host_holder[0] = _build_allowed_hosts(str(actual_host), int(actual_port), extra_hosts=allowed_hosts)
     return srv

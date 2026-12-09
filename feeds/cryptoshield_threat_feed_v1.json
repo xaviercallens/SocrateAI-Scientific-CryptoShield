@@ -1,8 +1,8 @@
 {
   "schema_version": "1.0",
   "feed_id": "socrateai-cryptoshield-community-feed",
-  "sequence_number": 2026120901,
-  "published_utc": "2026-12-09T07:05:00Z",
+  "sequence_number": 2026120902,
+  "published_utc": "2026-12-09T09:30:00Z",
   "publisher": "SocrateAI-Scientific-CryptoShield (Open Source)",
   "description": "Continuously updatable cryptographic risk, leak, AI-cryptanalysis, and wire-attack feed for small businesses and open-source projects. Epistemically separated.",
   "entries": [
@@ -244,7 +244,57 @@
         "IETF RFC 10024",
         "NIST IR 8547"
       ]
+    },
+    {
+      "id": "CS-LEAK-2026-009",
+      "category": "LEAK_OR_BREACH",
+      "epistemic_tier": "OFFICIAL_POLICY",
+      "severity": "CRITICAL",
+      "plan_b_workstream": "B1",
+      "title": "HNDL Hybrid PQC Default & AES-256-GCM-SIV Snapshot Nonce-Reuse Safety",
+      "summary": "Classical-only TLS 1.3 key agreement exposes sessions to Harvest-Now-Decrypt-Later capture, while VM/container snapshot rollbacks on AES-256-GCM risk nonce reuse enabling universal GF(2^128) GHASH Forbidden Attacks.",
+      "affected_standards": [
+        "AES-256-GCM",
+        "AES-256-GCM-SIV",
+        "RFC10024-X25519MLKEM768",
+        "CNSA2-MLKEM1024-MLDSA87"
+      ],
+      "firewall_drop_reasons": [
+        "ForbiddenLegacyGroup",
+        "DisallowedGroupOrMissingAllowlist"
+      ],
+      "recommended_action": "Keep `runux-crypto-fw` hybrid PQC enforcement enabled (`require_hybrid_pqc: true`), adopt AES-256-GCM-SIV (RFC 8452) or post-restore key rotation on snapshot-capable hosts, and verify live upstream chains via `audit_live_upstream_tls_cert`.",
+      "references": [
+        "IETF RFC 8452 (AES-GCM-SIV)",
+        "IETF RFC 10024",
+        "NIST SP 800-38D"
+      ]
+    },
+    {
+      "id": "CS-LEAK-2026-012",
+      "category": "LEAK_OR_BREACH",
+      "epistemic_tier": "OFFICIAL_POLICY",
+      "severity": "HIGH",
+      "plan_b_workstream": "B4",
+      "title": "Hedged ECDSA (FIPS 186-5) & Asymmetric JWT Verifier Blast-Radius Isolation",
+      "summary": "Partial-nonce timing leaks enable HNP lattice key recovery, pure deterministic RFC 6979 is exposed to single-fault glitches, and sharing HS384/HS512 secrets across multiple verifier services lets any compromised verifier forge Admin JWTs.",
+      "affected_standards": [
+        "NIST-P384",
+        "secp256k1",
+        "JWS-HS384-HS512",
+        "CNSA2-MLKEM1024-MLDSA87"
+      ],
+      "firewall_drop_reasons": [],
+      "recommended_action": "Mandate FIPS 186-5 Hedged ECDSA (RFC 6979 + fresh CSPRNG + constant-time ladder + post-sign self-verify) and isolate verifiers with asymmetric ES384 (Hedged) or ML-DSA-87 instead of multi-service HS384/HS512.",
+      "references": [
+        "NIST FIPS 186-5",
+        "RFC 7518 / RFC 8725",
+        "NIST FIPS 204 (ML-DSA-87)"
+      ]
     }
   ],
-  "feed_sha256": "ce50c71cfe3a847069b2f08b28564df5dda79e06677b125c822fb65acbb69674"
+  "feed_sha256": "b1ea726e81279842545f41fadb87887d735f9b0b2c14d4439b4168f39c656b8d",
+  "feed_sig_alg": "ECDSA-P384-SHA384",
+  "feed_signer_key_id": "socrateai-feed-p384-2026",
+  "feed_signature_b64": "MGYCMQC/9A3qaKqNk4qe2aR/IhExAdhur5Lr1Uu+//TURtwnkEH/BEMk5zPobYvDsLlBuDgCMQCe49S73AkSoEpzF5/hvuSoR1KWNYL8iLT+Y/vdDhaocB+EbtP6pQckAAv7B5ofhbM="
 }

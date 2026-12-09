@@ -59,6 +59,9 @@ def _collect_artifact_digests(repo_root: Path) -> Dict[str, str]:
         "deliverables/v1.0.0/global_press_and_disclosure_kit.md",
         "scripts/backup_fast_restart.sh",
         "scripts/restore_fast_restart.sh",
+        "src/socrate_crypto/leak_resilience_loop.py",
+        "src/socrate_crypto/secure_mem.py",
+        "feeds/cryptoshield_threat_feed_v1.json",
     ]
     digests: Dict[str, str] = {}
     for rel in rel_paths:
@@ -187,12 +190,32 @@ def run_v1_dress_rehearsal(
 
     # 8. Deterministic SHA-256 Digest Manifest
     digests = _collect_artifact_digests(repo_root)
-    p8_ok = len(digests) == 18
+    p8_ok = len(digests) == 21
     pillars.append({
         "pillar": "8_artifact_sha256_integrity_manifest",
         "epistemic_tag": "VERIFIED_MATH",
         "passed": p8_ok,
-        "summary": f"{len(digests)}/18 core Lean/Rust/SDK/v1.0.0 artifacts hashed with SHA-256",
+        "summary": f"{len(digests)}/21 core Lean/Rust/SDK/v1.6.0-leak-shield artifacts hashed with SHA-256",
+    })
+
+    # 9. 10-Scenario Adversarial Cryptographic Leak-Resilience Gate & Pinned Signed Threat Feed
+    from .leak_resilience_loop import run_ten_scenario_leak_resilience_audit
+    from .threat_feed import load_threat_feed
+
+    leak_res = run_ten_scenario_leak_resilience_audit(repo_root)
+    _, feed_sum = load_threat_feed(
+        repo_root / "feeds/cryptoshield_threat_feed_v1.json",
+        require_signed=True,
+    )
+    p9_ok = bool(leak_res.get("all_passed") and feed_sum.get("asymmetric_sig_verified"))
+    pillars.append({
+        "pillar": "9_ten_scenario_leak_resilience_and_signed_feed",
+        "epistemic_tag": "VERIFIED_MATH",
+        "passed": p9_ok,
+        "summary": (
+            f"{leak_res['scenarios_passed']}/{leak_res['scenarios_total']} adversarial leak scenarios PASS; "
+            f"threat feed seq #{feed_sum['sequence_number']} ECDSA-P384 verified"
+        ),
     })
 
     all_passed = all(p["passed"] for p in pillars)

@@ -33,8 +33,13 @@ if [[ ! -f "$ARCHIVE" ]]; then
   exit 1
 fi
 
-if [[ -e "$DEST" ]]; then
-  echo "ERROR: Destination already exists (refusing to overwrite): $DEST" >&2
+# Normalize ALL trailing slashes so `-L "$DEST"` catches dangling symlinks passed as `--dest /tmp/sym//`
+while [[ "$DEST" == */ && "$DEST" != "/" ]]; do
+  DEST="${DEST%/}"
+done
+
+if [[ -e "$DEST" || -L "$DEST" ]]; then
+  echo "ERROR: Destination already exists or is a symlink (refusing to overwrite): $DEST" >&2
   exit 1
 fi
 
@@ -123,6 +128,34 @@ if [[ -e "$BUNDLE_ROOT/bin/runux-crypto-fw" ]]; then
   cp "$BUNDLE_ROOT/bin/runux-crypto-fw" "$DEST/patches/wave3/runux_kernel/target/release/runux-crypto-fw"
   chmod 0755 "$DEST/patches/wave3/runux_kernel/target/release/runux-crypto-fw"
 fi
+
+echo "[5b] Writing Scenario #4 post-snapshot key/nonce rotation guard sentinel (requires operator/HSM key & AEAD nonce epoch rotation)..."
+SENTINEL_FILE="$DEST/.cryptoshield_post_restore_reseed.json"
+RESTORE_NONCE_HEX="$(python3 -c 'import secrets; print(secrets.token_hex(32))')"
+RESTORE_UTC="$(date -u +%Y-%m-%dT%H:%M:%SZ)"
+python3 - <<'PY' "$SENTINEL_FILE" "$RESTORE_UTC" "$RESTORE_NONCE_HEX"
+import json, os, sys
+
+out_path, utc_ts, nonce_hex = sys.argv[1], sys.argv[2], sys.argv[3]
+doc = {
+    "status": "POST_RESTORE_ROTATION_REQUIRED",
+    "scenario": "Scenario #4 Snapshot/VM-Clone Nonce & State Reuse Guard",
+    "restored_utc": utc_ts,
+    "restore_sentinel_nonce_hex": nonce_hex,
+    "warning": (
+        "Never reuse prior AES-256-GCM nonces, LMS/XMSS stateful indices, or ephemeral "
+        "session keys from a restored snapshot — rotate AEAD keys or prefer AES-256-GCM-SIV (RFC 8452), "
+        "then remove this sentinel file to clear the gwaya-gate/auditor block."
+    ),
+}
+flags = os.O_WRONLY | os.O_CREAT | os.O_EXCL | getattr(os, "O_NOFOLLOW", 0)
+fd = os.open(out_path, flags, 0o600)
+with os.fdopen(fd, "w", encoding="utf-8") as fh:
+    json.dump(doc, fh, indent=2)
+    fh.write("\n")
+PY
+echo "  POST_RESTORE_ROTATION_REQUIRED -> $SENTINEL_FILE"
+echo "  WARNING (Scenario #4 Snapshot-Reuse Warning): Never reuse prior AES-256-GCM nonces, LMS/XMSS stateful indices, or ephemeral session keys from a restored snapshot — rotate AEAD keys or prefer AES-256-GCM-SIV (RFC 8452)!"
 
 echo "FAST_RESTART_RESTORE: PASS -> $DEST"
 echo "Next: cd '$DEST' && PYTHONPATH=src python3 examples/community_quickstart_demo.py"
