@@ -700,7 +700,8 @@ if [[ ! -f "$PSK_FILE" || -L "$PSK_FILE" ]]; then
   exit 1
 fi
 
-PERM="$(stat -c '%a' "$PSK_FILE")"
+# GNU coreutils `stat -c '%a'` (Linux) with BSD `stat -f '%Lp'` (macOS/*BSD) fallback
+PERM="$(stat -c '%a' "$PSK_FILE" 2>/dev/null || stat -f '%Lp' "$PSK_FILE")"
 if [[ "$PERM" != "600" && "$PERM" != "400" ]]; then
   echo "ERROR: Refusing PSK file with insecure permissions ($PERM); require 600 or 400" >&2
   exit 1
