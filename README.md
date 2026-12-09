@@ -53,6 +53,10 @@ Choose the deployment path that fits your team — **no enterprise license, no v
 ### Quickstart Commands
 
 ```bash
+# Step 0 — One-Command Environment Preflight (Python, OpenSSL ML-KEM, Docker, Rust, Ports, Signed Feed)
+PYTHONPATH=src python3 -m socrate_crypto.cli doctor
+# (Machine-readable JSON: `PYTHONPATH=src python3 -m socrate_crypto.cli doctor --json`)
+
 # Option A — Launch the Turnkey Web GUI locally (zero pip dependencies!)
 bash deploy/shield_quickstart.sh --scan-dir .
 # -> Open http://127.0.0.1:8484 (FR/EN toggle, strict CSP, loopback-only by default)

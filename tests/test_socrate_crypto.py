@@ -4190,7 +4190,7 @@ class TestUserRexAndHourlyLoopV230(unittest.TestCase):
         tri = triage_rex_backlog(repo_backlog)
         self.assertEqual(tri["epistemic_tag"], "COMMUNITY_TELEMETRY")
         self.assertGreaterEqual(tri["resolved_count"], 3)
-        self.assertGreaterEqual(tri["open_count"], 2)
+        self.assertGreaterEqual(tri["open_count"], 1)
         self.assertIsNotNone(tri["next_recommended_item"])
 
         # 2. Zero-PII & secret-leak rejection on all adversarial inputs
@@ -4793,12 +4793,11 @@ class TestRex004DataTierTls13PostgreSqlRedisKafka(unittest.TestCase):
         from socrate_crypto.tls_pki_auditor import audit_config_directory
         from socrate_crypto.user_rex import build_default_rex_backlog, load_rex_backlog
 
-        # 1. REX-004 RESOLVED in both tracked SHA-256 backlog and default backlog seed; REX-005 & REX-006 remain OPEN
+        # 1. REX-004 RESOLVED in both tracked SHA-256 backlog and default backlog seed; REX-006 remains OPEN
         for bl in (load_rex_backlog(ROOT / "reports/user_rex_backlog.json"), build_default_rex_backlog()):
             by_id = {it["rex_id"]: it for it in bl["items"]}
             self.assertEqual(by_id["REX-004"]["status"], "RESOLVED")
             self.assertEqual(by_id["REX-004"]["resolved_in_tag"], "v2.5.0-rex004-data-tier-tls13")
-            self.assertEqual(by_id["REX-005"]["status"], "OPEN")
             self.assertEqual(by_id["REX-006"]["status"], "OPEN")
 
         with tempfile.TemporaryDirectory() as td:
@@ -5078,6 +5077,413 @@ class TestRex004DataTierTls13PostgreSqlRedisKafka(unittest.TestCase):
             y_diff = yaml_plan["dry_run_patch_diffs"][0]["unified_diff"]
             self.assertIn("+ssl.endpoint.identification.algorithm: HTTPS", y_diff)
             self.assertIn("+listener.name.ext.ssl.endpoint.identification.algorithm: HTTPS # disabled in dev", y_diff)
+
+
+class TestRex005DoctorPreflight(unittest.TestCase):
+    """REX-005 (v2.6.0): One-Command `socrate-crypto doctor` Environment Preflight & Cached Shield GUI `/api/doctor`."""
+
+    def test_doctor_live_mocked_matrix_security_sanitization_cli_and_gui(self) -> None:
+        import http.client
+        import socket
+        import threading
+        from socrate_crypto.cli import main as cli_main
+        from socrate_crypto.doctor import (
+            format_doctor_text,
+            parse_port_csv,
+            run_environment_doctor,
+            sanitize_doctor_text,
+        )
+        from socrate_crypto.shield_gui import create_shield_http_server
+        from socrate_crypto.user_rex import build_default_rex_backlog, load_rex_backlog, triage_rex_backlog
+
+        # 1. REX-005 RESOLVED in both tracked SHA-256 backlog and default seed; REX-006 is now #1 OPEN
+        for bl in (load_rex_backlog(ROOT / "reports/user_rex_backlog.json"), build_default_rex_backlog()):
+            by_id = {it["rex_id"]: it for it in bl["items"]}
+            self.assertEqual(by_id["REX-005"]["status"], "RESOLVED")
+            self.assertEqual(by_id["REX-005"]["resolved_in_tag"], "v2.6.0-rex005-doctor-preflight")
+            self.assertEqual(by_id["REX-006"]["status"], "OPEN")
+        tri = triage_rex_backlog(load_rex_backlog(ROOT / "reports/user_rex_backlog.json"))
+        self.assertEqual(tri["next_recommended_item"]["rex_id"], "REX-006")
+
+        # 2. Live repo preflight + zero host-path leakage in both JSON & text outputs
+        live = run_environment_doctor(repo_root=ROOT, tcp_ports=(), udp_ports=())
+        self.assertEqual(live["epistemic_tag"], "LOCAL_ENVIRONMENT_PREFLIGHT")
+        self.assertTrue(live["ready_for_local_shield"])
+        self.assertEqual(live["summary"]["required_fail_count"], 0)
+        self.assertEqual(live["summary"]["total_checks"], 9)
+        live_json = json.dumps(live)
+        live_txt = format_doctor_text(live)
+        for blob in (live_json, live_txt):
+            self.assertNotIn("/home/", blob)
+            self.assertNotIn("/Users/", blob)
+
+        # 3. Mocked full-READY matrix (OpenSSL 3.5+ ML-KEM, Docker+Compose+daemon, Rust, Lean 4, free ports)
+        def _fake_bin_all(name: str, _fb: object = None):
+            return f"/usr/bin/{name}", "PATH"
+
+        def _fake_cmd_ready(argv, _timeout):
+            cmd = Path(argv[0]).name
+            if cmd == "openssl":
+                if argv[1:] == ["version"]:
+                    return 0, "OpenSSL 3.5.0 8 Apr 2025\n", ""
+                if "-kem-algorithms" in argv:
+                    return 0, "  { ML-KEM-768, ML-KEM-1024 } @ default\n", ""
+                if "-tls-groups" in argv:
+                    return 0, "X25519MLKEM768:SecP384r1MLKEM1024:secp384r1\n", ""
+            if cmd == "docker":
+                if argv[1:] == ["--version"]:
+                    return 0, "Docker version 27.3.1\n", ""
+                if argv[1:] == ["compose", "version"]:
+                    return 0, "Docker Compose version v2.29.7\n", ""
+                if argv[1] == "info":
+                    return 0, "27.3.1\n", ""
+            if cmd == "cargo":
+                return 0, "cargo 1.85.0\n", ""
+            if cmd == "rustc":
+                return 0, "rustc 1.85.0\n", ""
+            if cmd == "lean":
+                return 0, "Lean (version 4.36.0)\n", ""
+            return 1, "", "unknown"
+
+        ready_rep = run_environment_doctor(
+            repo_root=ROOT,
+            tcp_ports=(8484, 8443),
+            udp_ports=(8500,),
+            cmd_runner=_fake_cmd_ready,
+            port_prober=lambda _p, _proto: (True, "available"),
+            binary_finder=_fake_bin_all,
+        )
+        self.assertEqual(ready_rep["overall_status"], "READY")
+        self.assertEqual(ready_rep["summary"]["warn_count"], 0)
+        self.assertEqual(ready_rep["summary"]["fail_count"], 0)
+
+        # 4. Mocked EOL OpenSSL 1.1.1 -> FAIL; LibreSSL 3.8 -> WARN (never misclassified as OpenSSL 3.5!)
+        def _fake_cmd_eol(argv, _timeout):
+            if Path(argv[0]).name == "openssl" and argv[1:] == ["version"]:
+                return 0, "OpenSSL 1.1.1w 11 Sep 2023\n", ""
+            return _fake_cmd_ready(argv, _timeout)
+
+        eol_rep = run_environment_doctor(
+            repo_root=ROOT,
+            tcp_ports=(),
+            udp_ports=(),
+            cmd_runner=_fake_cmd_eol,
+            binary_finder=_fake_bin_all,
+        )
+        self.assertEqual(eol_rep["overall_status"], "FAIL")
+        self.assertFalse(eol_rep["ready_for_local_shield"])
+
+        def _fake_cmd_libressl(argv, _timeout):
+            if Path(argv[0]).name == "openssl":
+                if argv[1:] == ["version"]:
+                    return 0, "LibreSSL 3.8.2\n", ""
+                return 1, "", "unsupported"
+            return _fake_cmd_ready(argv, _timeout)
+
+        libre_rep = run_environment_doctor(
+            repo_root=ROOT,
+            tcp_ports=(),
+            udp_ports=(),
+            cmd_runner=_fake_cmd_libressl,
+            binary_finder=_fake_bin_all,
+        )
+        ossl_chk = next(c for c in libre_rep["checks"] if c["id"] == "openssl_tls_and_mlkem")
+        self.assertEqual(ossl_chk["status"], "WARN")
+        self.assertFalse(ossl_chk["details"]["mlkem_supported"])
+
+        # 5. Real occupied loopback TCP port detection + sanitization + port CSV validation + symlink refusal
+        busy_sock = socket.socket(socket.AF_INET, socket.SOCK_STREAM)
+        try:
+            busy_sock.bind(("127.0.0.1", 0))
+            busy_sock.listen(1)
+            busy_port = busy_sock.getsockname()[1]
+            port_rep = run_environment_doctor(
+                repo_root=ROOT,
+                tcp_ports=(busy_port,),
+                udp_ports=(),
+                cmd_runner=_fake_cmd_ready,
+                binary_finder=_fake_bin_all,
+            )
+            p_chk = next(c for c in port_rep["checks"] if c["id"] == "local_ports")
+            self.assertEqual(p_chk["status"], "WARN")
+            self.assertEqual(p_chk["details"]["ports"][f"tcp:{busy_port}"], "in_use")
+        finally:
+            busy_sock.close()
+
+        self.assertEqual(parse_port_csv(""), ())
+        self.assertEqual(parse_port_csv("8484, 8443, 8484"), (8484, 8443))
+        for bad_ports in ("0", "65536", "-1", "abc", ",".join(str(8000 + i) for i in range(20))):
+            with self.assertRaises(ValueError):
+                parse_port_csv(bad_ports)
+        san = sanitize_doctor_text("\x1b[31merr\x1b[0m /home/alice/key.pem /Users/bob/id C:\\Users\\carol\\x\x00")
+        self.assertNotIn("/home/alice", san)
+        self.assertNotIn("/Users/bob", san)
+        self.assertNotIn("C:\\Users\\carol", san)
+        self.assertNotIn("\x1b", san)
+        self.assertNotIn("\x00", san)
+
+        with tempfile.TemporaryDirectory() as td:
+            root = Path(td)
+            tampered_feed = root / "bad_feed.json"
+            tampered_feed.write_text('{"schema_version":"1.0","sequence_number":1,"entries":[]}', encoding="utf-8")
+            tampered_bl = root / "bad_rex.json"
+            tampered_bl.write_text('{"schema_version":"1.0.0","items":[]}', encoding="utf-8")
+            bad_rep = run_environment_doctor(
+                repo_root=root,
+                feed_path=tampered_feed,
+                backlog_path=tampered_bl,
+                tcp_ports=(),
+                udp_ports=(),
+                cmd_runner=_fake_cmd_ready,
+                binary_finder=_fake_bin_all,
+            )
+            self.assertEqual(bad_rep["overall_status"], "FAIL")
+            self.assertFalse(bad_rep["ready_for_local_shield"])
+
+            sym_feed = root / "sym_feed.json"
+            sym_feed.symlink_to(tampered_feed)
+            with self.assertRaises(ValueError):
+                run_environment_doctor(repo_root=root, feed_path=sym_feed, tcp_ports=(), udp_ports=())
+
+        # 6. CLI `doctor --json` + invalid port fail-closed rc=2 + Shield GUI `GET /api/doctor`
+        rc_bad = cli_main(["doctor", "--ports", "99999"])
+        self.assertEqual(rc_bad, 2)
+        proc = subprocess.run(
+            [sys.executable, "-m", "socrate_crypto.cli", "doctor", "--json", "--ports", "", "--udp-ports", ""],
+            env={**__import__("os").environ, "PYTHONPATH": str(ROOT / "src")},
+            capture_output=True,
+            text=True,
+            check=True,
+        )
+        cli_doc = json.loads(proc.stdout)
+        self.assertEqual(cli_doc["epistemic_tag"], "LOCAL_ENVIRONMENT_PREFLIGHT")
+        self.assertTrue(cli_doc["ready_for_local_shield"])
+
+        server = create_shield_http_server(
+            host="127.0.0.1",
+            port=0,
+            scan_dir=None,
+            feed_path=ROOT / "feeds/cryptoshield_threat_feed_v1.json",
+            rex_path=ROOT / "reports/user_rex_backlog.json",
+        )
+        t = threading.Thread(target=server.serve_forever, daemon=True)
+        t.start()
+        try:
+            g_port = server.server_address[1]
+            conn = http.client.HTTPConnection("127.0.0.1", g_port, timeout=5)
+            conn.request("GET", "/api/doctor", headers={"Host": f"127.0.0.1:{g_port}"})
+            resp = conn.getresponse()
+            body = json.loads(resp.read().decode("utf-8"))
+            conn.close()
+            self.assertEqual(resp.status, 200)
+            self.assertEqual(body["epistemic_tag"], "LOCAL_ENVIRONMENT_PREFLIGHT")
+            self.assertTrue(body["ready_for_local_shield"])
+            self.assertEqual(body["summary"]["total_checks"], 9)
+        finally:
+            server.shutdown()
+            server.server_close()
+
+    def test_rex005_redteam_loop1_regressions_h1_to_h3_m1_to_m4_l1_to_l3(self) -> None:
+        """Lock all REX-005 Loop 1 Red-Team findings (H1-H3, M1-M4, L1-L3)."""
+        import http.client
+        import os
+        import stat
+        import threading
+        import time as _time
+        from unittest import mock
+        from socrate_crypto import doctor as doc_mod
+        from socrate_crypto import shield_gui as gui_mod
+        from socrate_crypto.cli import main as cli_main
+
+        # H1: Single-flight `_doctor_lock` (8 concurrent callers -> 1 execution) + `copy.deepcopy` cache isolation
+        call_count = 0
+        call_lock = threading.Lock()
+
+        def _slow_doctor(**_kwargs):
+            nonlocal call_count
+            with call_lock:
+                call_count += 1
+            _time.sleep(0.08)
+            return {
+                "epistemic_tag": "LOCAL_ENVIRONMENT_PREFLIGHT",
+                "overall_status": "READY",
+                "ready_for_local_shield": True,
+                "summary": {"total_checks": 9, "pass_count": 9, "warn_count": 0, "fail_count": 0, "required_fail_count": 0},
+                "checks": [{"id": "python_runtime", "status": "PASS"}],
+            }
+
+        state = gui_mod.ShieldState(scan_dir=None, feed_path=None, rex_path=None)
+        try:
+            with mock.patch.object(gui_mod, "run_environment_doctor", side_effect=_slow_doctor):
+                results: list = []
+                threads = [threading.Thread(target=lambda: results.append(state.get_doctor_status())) for _ in range(8)]
+                for th in threads:
+                    th.start()
+                for th in threads:
+                    th.join()
+                self.assertEqual(call_count, 1, f"Cache stampede detected: {call_count} invocations")
+                self.assertEqual(len(results), 8)
+                results[0]["checks"].append({"id": "POISONED"})
+                results[0]["summary"]["fail_count"] = 999
+                rep_fresh = state.get_doctor_status()
+                self.assertEqual(len(rep_fresh["checks"]), 1)
+                self.assertEqual(rep_fresh["summary"]["fail_count"], 0)
+        finally:
+            state.close()
+
+        # H2: ShieldState rejects ancestor symlink on feed_path & /api/doctor returns sanitized 500 JSON (never crashes TCP)
+        with tempfile.TemporaryDirectory() as td:
+            root = Path(td)
+            real_d = root / "real"
+            real_d.mkdir()
+            (real_d / "feed.json").write_text((ROOT / "feeds/cryptoshield_threat_feed_v1.json").read_text(encoding="utf-8"), encoding="utf-8")
+            sym_d = root / "sym"
+            sym_d.symlink_to(real_d)
+            with self.assertRaises(ValueError):
+                gui_mod.ShieldState(scan_dir=None, feed_path=sym_d / "feed.json")
+
+        srv = gui_mod.create_shield_http_server(
+            host="127.0.0.1",
+            port=0,
+            scan_dir=None,
+            auth_token="A" * 32,
+        )
+        t = threading.Thread(target=srv.serve_forever, daemon=True)
+        t.start()
+        try:
+            gp = srv.server_address[1]
+            # Unauthenticated /api/doctor rejected with 401; bad Host rejected with 403
+            c0 = http.client.HTTPConnection("127.0.0.1", gp, timeout=5)
+            c0.request("GET", "/api/doctor", headers={"Host": f"127.0.0.1:{gp}"})
+            self.assertEqual(c0.getresponse().status, 401)
+            c0.close()
+            c1 = http.client.HTTPConnection("127.0.0.1", gp, timeout=5)
+            c1.request("GET", "/api/doctor", headers={"Host": "evil.example.com", "Authorization": "Bearer " + "A" * 32})
+            self.assertEqual(c1.getresponse().status, 403)
+            c1.close()
+            # Exception inside get_doctor_status -> clean HTTP 500 JSON (no stack trace / TCP reset)
+            with mock.patch.object(gui_mod, "run_environment_doctor", side_effect=ValueError("/home/secret/boom")):
+                c2 = http.client.HTTPConnection("127.0.0.1", gp, timeout=5)
+                c2.request("GET", "/api/doctor", headers={"Host": f"127.0.0.1:{gp}", "Authorization": "Bearer " + "A" * 32})
+                r2 = c2.getresponse()
+                body2 = r2.read().decode("utf-8")
+                c2.close()
+                self.assertEqual(r2.status, 500)
+                self.assertNotIn("/home/secret", body2)
+        finally:
+            srv.shutdown()
+            srv.server_close()
+
+        # H3: Explicit missing --repo-root / --feed / --backlog MUST fail closed (never WARN/PASS!)
+        with tempfile.TemporaryDirectory() as td:
+            root = Path(td)
+            with self.assertRaises(ValueError):
+                doc_mod.run_environment_doctor(repo_root=root / "does_not_exist", tcp_ports=(), udp_ports=())
+            self.assertEqual(cli_main(["doctor", "--repo-root", str(root / "does_not_exist"), "--ports", "", "--udp-ports", ""]), 2)
+            miss_rep = doc_mod.run_environment_doctor(
+                repo_root=ROOT,
+                feed_path=root / "missing_feed.json",
+                backlog_path=root / "missing_rex.json",
+                tcp_ports=(),
+                udp_ports=(),
+            )
+            self.assertEqual(miss_rep["overall_status"], "FAIL")
+            self.assertFalse(miss_rep["ready_for_local_shield"])
+            by_id = {c["id"]: c for c in miss_rep["checks"]}
+            self.assertEqual(by_id["signed_threat_feed"]["status"], "FAIL")
+            self.assertEqual(by_id["plan_b_kit_and_rex_backlog"]["status"], "FAIL")
+
+        # M1: Non-UTF-8 subprocess output, malformed/deeply-nested manifest.json, and unset $HOME
+        rc_b, out_b, _ = doc_mod._run_probe_cmd([sys.executable, "-c", "import sys; sys.stdout.buffer.write(b'OpenSSL 3.5.0 \\xff\\xfe\\n')"])
+        self.assertEqual(rc_b, 0)
+        self.assertIn("OpenSSL 3.5.0", out_b)
+
+        with tempfile.TemporaryDirectory() as td:
+            root = Path(td)
+            mpath = root / "patches/industry_plan_b/manifest.json"
+            mpath.parent.mkdir(parents=True)
+            for bad_manifest in ("[]", "{}", '{"kit_version":"1.0","file_count":null}', '{"kit_version":"1.0","file_count":true}', "[" * 2000 + "]" * 2000):
+                mpath.write_text(bad_manifest, encoding="utf-8")
+                rep_m = doc_mod.run_environment_doctor(repo_root=root, tcp_ports=(), udp_ports=())
+                chk_m = next(c for c in rep_m["checks"] if c["id"] == "plan_b_kit_and_rex_backlog")
+                self.assertEqual(chk_m["status"], "FAIL", f"Failed to reject manifest: {bad_manifest[:40]}")
+
+        with mock.patch.object(Path, "home", side_effect=RuntimeError("no home")):
+            self.assertIsNone(doc_mod._find_binary("nonexistent_socrate_bin_xyz", ".cargo/bin/nonexistent")[0])
+
+        # M2: BoringSSL -> WARN, 2-part OpenSSL 1.1 -> FAIL, garbage/empty -> FAIL, >4 KiB ML-KEM output -> PASS
+        def _bin_all(name: str, _fb: object = None):
+            return f"/usr/bin/{name}", "PATH"
+
+        for bad_ver in ("OpenSSL 1.1\n", "garbage\n", "   \n"):
+            r_bad = doc_mod.run_environment_doctor(
+                repo_root=ROOT,
+                tcp_ports=(),
+                udp_ports=(),
+                cmd_runner=lambda argv, _t, bv=bad_ver: (0, bv, "") if Path(argv[0]).name == "openssl" else (0, "ok\n", ""),
+                binary_finder=_bin_all,
+            )
+            self.assertEqual(next(c for c in r_bad["checks"] if c["id"] == "openssl_tls_and_mlkem")["status"], "FAIL")
+
+        r_bor = doc_mod.run_environment_doctor(
+            repo_root=ROOT,
+            tcp_ports=(),
+            udp_ports=(),
+            cmd_runner=lambda argv, _t: (0, "BoringSSL 0.0.0\n", "") if Path(argv[0]).name == "openssl" else (0, "ok\n", ""),
+            binary_finder=_bin_all,
+        )
+        self.assertEqual(next(c for c in r_bor["checks"] if c["id"] == "openssl_tls_and_mlkem")["status"], "WARN")
+
+        def _big_mlkem_cmd(argv, _t):
+            if Path(argv[0]).name == "openssl":
+                if argv[1:] == ["version"]:
+                    return 0, "OpenSSL 3.5.0 8 Apr 2025\n", ""
+                if "-tls-groups" in argv:
+                    return 0, ("A" * 8192) + "\nX25519MLKEM768:SecP384r1MLKEM1024\n", ""
+                return 0, "", ""
+            return 0, "ok\n", ""
+
+        r_big = doc_mod.run_environment_doctor(
+            repo_root=ROOT,
+            tcp_ports=(),
+            udp_ports=(),
+            cmd_runner=_big_mlkem_cmd,
+            binary_finder=_bin_all,
+        )
+        c_big = next(c for c in r_big["checks"] if c["id"] == "openssl_tls_and_mlkem")
+        self.assertEqual(c_big["status"], "PASS")
+        self.assertTrue(c_big["details"]["mlkem_supported"])
+
+        # M3: Relative/empty PATH entries (`.`, `""`) MUST NOT execute CWD binaries!
+        with tempfile.TemporaryDirectory() as td:
+            cwd_orig = os.getcwd()
+            fake_bin = Path(td) / "socrate_fake_hijack_bin"
+            fake_bin.write_text("#!/bin/sh\necho hijacked\n", encoding="utf-8")
+            fake_bin.chmod(fake_bin.stat().st_mode | stat.S_IXUSR)
+            try:
+                os.chdir(td)
+                with mock.patch.dict(os.environ, {"PATH": f".::/usr/bin"}):
+                    found, src = doc_mod._find_binary("socrate_fake_hijack_bin", None)
+                    self.assertIsNone(found)
+                    self.assertEqual(src, "missing")
+            finally:
+                os.chdir(cwd_orig)
+
+        # M4 + L1: `/root`, C1 CSI `\x9b`, CLI stderr path redaction & invalid protocol check
+        san2 = doc_mod.sanitize_doctor_text("err /root/.ssh/id_ecdsa \x9b31mRED\x9b0m")
+        self.assertNotIn("/root", san2)
+        self.assertNotIn("\x9b", san2)
+        self.assertIn("RED", san2)
+        proc_err = subprocess.run(
+            [sys.executable, "-m", "socrate_crypto.cli", "doctor", "--ports", "/home/alice/secret"],
+            env={**os.environ, "PYTHONPATH": str(ROOT / "src")},
+            capture_output=True,
+            text=True,
+        )
+        self.assertEqual(proc_err.returncode, 2)
+        self.assertNotIn("/home/alice", proc_err.stderr)
+        with self.assertRaises(ValueError):
+            doc_mod._probe_loopback_port(8484, "sctp")
 
 
 class TestSkillSelftests(unittest.TestCase):

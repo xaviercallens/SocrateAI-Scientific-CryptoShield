@@ -275,6 +275,7 @@ def build_wave_report_html(
     planb4 = local_b.get("plan_b_wave_b4_ssh_jwt_supplychain_audit")
     planb5 = local_b.get("plan_b_wave_b5_secp256k1_custody_audit")
     rex4 = local_b.get("rex004_data_tier_tls13_audit")
+    rex5 = local_b.get("rex005_doctor_preflight")
     rust_t = local_b.get("rust_runux_crypto_fw_tests", {})
 
     b2_bench_row = ""
@@ -331,6 +332,17 @@ def build_wave_report_html(
             f"      <td>{_esc(rex4.get('p95_ms', 0))} ms</td>\n"
             f"      <td>{_esc(rex4.get('p99_ms', 0))} ms</td>\n"
             f"      <td>{_esc(rex4.get('total_findings', 0))} findings, {_esc(rex4.get('dry_run_patch_diffs_count', 0))} diffs</td>\n"
+            "    </tr>\n"
+        )
+    if isinstance(rex5, dict):
+        b2_bench_row += (
+            "    <tr>\n"
+            "      <td><strong>REX-005 Doctor Preflight</strong></td>\n"
+            "      <td>Python, OpenSSL ML-KEM, Docker, Rust, Ports, Feed, Kit, Lean 4</td>\n"
+            f"      <td>{_esc(rex5.get('p50_ms', 0))} ms</td>\n"
+            f"      <td>{_esc(rex5.get('p95_ms', 0))} ms</td>\n"
+            f"      <td>{_esc(rex5.get('p99_ms', 0))} ms</td>\n"
+            f"      <td>{_esc(rex5.get('overall_status', 'N/A'))} ({_esc(rex5.get('total_checks', 0))} checks, {_esc(rex5.get('required_fail_count', 0))} req fail)</td>\n"
             "    </tr>\n"
         )
 
