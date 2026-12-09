@@ -1,0 +1,25 @@
+{
+  "policy_id": "socrate-planb-b5-safe-commit-reveal-v2.4",
+  "scope": "Ethereum Cold Treasury & Multisig Zero-Hardfork Hardening (Wave B5 / REX-003)",
+  "epistemic_basis": "PEER_REVIEWED (arXiv:2603.28846) + OFFICIAL_POLICY (EIP-7702 risk analysis)",
+  "allowed_vault_account_types": [
+    "SAFE_COMMIT_REVEAL",
+    "ERC4337_COMMIT_REVEAL"
+  ],
+  "forbid_eip7702_delegated_eoa_for_cold_storage": true,
+  "eip7702_rationale": "An EIP-7702 delegated EOA permanently retains its underlying EOA master key (exposed via type-0x04 authorization) and can re-delegate away from commit-reveal code.",
+  "commit_reveal_guardrails": {
+    "commit_reveal_enabled": true,
+    "min_guardian_threshold": 2,
+    "min_reveal_delay_seconds": 3600,
+    "single_use_guardian_pause_token": true,
+    "min_cancel_guardians": 2,
+    "require_m_of_n_guardian_key_rotation": true
+  },
+  "spend_path_protections": {
+    "private_mempool_bundle_required_for_eoa_sweep": true,
+    "forbid_eoa_address_reuse": true,
+    "require_non_zero_20byte_hex_addresses": true,
+    "reference_vault_contract": "patches/wave2/p1_secp256k1_custody/CommitRevealCustodyVault.sol"
+  }
+}

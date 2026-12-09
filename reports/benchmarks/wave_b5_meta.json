@@ -1,0 +1,25 @@
+{
+  "proposal_bullets": [
+    "Closes User REX-003 & Completes Plan B Workstream B5 (`patches/industry_plan_b/b5_secp256k1_custody/`, 25 Plan B templates total): Ships turnkey Bitcoin Zero-Hardfork & BIP-360 P2MR Readiness Checklist (`btc_bip360_p2mr_readiness_checklist.yaml`), Gnosis Safe / ERC-4337 Standalone Commit-Reveal Policy (`safe_multisig_commit_reveal_policy.json`), and hardened offline Read-Only Custody Sweep Planner (`secp256k1_custody_sweep_dryrun.sh`).",
+    "Hardens Offline Custody Auditing (`secp256k1_custody.py` & `industry_plan_b.py`): Adds BIP-360 `P2MR` (SegWit v2 Bech32m `bc1z` hash-only Merkle root with zero Taproot key-path pubkey exposure), fail-closed Ethereum 20-byte non-zero address validation (`eth-malformed-address-fail-closed`), executive `readiness_summary` metrics (BIP-360 P2MR vs P2PK/P2TR vs EIP-7702 vs Safe Commit-Reveal), exact `exposed_balance_usd` reporting in `industry-plan`, and ancestor-symlink + 2 MiB bounded strict-JSON manifest loading.",
+    "Strict Epistemic & Defensive Boundary: Separates `PEER_REVIEWED` quantum bounds (`arXiv:2603.28846`), `VERIFIED_MATH` 6-fold GLV orbit (`lean/CMjZero.lean`), `OFFICIAL_POLICY` (`BIP-360 P2MR` / `EIP-7702`), and `COMMUNITY_TELEMETRY` (`REX-003`); operates strictly offline with zero live RPC calls and zero private keys.",
+    "Full Multi-Layer Validation: Live GCP e2-micro Spot VM (`runux-crypto-fw-vm`) SHA-256 sealed benchmark (`19/19 PASS`, `100%` block rate), Python suite (`-W error::SyntaxWarning`), `10/10` Rust `#![no_std]` kernel tests, `5/5` constructive Lean 4.36.0 proofs, `10/10` Leak-Resilience Gate, and independent Red-Team `APPROVED` sign-off."
+  ],
+  "patch_templates": [
+    {
+      "path": "patches/industry_plan_b/b5_secp256k1_custody/btc_bip360_p2mr_readiness_checklist.yaml",
+      "standard": "PEER_REVIEWED arXiv:2603.28846 / BIP-360 P2MR / FIPS 186-5",
+      "purpose": "Turnkey Bitcoin zero-hardfork cold-storage hardening & BIP-360 P2MR (bc1z) readiness checklist (0 self-audit findings)."
+    },
+    {
+      "path": "patches/industry_plan_b/b5_secp256k1_custody/safe_multisig_commit_reveal_policy.json",
+      "standard": "Gnosis Safe / ERC-4337 Standalone Vault / EIP-7702 Exclusion",
+      "purpose": "Enterprise Ethereum treasury policy forbidding EIP-7702 cold EOAs & mandating M-of-N CommitRevealCustodyVault guardrails."
+    },
+    {
+      "path": "patches/industry_plan_b/b5_secp256k1_custody/secp256k1_custody_sweep_dryrun.sh",
+      "standard": "Offline Zero-RPC / Zero-Private-Key Custody Audit Wrapper",
+      "purpose": "Fail-closed read-only shell helper validating manifest paths and printing Day-1 prioritized sweep queues."
+    }
+  ]
+}

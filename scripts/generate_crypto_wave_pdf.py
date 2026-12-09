@@ -273,6 +273,7 @@ def build_wave_report_html(
     planb2 = local_b.get("plan_b_wave_b2_bn254_zk_audit")
     planb3 = local_b.get("plan_b_wave_b3_vpn_ipsec_audit")
     planb4 = local_b.get("plan_b_wave_b4_ssh_jwt_supplychain_audit")
+    planb5 = local_b.get("plan_b_wave_b5_secp256k1_custody_audit")
     rust_t = local_b.get("rust_runux_crypto_fw_tests", {})
 
     b2_bench_row = ""
@@ -307,6 +308,17 @@ def build_wave_report_html(
             f"      <td>{_esc(planb4.get('p95_ms', 0))} ms</td>\n"
             f"      <td>{_esc(planb4.get('p99_ms', 0))} ms</td>\n"
             f"      <td>{_esc(planb4.get('total_findings', 0))} findings, {_esc(planb4.get('dry_run_patch_diffs_count', 0))} diffs</td>\n"
+            "    </tr>\n"
+        )
+    if isinstance(planb5, dict):
+        b2_bench_row += (
+            "    <tr>\n"
+            "      <td><strong>Plan B B5 secp256k1 Custody</strong></td>\n"
+            "      <td>BIP-360 P2MR + P2PK/P2TR + EIP-7702 + Safe Commit-Reveal audit</td>\n"
+            f"      <td>{_esc(planb5.get('p50_ms', 0))} ms</td>\n"
+            f"      <td>{_esc(planb5.get('p95_ms', 0))} ms</td>\n"
+            f"      <td>{_esc(planb5.get('p99_ms', 0))} ms</td>\n"
+            f"      <td>{_esc(planb5.get('immediate_sweep_queue_count', 0))} sweeps, {_esc(planb5.get('btc_bip360_p2mr_count', 0))} P2MR</td>\n"
             "    </tr>\n"
         )
 

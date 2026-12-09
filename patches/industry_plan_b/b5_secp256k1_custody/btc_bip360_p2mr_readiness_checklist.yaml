@@ -1,0 +1,31 @@
+# Plan B [P1.3 / Wave B5 / REX-003] — Bitcoin Zero-Hardfork Custody & BIP-360 P2MR Readiness Checklist
+# Addresses arXiv:2603.28846 (PEER_REVIEWED: <500k physical qubits in minutes for exposed public keys)
+# WITHOUT requiring a Bitcoin L1 hardfork. Operates strictly offline; zero private keys stored here.
+apiVersion: custody.socrateai.io/v1alpha1
+kind: BitcoinCustodyHardeningPolicy
+metadata:
+  name: enterprise-btc-zero-hardfork-bip360-readiness
+spec:
+  epistemic_basis:
+    quantum_model: PEER_REVIEWED (arXiv:2603.28846)
+    policy_tracking: OFFICIAL_POLICY (BIP-360 P2MR / FIPS 186-5 Hedged ECDSA)
+  immediate_day1_controls:
+    forbid_address_reuse: true
+    sweep_p2pk_outputs_immediately: true
+    sweep_p2tr_cold_storage_to_hash_hidden: true
+    allowed_cold_storage_scripts:
+      - P2WPKH
+      - P2WSH
+      - P2MR
+    require_full_utxo_sweep_to_fresh_change: true
+  hardware_signer_requirements:
+    airgapped_psbt_verification: true
+    hedged_ecdsa_rfc6979_plus_csprng: true
+    post_sign_self_verify: true
+    constant_time_scalar_ladder: true
+    min_multisig_threshold: 2
+    min_multisig_signers: 3
+  bip360_p2mr_migration_readiness:
+    track_segwit_v2_bech32m_z_prefix: true
+    require_no_keypath_spend_for_long_term_cold: true
+    dry_run_audit_command: "python3 -m socrate_crypto.cli audit-custody --manifest custody_manifest.json"

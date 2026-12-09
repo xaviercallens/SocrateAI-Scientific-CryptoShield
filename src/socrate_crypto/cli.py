@@ -520,9 +520,13 @@ def main(argv: Optional[List[str]] = None) -> int:
         return 0
 
     if args.command == "audit-custody":
-        res = audit_secp256k1_custody_file(args.manifest)
-        print(json.dumps(res, indent=2))
-        return 0
+        try:
+            res = audit_secp256k1_custody_file(args.manifest)
+            print(json.dumps(res, indent=2))
+            return 0
+        except (ValueError, OSError, UnicodeDecodeError, RecursionError, json.JSONDecodeError) as exc:
+            print(json.dumps({"custody_audit": "SocrateAI-secp256k1", "error": str(exc)}, indent=2), file=sys.stderr)
+            return 2
 
     if args.command == "wave2-patch-kit":
         manifest = generate_wave2_patch_kit(args.out)

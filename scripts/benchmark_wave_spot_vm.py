@@ -345,6 +345,37 @@ def run_local_benchmarks(iterations: int = 200) -> Dict[str, Any]:
         **_summarize_ms(b4_times_ms),
     }
 
+    # 3E. Plan B Wave B5 / REX-003 secp256k1 Custody (BIP-360 P2MR / EIP-7702 / Safe Commit-Reveal) Benchmark
+    from socrate_crypto.secp256k1_custody import audit_secp256k1_custody_manifest, encode_segwit_test_address
+
+    b5_times_ms: List[float] = []
+    last_b5_summary: Dict[str, Any] = {}
+    b5_manifest = {
+        "accounts": [
+            {"chain": "bitcoin", "address": "04" + "ab" * 64, "script_type": "P2PK", "balance_usd": 1_500_000},
+            {"chain": "bitcoin", "address": encode_segwit_test_address("bc", 1, b"\x11" * 32), "script_type": "P2TR", "balance_usd": 2_000_000},
+            {"chain": "bitcoin", "address": encode_segwit_test_address("bc", 2, b"\x22" * 32), "script_type": "P2MR", "balance_usd": 4_000_000},
+            {"chain": "ethereum", "address": "0x" + "1" * 40, "account_type": "EIP7702_COMMIT_REVEAL", "commit_reveal_enabled": True, "guardian_threshold": 3, "min_reveal_delay_seconds": 3600, "balance_usd": 1_200_000},
+            {"chain": "ethereum", "address": "0x" + "2" * 40, "account_type": "SAFE_COMMIT_REVEAL", "commit_reveal_enabled": True, "guardian_threshold": 3, "min_reveal_delay_seconds": 3600, "balance_usd": 6_000_000},
+            {"chain": "ethereum", "address": "0x0000000000000000000000000000000000000000", "account_type": "SAFE_COMMIT_REVEAL", "commit_reveal_enabled": True, "guardian_threshold": 3, "min_reveal_delay_seconds": 3600, "balance_usd": 100_000},
+        ]
+    }
+    for _ in range(25):
+        t0 = time.perf_counter_ns()
+        b5_rep = audit_secp256k1_custody_manifest(b5_manifest)
+        b5_times_ms.append((time.perf_counter_ns() - t0) / 1_000_000.0)
+        last_b5_summary = {
+            "custody_posture": b5_rep["custody_posture"],
+            "immediate_sweep_queue_count": b5_rep["immediate_sweep_queue_count"],
+            "btc_bip360_p2mr_count": b5_rep["readiness_summary"]["btc_bip360_p2mr_count"],
+            "eth_eip7702_delegated_eoa_count": b5_rep["readiness_summary"]["eth_eip7702_delegated_eoa_count"],
+            "exposed_balance_usd": b5_rep["exposed_balance_usd"],
+        }
+    results["plan_b_wave_b5_secp256k1_custody_audit"] = {
+        **last_b5_summary,
+        **_summarize_ms(b5_times_ms),
+    }
+
     # 4. Rust `#![no_std]` `runux-crypto-fw` cargo test timing & exact count
     cargo_toml = ROOT / "patches" / "wave3" / "runux_kernel" / "Cargo.toml"
     cargo_bin = shutil.which("cargo") or (
@@ -776,6 +807,15 @@ def main(argv: Optional[List[str]] = None) -> int:
     b4_res = lb.get("plan_b_wave_b4_ssh_jwt_supplychain_audit")
     if not isinstance(b4_res, dict) or int(b4_res.get("total_findings", 0)) < 10 or int(b4_res.get("dry_run_patch_diffs_count", 0)) < 1:
         print("ERROR: Wave B4 SSH/JWT/SupplyChain local benchmark gate failed!", file=sys.stderr)
+        return 1
+    b5_res = lb.get("plan_b_wave_b5_secp256k1_custody_audit")
+    if (
+        not isinstance(b5_res, dict)
+        or b5_res.get("custody_posture") != "CRITICAL_IMMEDIATE_SWEEP"
+        or int(b5_res.get("immediate_sweep_queue_count", 0)) != 4
+        or int(b5_res.get("btc_bip360_p2mr_count", 0)) != 1
+    ):
+        print("ERROR: Wave B5 secp256k1 custody local benchmark gate failed!", file=sys.stderr)
         return 1
     rust_res = lb.get("rust_runux_crypto_fw_tests")
     if rust_res is not None and rust_res.get("passed") is False:

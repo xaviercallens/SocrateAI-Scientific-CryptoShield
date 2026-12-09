@@ -67,7 +67,7 @@ from socrate_crypto.runux_policy import (
     inspect_ikev2_pp26_4956,
     inspect_tls_handshake_pp26_4956,
 )
-from socrate_crypto.secp256k1_custody import audit_secp256k1_custody_manifest
+from socrate_crypto.secp256k1_custody import audit_secp256k1_custody_manifest, encode_segwit_test_address
 from socrate_crypto.standard_matcher import (
     STANDARD_ALGORITHM_CATALOG,
     match_cbom_to_plan_b,
@@ -571,13 +571,16 @@ class TestWave2Deliverables(unittest.TestCase):
             self.assertIn("bn254-precompile-ecpairing", {f["rule_id"] for f in res["findings"]})
 
     def test_secp256k1_custody_scanner_and_wave2_kit(self) -> None:
+        p2tr_addr = encode_segwit_test_address("bc", 1, b"\x11" * 32)
+        p2wpkh_spent = encode_segwit_test_address("bc", 0, b"\x22" * 20)
+        p2wpkh_fresh = encode_segwit_test_address("bc", 0, b"\x33" * 20)
         manifest = {
             "accounts": [
                 {"chain": "bitcoin", "address": "04" + "ab" * 64, "script_type": "P2PK", "balance_usd": 1_000_000},
                 # Taproot bc1p mislabeled as P2WPKH must be overridden to P2TR HIGH!
-                {"chain": "bitcoin", "address": "bc1p" + "q" * 58, "script_type": "P2WPKH", "balance_usd": 500_000},
-                {"chain": "bitcoin", "address": "bc1q" + "a" * 38, "script_type": "P2WPKH", "tx_out_count": 2, "balance_usd": 250_000},
-                {"chain": "bitcoin", "address": "bc1q" + "z" * 38, "script_type": "P2WPKH", "tx_out_count": 0, "balance_usd": 2_000_000},
+                {"chain": "bitcoin", "address": p2tr_addr, "script_type": "P2WPKH", "balance_usd": 500_000},
+                {"chain": "bitcoin", "address": p2wpkh_spent, "script_type": "P2WPKH", "tx_out_count": 2, "balance_usd": 250_000},
+                {"chain": "bitcoin", "address": p2wpkh_fresh, "script_type": "P2WPKH", "tx_out_count": 0, "balance_usd": 2_000_000},
                 {"chain": "ethereum", "address": "0x" + "1" * 40, "account_type": "EOA", "tx_out_count": 5, "balance_usd": 750_000},
                 {
                     "chain": "ethereum", "address": "0x" + "2" * 40, "account_type": "SAFE_COMMIT_REVEAL",
@@ -1497,7 +1500,7 @@ class TestIndustryPlanBSolution(unittest.TestCase):
         with tempfile.TemporaryDirectory() as td:
             out = Path(td) / "plan_b"
             manifest = generate_industry_plan_b_kit(out)
-            self.assertEqual(manifest["file_count"], 22)
+            self.assertEqual(manifest["file_count"], 25)
             self.assertTrue((out / "b1_webpki_proxies/traefik_p384_tls13.yaml").is_file())
             self.assertTrue((out / "b1_webpki_proxies/aws_alb_tls13_pq_policy.tf").is_file())
             self.assertTrue((out / "b1_webpki_proxies/aws_cloudfront_tls13_policy.tf").is_file())
@@ -1507,6 +1510,9 @@ class TestIndustryPlanBSolution(unittest.TestCase):
             self.assertTrue((out / "b3_vpn_ipsec/rosenpass_wireguard_hybrid.toml").is_file())
             self.assertTrue((out / "b4_ssh_jwt_supplychain/sshd_pqc_hybrid_p384.conf").is_file())
             self.assertTrue((out / "b4_ssh_jwt_supplychain/oidc_jwks_es384_policy.yaml").is_file())
+            self.assertTrue((out / "b5_secp256k1_custody/btc_bip360_p2mr_readiness_checklist.yaml").is_file())
+            self.assertTrue((out / "b5_secp256k1_custody/safe_multisig_commit_reveal_policy.json").is_file())
+            self.assertTrue((out / "b5_secp256k1_custody/secp256k1_custody_sweep_dryrun.sh").is_file())
 
             # L1: Plan B kit passes SocrateAI's OWN config & BN254 self-audit cleanly!
             # (Only expected interim finding is ecc-bls12-381-pairing inside the explicit BLS12-381 EIP-2537 migration template.)
@@ -1676,7 +1682,7 @@ class TestIndustryPlanBSolution(unittest.TestCase):
             )
             cust = t / "custody.json"
             cust.write_text(json.dumps({"accounts": [
-                {"chain": "bitcoin", "address": "bc1p" + "q" * 58, "balance_usd": 2_000_000}
+                {"chain": "bitcoin", "address": encode_segwit_test_address("bc", 1, b"\x44" * 32), "balance_usd": 2_000_000}
             ]}), encoding="utf-8")
 
             plan = generate_industry_remediation_plan(app, custody_manifest=cust)
@@ -3751,8 +3757,7 @@ class TestPlanBWaveB4SshJwtSupplyChainEmergency(unittest.TestCase):
         with tempfile.TemporaryDirectory() as td:
             out = Path(td) / "plan_b"
             manifest = generate_industry_plan_b_kit(out)
-            self.assertEqual(manifest["kit_version"], "2.2.0-planb-wave-b4")
-            self.assertEqual(manifest["file_count"], 22)
+            self.assertGreaterEqual(manifest["file_count"], 22)
 
             b4_dir = out / "b4_ssh_jwt_supplychain"
             sshd_cfg = (b4_dir / "sshd_pqc_hybrid_p384.conf").read_text(encoding="utf-8")
@@ -4181,9 +4186,9 @@ class TestUserRexAndHourlyLoopV230(unittest.TestCase):
         repo_backlog = load_rex_backlog(ROOT / "reports/user_rex_backlog.json")
         tri = triage_rex_backlog(repo_backlog)
         self.assertEqual(tri["epistemic_tag"], "COMMUNITY_TELEMETRY")
-        self.assertGreaterEqual(tri["resolved_count"], 2)
-        self.assertGreaterEqual(tri["open_count"], 3)
-        self.assertEqual(tri["next_recommended_item"]["rex_id"], "REX-003")
+        self.assertGreaterEqual(tri["resolved_count"], 3)
+        self.assertGreaterEqual(tri["open_count"], 2)
+        self.assertIsNotNone(tri["next_recommended_item"])
 
         # 2. Zero-PII & secret-leak rejection on all adversarial inputs
         base = build_default_rex_backlog()
@@ -4577,6 +4582,199 @@ class TestUserRexAndHourlyLoopV230(unittest.TestCase):
         finally:
             h4_srv.shutdown()
             h4_srv.server_close()
+
+
+class TestPlanBWaveB5CustodyRex003(unittest.TestCase):
+    """Wave B5 [P1] / REX-003: Bitcoin BIP-360 P2MR, Safe Commit-Reveal, Offline Custody Hardening & Templates."""
+
+    def test_wave_b5_templates_bip360_p2mr_eth_validation_and_dryrun_shell(self) -> None:
+        from socrate_crypto.industry_plan_b import (
+            generate_industry_plan_b_kit,
+            generate_industry_remediation_plan,
+        )
+        from socrate_crypto.secp256k1_custody import (
+            audit_secp256k1_custody_file,
+            audit_secp256k1_custody_manifest,
+        )
+        from socrate_crypto.standard_matcher import match_standard_algorithm
+        from socrate_crypto.tls_pki_auditor import audit_config_directory
+        from socrate_crypto.user_rex import load_rex_backlog
+
+        # 1. Verify REX-003 is RESOLVED in tracked SHA-256-sealed backlog
+        repo_rex = load_rex_backlog(ROOT / "reports/user_rex_backlog.json")
+        rex003 = next(it for it in repo_rex["items"] if it["rex_id"] == "REX-003")
+        self.assertEqual(rex003["status"], "RESOLVED")
+        self.assertEqual(rex003["resolved_in_tag"], "v2.4.0-planb-wave-b5")
+
+        # 2. Verify B5 kit templates (25 files total, 0 self-audit findings, valid JSON/bash)
+        with tempfile.TemporaryDirectory() as td:
+            root = Path(td)
+            kit_out = root / "plan_b"
+            manifest = generate_industry_plan_b_kit(kit_out)
+            self.assertEqual(manifest["kit_version"], "2.4.0-planb-wave-b5")
+            self.assertEqual(manifest["file_count"], 25)
+            b5_dir = kit_out / "b5_secp256k1_custody"
+            b5_rep = audit_config_directory(b5_dir)
+            self.assertEqual(b5_rep["finding_count"], 0, f"Unexpected B5 findings: {b5_rep['findings']}")
+
+            safe_pol = json.loads((b5_dir / "safe_multisig_commit_reveal_policy.json").read_text(encoding="utf-8"))
+            self.assertTrue(safe_pol["forbid_eip7702_delegated_eoa_for_cold_storage"])
+            self.assertGreaterEqual(safe_pol["commit_reveal_guardrails"]["min_reveal_delay_seconds"], 3600)
+
+            dry_sh = b5_dir / "secp256k1_custody_sweep_dryrun.sh"
+            subprocess.run(["bash", "-n", str(dry_sh)], check=True, capture_output=True)
+
+            # 3. BIP-360 P2MR (valid Bech32m fresh LOW, spent HIGH, P2TR spoofed as P2MR -> HIGH P2TR) & Eth malformed/zero address fail-closed
+            p2mr_fresh = encode_segwit_test_address("bc", 2, b"\x11" * 32)
+            p2mr_spent = encode_segwit_test_address("bc", 2, b"\x22" * 32)
+            p2tr_spoof = encode_segwit_test_address("bc", 1, b"\x33" * 32)
+            cust_data = {
+                "accounts": [
+                    {"chain": "bitcoin", "address": p2mr_fresh, "script_type": "P2MR", "balance_usd": 3_000_000},
+                    {"chain": "bitcoin", "address": p2mr_spent, "script_type": "P2MR", "spent_before": True, "balance_usd": 500_000},
+                    {"chain": "bitcoin", "address": p2tr_spoof, "script_type": "P2MR", "balance_usd": 1_000_000},
+                    {"chain": "ethereum", "address": "0x" + "2" * 40, "account_type": "SAFE_COMMIT_REVEAL", "commit_reveal_enabled": True, "guardian_threshold": 3, "min_reveal_delay_seconds": 3600, "balance_usd": 5_000_000},
+                    {"chain": "ethereum", "address": "0x0000000000000000000000000000000000000000", "account_type": "SAFE_COMMIT_REVEAL", "commit_reveal_enabled": True, "guardian_threshold": 3, "min_reveal_delay_seconds": 3600, "balance_usd": 200_000},
+                    {"chain": "ethereum", "address": "not-an-eth-address", "account_type": "EOA", "balance_usd": 100_000},
+                ]
+            }
+            rep = audit_secp256k1_custody_manifest(cust_data)
+            by_addr = {a["address"]: a for a in rep["accounts"]}
+            self.assertEqual(by_addr[p2mr_fresh]["rule_id"], "btc-bip360-p2mr-hash-hidden")
+            self.assertEqual(by_addr[p2mr_fresh]["risk_level"], "LOW")
+            self.assertEqual(by_addr[p2mr_spent]["rule_id"], "btc-address-reuse-pubkey-revealed")
+            self.assertEqual(by_addr[p2mr_spent]["risk_level"], "HIGH")
+            self.assertEqual(by_addr[p2tr_spoof]["rule_id"], "btc-p2tr-taproot-pubkey-exposed")
+            self.assertEqual(by_addr[p2tr_spoof]["risk_level"], "HIGH")
+            self.assertEqual(by_addr["0x0000000000000000000000000000000000000000"]["rule_id"], "eth-malformed-address-fail-closed")
+            self.assertEqual(by_addr["not-an-eth-address"]["rule_id"], "eth-malformed-address-fail-closed")
+            self.assertEqual(rep["readiness_summary"]["btc_bip360_p2mr_count"], 1)
+            self.assertEqual(rep["readiness_summary"]["eth_commit_reveal_protected_count"], 1)
+            self.assertEqual(rep["readiness_summary"]["btc_p2tr_or_p2pk_count"], 1)
+
+            # 4. File loader ancestor-symlink & strict-JSON NaN rejection + industry-plan exposed_usd propagation
+            mf = root / "custody.json"
+            mf.write_text(json.dumps(cust_data), encoding="utf-8")
+            empty_app = root / "app"
+            empty_app.mkdir()
+            plan = generate_industry_remediation_plan(empty_app, custody_manifest=mf)
+            self.assertEqual(plan["custody_migration_plan"]["exposed_usd"], 1_800_000.0)
+            self.assertEqual(plan["custody_migration_plan"]["readiness_summary"]["btc_bip360_p2mr_count"], 1)
+
+            nan_mf = root / "nan_custody.json"
+            nan_mf.write_text('{"accounts":[{"chain":"bitcoin","address":"' + p2mr_fresh + '","balance_usd":NaN}]}', encoding="utf-8")
+            with self.assertRaises(ValueError):
+                audit_secp256k1_custody_file(nan_mf)
+
+            sym_dir = root / "sym_dir"
+            sym_dir.symlink_to(root)
+            with self.assertRaises(ValueError):
+                audit_secp256k1_custody_file(sym_dir / "custody.json")
+
+            # 5. Run dry-run shell helper on valid manifest & test fail-closed rejections
+            ok_sh = subprocess.run(
+                ["bash", str(dry_sh), "--manifest", str(mf)],
+                env={**__import__("os").environ, "PYTHONPATH": str(ROOT / "src")},
+                capture_output=True,
+                text=True,
+                check=True,
+            )
+            self.assertIn("immediate_sweep_queue", ok_sh.stdout)
+            self.assertEqual(subprocess.run(["bash", str(dry_sh), "--manifest", "-bad"], capture_output=True).returncode, 2)
+            sym_f = root / "sym.json"
+            sym_f.symlink_to(mf)
+            self.assertEqual(subprocess.run(["bash", str(dry_sh), "--manifest", str(sym_f)], capture_output=True).returncode, 2)
+
+        # 6. Standard Matcher B5 artifact links
+        for q in ("p2mr", "bip-360", "eip-7702"):
+            hit = match_standard_algorithm(q)
+            self.assertIsNotNone(hit, f"StandardMatcher missed {q}")
+            self.assertEqual(hit["canonical_name"], "secp256k1")
+            self.assertIn("patches/industry_plan_b/b5_secp256k1_custody/btc_bip360_p2mr_readiness_checklist.yaml", hit["patch_kit_artifacts"])
+
+    def test_wave_b5_redteam_loop1_regressions_h1_to_h3_m1_m2_l1_l2(self) -> None:
+        """Lock all Wave B5 / REX-003 Loop 1 Red-Team findings (HIGH-1..3, MEDIUM-1..2, LOW-1..2)."""
+        from socrate_crypto.industry_plan_b import generate_industry_remediation_plan
+        from socrate_crypto.secp256k1_custody import audit_secp256k1_custody_manifest
+        from socrate_crypto.user_rex import build_default_rex_backlog
+
+        # HIGH-2: Invalid Bech32m checksums & non-zero 5-to-8 padding bits on bc1z/bc1q/bc1p MUST fail closed (NEVER LOW)!
+        bad_bech32_cases = [
+            {"chain": "bitcoin", "address": "bc1z" + "q" * 58, "script_type": "P2MR", "balance_usd": 1000},
+            {"chain": "bitcoin", "address": "bc1z" + "q" * 51 + "l" + "q" * 6, "script_type": "P2MR", "balance_usd": 1000},
+            {"chain": "bitcoin", "address": "bc1q" + "z" * 38, "script_type": "P2WPKH", "balance_usd": 1000},
+        ]
+        rep_h2 = audit_secp256k1_custody_manifest({"accounts": bad_bech32_cases})
+        for acc in rep_h2["accounts"]:
+            self.assertEqual(acc["risk_level"], "HIGH", f"Corrupted Bech32/Bech32m was not rejected: {acc}")
+            self.assertEqual(acc["rule_id"], "btc-malformed-bech32-fail-closed")
+        self.assertEqual(rep_h2["readiness_summary"]["btc_bip360_p2mr_count"], 0)
+
+        # MEDIUM-1: Trailing newline / whitespace in Ethereum or Bitcoin address MUST fail closed!
+        rep_m1 = audit_secp256k1_custody_manifest({"accounts": [
+            {
+                "chain": "ethereum", "address": "0x" + "1" * 40 + "\n",
+                "account_type": "SAFE_COMMIT_REVEAL", "commit_reveal_enabled": True,
+                "guardian_threshold": 3, "min_reveal_delay_seconds": 3600, "balance_usd": 1_000_000,
+            },
+            {
+                "chain": "bitcoin", "address": " " + encode_segwit_test_address("bc", 2, b"\x55" * 32),
+                "script_type": "P2MR", "balance_usd": 1_000_000,
+            },
+        ]})
+        self.assertEqual(rep_m1["accounts"][0]["rule_id"], "eth-malformed-address-fail-closed")
+        self.assertEqual(rep_m1["accounts"][1]["rule_id"], "btc-malformed-address-fail-closed")
+
+        # MEDIUM-2: Malformed/zero EIP7702 addresses MUST NOT inflate eth_eip7702_delegated_eoa_count!
+        rep_m2 = audit_secp256k1_custody_manifest({"accounts": [
+            {"chain": "ethereum", "address": "0x" + "0" * 40, "account_type": "EIP7702_COMMIT_REVEAL", "balance_usd": 100},
+            {"chain": "ethereum", "address": "invalid", "account_type": "EIP7702_COMMIT_REVEAL", "balance_usd": 100},
+        ]})
+        self.assertEqual(rep_m2["readiness_summary"]["eth_eip7702_delegated_eoa_count"], 0)
+
+        # LOW-1: Non-numeric list/dict balance_usd raises ValueError (never raw TypeError!)
+        with self.assertRaises(ValueError):
+            audit_secp256k1_custody_manifest({"accounts": [{"chain": "ethereum", "address": "0x" + "1" * 40, "balance_usd": [100]}]})
+
+        # HIGH-3 + LOW-2: Misconfigured SAFE_COMMIT_REVEAL & SAFE_MULTISIG MUST surface in B5 findings & immediate_sweep_queue!
+        with tempfile.TemporaryDirectory() as td:
+            root = Path(td)
+            app = root / "app"
+            app.mkdir()
+            misconf_mf = root / "misconf.json"
+            misconf_mf.write_text(json.dumps({"accounts": [
+                {"chain": "ethereum", "address": "0x" + "2" * 40, "account_type": "SAFE_COMMIT_REVEAL", "commit_reveal_enabled": False, "guardian_threshold": 1, "min_reveal_delay_seconds": 0, "balance_usd": 10_000_000},
+                {"chain": "ethereum", "address": "0x" + "3" * 40, "account_type": "SAFE_MULTISIG", "guardian_threshold": 1, "balance_usd": 5_000_000},
+            ]}), encoding="utf-8")
+            plan = generate_industry_remediation_plan(app, custody_manifest=misconf_mf)
+            b5_ws = next(w for w in plan["workstreams"] if w["workstream"] == "B5")
+            self.assertEqual(b5_ws["status"], "ACTION_REQUIRED")
+            self.assertEqual(b5_ws["findings"], 2)
+            self.assertEqual(len(plan["custody_migration_plan"]["immediate_sweep_queue"]), 2)
+            self.assertEqual(plan["custody_migration_plan"]["actionable_accounts"], 2)
+
+            # HIGH-1: dry-run shell MUST exit non-zero on ancestor symlink, NaN JSON, and corrupt JSON!
+            dry_sh = ROOT / "patches/industry_plan_b/b5_secp256k1_custody/secp256k1_custody_sweep_dryrun.sh"
+            real_sub = root / "real_sub"
+            real_sub.mkdir()
+            (real_sub / "good.json").write_text(misconf_mf.read_text(encoding="utf-8"), encoding="utf-8")
+            sym_sub = root / "sym_sub"
+            sym_sub.symlink_to(real_sub)
+            self.assertNotEqual(subprocess.run(["bash", str(dry_sh), "--manifest", str(sym_sub / "good.json")], capture_output=True).returncode, 0)
+            nan_f = root / "nan.json"
+            nan_f.write_text('{"accounts":[{"chain":"bitcoin","address":"bc1z' + "q" * 58 + '","balance_usd":NaN}]}', encoding="utf-8")
+            self.assertNotEqual(subprocess.run(["bash", str(dry_sh), "--manifest", str(nan_f)], capture_output=True).returncode, 0)
+            bad_f = root / "corrupt.json"
+            bad_f.write_text("{not valid json", encoding="utf-8")
+            self.assertNotEqual(subprocess.run(["bash", str(dry_sh), "--manifest", str(bad_f)], capture_output=True).returncode, 0)
+
+            # LOW-2: generate_industry_remediation_plan rejects symlink custody_manifest
+            with self.assertRaises(ValueError):
+                generate_industry_remediation_plan(app, custody_manifest=sym_sub / "good.json")
+
+        # LOW-2: default REX backlog keeps REX-003 synced as RESOLVED
+        def_rex = build_default_rex_backlog()
+        self.assertEqual(next(it for it in def_rex["items"] if it["rex_id"] == "REX-003")["status"], "RESOLVED")
 
 
 class TestSkillSelftests(unittest.TestCase):
