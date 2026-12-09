@@ -57,11 +57,21 @@ def _safe_nonneg_float(val: Any, default: float = 0.0) -> float:
     return f
 
 
+_MACOS_CHROMIUM_APPS = (
+    "/Applications/Chromium.app/Contents/MacOS/Chromium",
+    "/Applications/Google Chrome.app/Contents/MacOS/Google Chrome",
+)
+
+
 def _find_chromium() -> Optional[str]:
     for cand in ("chromium", "chromium-browser", "google-chrome", "google-chrome-stable"):
         path = shutil.which(cand)
         if path:
             return path
+    if sys.platform == "darwin":
+        for app in _MACOS_CHROMIUM_APPS:
+            if Path(app).is_file():
+                return app
     return None
 
 

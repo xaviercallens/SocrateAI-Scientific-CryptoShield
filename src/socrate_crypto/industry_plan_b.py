@@ -700,7 +700,8 @@ if [[ ! -f "$PSK_FILE" || -L "$PSK_FILE" ]]; then
   exit 1
 fi
 
-PERM="$(stat -c '%a' "$PSK_FILE")"
+# GNU coreutils `stat -c '%a'` (Linux) with BSD `stat -f '%Lp'` (macOS/*BSD) fallback
+PERM="$(stat -c '%a' "$PSK_FILE" 2>/dev/null || stat -f '%Lp' "$PSK_FILE")"
 if [[ "$PERM" != "600" && "$PERM" != "400" ]]; then
   echo "ERROR: Refusing PSK file with insecure permissions ($PERM); require 600 or 400" >&2
   exit 1
@@ -1581,7 +1582,11 @@ def audit_live_tls_endpoint(
     cipher_m = re.search(r"(?m)^\s*Cipher\s*:\s*([^\s,\r\n]+)", session_block) or re.search(
         r"(?m)^New,\s*TLSv[0-9.]+,\s*Cipher\s+is\s+([^\s,\r\n]+)", post_certs
     )
-    kex_m = re.search(r"(?m)^Server Temp Key:\s*([^\r\n]+)", post_certs)
+    # OpenSSL < 3.5 prints "Server Temp Key:", OpenSSL >= 3.5 prints "Peer Temp Key:" and, for
+    # TLS 1.3, may print "Negotiated TLS1.3 group:" instead. Accept all three line-anchored forms.
+    kex_m = re.search(
+        r"(?m)^(?:Server Temp Key|Peer Temp Key|Negotiated TLS1\.3 group):\s*([^\r\n]+)", post_certs
+    )
 
     protocol = proto_m.group(1) if proto_m else "UNKNOWN"
     cipher = cipher_m.group(1) if cipher_m else "UNKNOWN"

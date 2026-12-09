@@ -2,15 +2,113 @@
 
 from __future__ import annotations
 
+import functools
+import importlib.util
 import json
+import os
+import re
+import shutil
 import subprocess
 import sys
 import tempfile
 import unittest
 from pathlib import Path
+from typing import Optional
 
 ROOT = Path(__file__).resolve().parent.parent
 sys.path.insert(0, str(ROOT / "src"))
+
+# ---------------------------------------------------------------------------
+# Optional external toolchains (Lean 4, Rust/cargo, a headless PDF renderer, numpy).
+#
+# Locally, a test that needs a missing (or wrongly versioned) tool is *skipped* with an explicit
+# reason. CI sets CRYPTOSHIELD_REQUIRE_TOOLCHAINS=1, which turns every such skip into a hard
+# failure, so nothing is silently skipped where the tools are expected to exist.
+# ---------------------------------------------------------------------------
+STRICT_TOOLCHAINS = os.environ.get("CRYPTOSHIELD_REQUIRE_TOOLCHAINS", "") == "1"
+try:
+    import numpy  # noqa: F401
+    HAVE_NUMPY = True
+except ImportError:
+    HAVE_NUMPY = False
+NUMPY_MISSING_REASON = "numpy not installed (optional extra: pip install 'socrate-crypto[sim]')"
+
+
+def _env_unavailable(test: unittest.TestCase, reason: str) -> None:
+    if STRICT_TOOLCHAINS:
+        test.fail(f"CRYPTOSHIELD_REQUIRE_TOOLCHAINS=1 but required tool is unavailable: {reason}")
+    test.skipTest(reason)
+
+
+def child_env(**extra: str) -> dict:
+    """Environment for child Python processes: inherit os.environ and put the in-repo `src/` first."""
+    env = dict(os.environ)
+    src = str(ROOT / "src")
+    env["PYTHONPATH"] = src + (os.pathsep + env["PYTHONPATH"] if env.get("PYTHONPATH") else "")
+    env.update(extra)
+    return env
+
+
+def _which(name: str, fallback: Path) -> Optional[str]:
+    found = shutil.which(name)
+    if found:
+        return found
+    return str(fallback) if fallback.exists() else None
+
+
+@functools.lru_cache(maxsize=1)
+def lean_unavailable_reason() -> Optional[str]:
+    """None if `lean` resolves (from the repo root) to exactly the version pinned in ./lean-toolchain."""
+    pinned = (ROOT / "lean-toolchain").read_text(encoding="utf-8").strip()
+    wanted = pinned.rsplit(":", 1)[-1].lstrip("v")
+    lean = _which("lean", Path.home() / ".elan/bin/lean")
+    if lean is None:
+        return f"lean not installed (proofs are pinned to {pinned}, see ./lean-toolchain)"
+    try:
+        proc = subprocess.run([lean, "--version"], cwd=ROOT, capture_output=True, text=True, timeout=900)
+    except (OSError, subprocess.TimeoutExpired) as exc:
+        return f"lean toolchain {pinned} not usable: {exc}"
+    out = (proc.stdout + proc.stderr).strip()
+    if proc.returncode != 0:
+        return f"lean toolchain {pinned} not available: {out.splitlines()[-1] if out else proc.returncode}"
+    m = re.search(r"version ([0-9][^\s,]*)", out)
+    found = m.group(1) if m else out
+    if found != wanted:
+        return f"lean {found} found but proofs are pinned to {pinned} (./lean-toolchain); results would not be meaningful"
+    return None
+
+
+def require_lean(test: unittest.TestCase) -> str:
+    reason = lean_unavailable_reason()
+    if reason:
+        _env_unavailable(test, reason)
+    return _which("lean", Path.home() / ".elan/bin/lean") or "lean"
+
+
+def require_cargo(test: unittest.TestCase) -> str:
+    cargo = _which("cargo", Path.home() / ".cargo/bin/cargo")
+    if cargo is None:
+        _env_unavailable(test, "cargo (Rust toolchain) not installed")
+    return cargo or "cargo"
+
+
+def require_numpy(test: unittest.TestCase) -> None:
+    if not HAVE_NUMPY:
+        _env_unavailable(test, NUMPY_MISSING_REASON)
+
+
+def needs_numpy(obj):
+    """Decorator: skip a test when the optional numpy extra is absent (never in strict CI mode)."""
+    return unittest.skipUnless(HAVE_NUMPY or STRICT_TOOLCHAINS, NUMPY_MISSING_REASON)(obj)
+
+
+def require_pdf_renderer(test: unittest.TestCase) -> None:
+    spec = importlib.util.spec_from_file_location("_pdf_probe", ROOT / "scripts/generate_crypto_wave_pdf.py")
+    mod = importlib.util.module_from_spec(spec)
+    assert spec.loader is not None
+    spec.loader.exec_module(mod)
+    if mod._find_chromium() is None and shutil.which("libreoffice") is None:
+        _env_unavailable(test, "no headless PDF renderer (Chromium/Chrome or LibreOffice) installed")
 
 from socrate_crypto.ai_math_risk import (
     ai_math_markdown_report,
@@ -320,6 +418,7 @@ class TestAiMathRiskEvaluation(unittest.TestCase):
 class TestWave1Deliverables(unittest.TestCase):
     """Verify Wave 1 Patch Kit, CycloneDX 1.6 CBOM, Defensive Attack Sims, and Lean 4.36 proof."""
 
+    @needs_numpy
     def test_defensive_attack_simulations_and_patch_defenses(self) -> None:
         res = run_all_attack_simulations()
         self.assertTrue(res["all_attacks_reproduced"])
@@ -343,11 +442,9 @@ class TestWave1Deliverables(unittest.TestCase):
             self.assertIn("BN254", names)
 
     def test_lean4_chevignard_zero_sorry_zero_custom_axioms(self) -> None:
-        lean_bin = Path.home() / ".elan/bin/lean"
+        lean_bin = require_lean(self)
         lean_file = ROOT / "lean/ChevignardLegendre.lean"
-        if not lean_bin.exists():
-            self.skipTest("lean binary not installed")
-        proc = subprocess.run([str(lean_bin), str(lean_file)], capture_output=True, text=True, check=True)
+        proc = subprocess.run([lean_bin, str(lean_file)], cwd=ROOT, capture_output=True, text=True, check=True)
         out = proc.stdout + proc.stderr
         self.assertNotIn("sorryAx", out)
         self.assertNotIn("Classical.choice", out)
@@ -505,14 +602,12 @@ class TestWave2Deliverables(unittest.TestCase):
     """Verify Wave 2 Lean 4 proofs (SemaevS3Root + CMjZero), BN254->EIP-2537/STARK, secp256k1 custody, and CBOM public-key link."""
 
     def test_lean4_wave2_semaev_and_cmjzero_constructive(self) -> None:
-        lean_bin = Path.home() / ".elan/bin/lean"
-        if not lean_bin.exists():
-            self.skipTest("lean binary not installed")
+        lean_bin = require_lean(self)
         for fname, expected_thms in [
             ("SemaevS3Root.lean", ["semaev_discriminant_identity", "semaev_s3_collinear_vanishes_mod", "semaev_s3_f977_secp_family_root"]),
             ("CMjZero.lean", ["cm_j0_glv_six_fold_orbit", "secp256k1_glv_beta_cyclotomic", "bn254_glv_beta_cyclotomic", "bls12_381_glv_beta_cyclotomic"]),
         ]:
-            proc = subprocess.run([str(lean_bin), str(ROOT / "lean" / fname)], capture_output=True, text=True, check=True)
+            proc = subprocess.run([lean_bin, str(ROOT / "lean" / fname)], cwd=ROOT, capture_output=True, text=True, check=True)
             out = proc.stdout + proc.stderr
             self.assertNotIn("sorryAx", out)
             self.assertNotIn("Classical.choice", out)
@@ -787,12 +882,10 @@ class TestWave3Deliverables(unittest.TestCase):
     """Verify Wave 3 Lean 4 Golay/E8 proof, E8/Golay reconciliation, and RunuX eBPF/ESP RFC 8784 stack."""
 
     def test_lean4_wave3_golay_leech_e8_constructive(self) -> None:
-        lean_bin = Path.home() / ".elan/bin/lean"
-        if not lean_bin.exists():
-            self.skipTest("lean binary not installed")
+        lean_bin = require_lean(self)
         proc = subprocess.run(
-            [str(lean_bin), str(ROOT / "lean/GolayLeechReconciliation.lean")],
-            capture_output=True, text=True, check=True,
+            [lean_bin, str(ROOT / "lean/GolayLeechReconciliation.lean")],
+            cwd=ROOT, capture_output=True, text=True, check=True,
         )
         out = proc.stdout + proc.stderr
         self.assertNotIn("sorryAx", out)
@@ -806,6 +899,7 @@ class TestWave3Deliverables(unittest.TestCase):
         ):
             self.assertIn(thm, proc.stdout)
 
+    @needs_numpy
     def test_e8_voronoi_and_golay24_reconciliation(self) -> None:
         cw = golay24_encode(0xA5A)
         # 3-bit error must recover cleanly
@@ -829,6 +923,7 @@ class TestWave3Deliverables(unittest.TestCase):
         self.assertTrue(bench["e8_vs_z8_reconciliation"]["all_quantized_points_in_e8"])
         self.assertEqual(bench["golay24_fuzzy_extractor"]["recovery_rate_pct"], 100.0)
 
+    @needs_numpy
     def test_runux_ebpf_tls_ike_filter_and_rfc8784_ppk(self) -> None:
         # TLS 1.3 ServerHello downgrade to P-256 dropped; X25519MLKEM768 allowed
         bad_sh = build_tls_handshake_record(2, [], key_share_group=0x0017)
@@ -868,14 +963,15 @@ class TestWave3Deliverables(unittest.TestCase):
             fw_rs = (Path(td) / "w3/runux_kernel/src/bin/runux_crypto_fw.rs").read_text(encoding="utf-8")
             self.assertIn("#![forbid(unsafe_code)]", fw_rs)
 
-        # If local Rust cargo is installed, run real `cargo test` on the Wave 3 crate!
-        cargo_bin = Path.home() / ".cargo/bin/cargo"
-        if cargo_bin.exists():
+        # Run the real `cargo test` on the Wave 3 crate (skipped locally if cargo is absent, required in CI).
+        cargo_bin = require_cargo(self)
+        if cargo_bin:
             subprocess.run(
-                [str(cargo_bin), "test", "--manifest-path", str(ROOT / "patches/wave3/runux_kernel/Cargo.toml"), "--quiet"],
+                [cargo_bin, "test", "--manifest-path", str(ROOT / "patches/wave3/runux_kernel/Cargo.toml"), "--quiet"],
                 check=True, capture_output=True, text=True,
             )
 
+    @needs_numpy
     def test_wave3_loop1_redteam_regressions(self) -> None:
         """Regression suite locking all 17 Wave 3 Loop 1 Red-Team findings (C1-C4, H1-H7, M1-M4, L1-L2)."""
         import struct
@@ -1021,12 +1117,10 @@ class TestWave4MiniCirgAndSdk(unittest.TestCase):
     """Verify Wave 4 Mini-CIRG (GWAYA, AutoevolveAI, AMCP, Dudect/Telemetry), Lean 4 proof & OSS SDK."""
 
     def test_lean4_wave4_minicirg_gate_soundness_constructive(self) -> None:
-        lean_bin = Path.home() / ".elan/bin/lean"
-        if not lean_bin.exists():
-            self.skipTest("lean binary not installed")
+        lean_bin = require_lean(self)
         proc = subprocess.run(
-            [str(lean_bin), str(ROOT / "lean/MiniCirgGateSoundness.lean")],
-            capture_output=True, text=True, check=True,
+            [lean_bin, str(ROOT / "lean/MiniCirgGateSoundness.lean")],
+            cwd=ROOT, capture_output=True, text=True, check=True,
         )
         out = proc.stdout + proc.stderr
         self.assertNotIn("sorryAx", out)
@@ -1040,6 +1134,7 @@ class TestWave4MiniCirgAndSdk(unittest.TestCase):
         ):
             self.assertIn(thm, proc.stdout)
 
+    @needs_numpy
     def test_minicirg_gwaya_sarif_autoevolve_and_blinding(self) -> None:
         with self.assertRaises(ValueError):
             run_gwaya_ci_gate()
@@ -1085,6 +1180,7 @@ class TestWave4MiniCirgAndSdk(unittest.TestCase):
             r_dis = run_gwaya_ci_gate(target_dir=clean, run_neg_controls=False)
             self.assertEqual(r_dis["verdict"], "FAIL")
 
+    @needs_numpy
     def test_amcp_fleet_monotone_fail_closed(self) -> None:
         with self.assertRaises(ValueError):
             scan_amcp_fleet({"targets": []})
@@ -1109,6 +1205,7 @@ class TestWave4MiniCirgAndSdk(unittest.TestCase):
             self.assertEqual(f_miss["fleet_verdict"], "FAIL")
             self.assertGreaterEqual(f_miss["aggregate_severity_counts"]["CRITICAL"], 1)
 
+    @needs_numpy
     def test_dudect_welch_and_telemetry_anomaly_pipeline(self) -> None:
         import numpy as np
 
@@ -1143,6 +1240,7 @@ class TestWave4MiniCirgAndSdk(unittest.TestCase):
         self.assertEqual(analyze_firewall_telemetry_anomalies(spray_logs)["alert_level"], "CRITICAL_ATTACK")
         self.assertEqual(analyze_firewall_telemetry_anomalies(["not-json{"])["alert_level"], "ELEVATED")
 
+    @needs_numpy
     def test_community_sdk_rust_embed_and_quickstart_demo(self) -> None:
         proc = subprocess.run(
             [sys.executable, str(ROOT / "examples/community_quickstart_demo.py")],
@@ -1150,14 +1248,15 @@ class TestWave4MiniCirgAndSdk(unittest.TestCase):
         )
         self.assertIn("COMMUNITY QUICKSTART DEMO: PASS", proc.stdout)
 
-        cargo_bin = Path.home() / ".cargo/bin/cargo"
-        if cargo_bin.exists():
+        cargo_bin = require_cargo(self)
+        if cargo_bin:
             rproc = subprocess.run(
-                [str(cargo_bin), "run", "--quiet", "--manifest-path", str(ROOT / "sdk/rust_embed_example/Cargo.toml")],
+                [cargo_bin, "run", "--quiet", "--manifest-path", str(ROOT / "sdk/rust_embed_example/Cargo.toml")],
                 capture_output=True, text=True, check=True,
             )
             self.assertIn("RUST_EMBED_EXAMPLE: PASS", rproc.stdout)
 
+    @needs_numpy
     def test_wave4_loop1_redteam_regressions(self) -> None:
         """Regression suite locking all 15 Wave 4 Loop 1 Red-Team findings (C1-C3, H1-H5, M1-M5, L1-L2)."""
         with tempfile.TemporaryDirectory() as td:
@@ -1294,6 +1393,7 @@ class TestWave4MiniCirgAndSdk(unittest.TestCase):
             self.assertIn("CRYPTOSHIELD_REF", tpl)
             self.assertIn("hashFiles('cryptoshield.sarif')", tpl)
 
+    @needs_numpy
     def test_wave4_loop2_redteam_regressions(self) -> None:
         """Regression suite locking all 10 Wave 4 Loop 2 Red-Team findings (C1, H1-H5, M1-M4)."""
         from socrate_crypto.mini_cirg import _verify_lean_dir_zero_sorry
@@ -1310,11 +1410,13 @@ class TestWave4MiniCirgAndSdk(unittest.TestCase):
             )
             l_bad = _verify_lean_dir_zero_sorry(t / "lean_cheat")
             self.assertFalse(l_bad["passed"])
-            # Real repo lean/ directory (5 constructive proofs) MUST PASS
-            if (Path.home() / ".elan/bin/lean").exists():
+            # Real repo lean/ directory (5 constructive proofs) MUST PASS with the pinned toolchain
+            if lean_unavailable_reason() is None:
                 l_ok = _verify_lean_dir_zero_sorry(ROOT / "lean")
-                self.assertTrue(l_ok["passed"])
+                self.assertTrue(l_ok["passed"], l_ok)
                 self.assertEqual(l_ok["files_checked"], 5)
+            elif STRICT_TOOLCHAINS:
+                self.fail(f"CRYPTOSHIELD_REQUIRE_TOOLCHAINS=1 but {lean_unavailable_reason()}")
 
             # W4-L2-H2: Ancestor dir named `target` MUST NOT skip PEMs or configs inside target_dir!
             under_target = t / "target" / "my_service"
@@ -1394,6 +1496,10 @@ class TestWave5V1Release(unittest.TestCase):
     def test_v1_dress_rehearsal_and_deliverables(self) -> None:
         from socrate_crypto.release_dress_rehearsal import run_v1_dress_rehearsal
 
+        # Pillars 3 (Lean 4 proofs) and 6 (Rust crate + SDK) need the external toolchains.
+        require_numpy(self)
+        require_lean(self)
+        require_cargo(self)
         with tempfile.TemporaryDirectory() as td:
             ev_path = Path(td) / "evidence.json"
             res = run_v1_dress_rehearsal(ROOT, include_live_local=False, evidence_out=ev_path)
@@ -2825,6 +2931,7 @@ class TestPlanBWaveB1EmergencyAndBenchmarks(unittest.TestCase):
             self.assertEqual(proc_bad_ext.returncode, 2)
 
             # Valid PDF generation + C2 real Lean 4 module names & honest local-only KPIs
+            require_pdf_renderer(self)
             proc_p = subprocess.run(
                 [
                     sys.executable,
@@ -3033,6 +3140,7 @@ class TestPlanBWaveB2Bn254Emergency(unittest.TestCase):
                 )
                 self.assertEqual(res_bm.returncode, 2, f"Expected exit 2 for bad meta #{idx}: {res_bm.stderr}")
 
+            require_pdf_renderer(self)
             subprocess.run(
                 [
                     sys.executable, str(ROOT / "scripts/generate_crypto_wave_pdf.py"),
@@ -3053,6 +3161,7 @@ class TestPlanBWaveB2Bn254Emergency(unittest.TestCase):
 class TestLeakResilienceLoopV160(unittest.TestCase):
     """Permanent regression lock for all 10 adversarial cryptographic leak scenarios (v1.6.0-leak-shield)."""
 
+    @needs_numpy
     def test_ten_scenario_leak_audit_cli_and_module(self) -> None:
         import os
         from socrate_crypto.leak_resilience_loop import run_ten_scenario_leak_resilience_audit
@@ -3445,12 +3554,15 @@ class TestV2ReleaseDockerCloudAndTrustDocs(unittest.TestCase):
     """Verify v2.0.0 release metadata, hardened Docker/Cloud quickstart, and Red-Alert community docs."""
 
     def test_v2_release_packaging_docker_hardening_and_cloud_quickstart(self) -> None:
-        # 1. Canonical MIT LICENSE + pyproject.toml bumped to 2.0.0 + Rust crates MIT + community trust docs
+        # 1. Canonical MIT LICENSE + pyproject.toml at 2.0.2 + Rust crates MIT + community trust docs
         lic_txt = (ROOT / "LICENSE").read_text(encoding="utf-8")
         self.assertIn("MIT License", lic_txt)
         self.assertIn("Permission is hereby granted, free of charge", lic_txt)
         pyproject_txt = (ROOT / "pyproject.toml").read_text(encoding="utf-8")
-        self.assertIn('version = "2.0.0"', pyproject_txt)
+        self.assertIn('version = "2.0.2"', pyproject_txt)
+        # numpy is an optional extra, never a hard runtime dependency
+        self.assertIn('sim = ["numpy>=1.24"]', pyproject_txt)
+        self.assertIn("dependencies = []", pyproject_txt)
         self.assertIn('license = { file = "LICENSE" }', pyproject_txt)
         self.assertIn("License :: OSI Approved :: MIT License", pyproject_txt)
         for cargo_rel in (
@@ -3565,22 +3677,32 @@ class TestV2ReleaseDockerCloudAndTrustDocs(unittest.TestCase):
 class TestSkillSelftests(unittest.TestCase):
     """Run every Antigravity skill helper script's --selftest cleanly."""
 
+    def _run_selftest(self, script: Path) -> None:
+        proc = subprocess.run(
+            [sys.executable, str(script), "--selftest"],
+            capture_output=True,
+            text=True,
+            env=child_env(),
+        )
+        self.assertEqual(proc.returncode, 0, f"{script.name} --selftest failed:\n{proc.stdout[-2000:]}\n{proc.stderr[-4000:]}")
+        payload = json.loads(proc.stdout)
+        self.assertEqual(payload["selftest"], "PASS")
+
     def test_all_four_skill_scripts(self) -> None:
-        scripts = [
+        require_numpy(self)
+        for script in (
             ROOT / ".agents/skills/cybersecurity/scripts/audit_ecc_compliance.py",
             ROOT / ".agents/skills/ecc-cryptanalysis-auditor/scripts/run_ecc_risk_pipeline.py",
             ROOT / ".agents/skills/rmyndharis-security-auditor/scripts/threat_score_selftest.py",
-            ROOT / ".agents/skills/crypto-redteam-verifier/scripts/run_attack_sim_selftest.py",
-        ]
-        for script in scripts:
-            proc = subprocess.run(
-                [sys.executable, str(script), "--selftest"],
-                capture_output=True,
-                text=True,
-                check=True,
-            )
-            payload = json.loads(proc.stdout)
-            self.assertEqual(payload["selftest"], "PASS")
+        ):
+            with self.subTest(script=script.name):
+                self._run_selftest(script)
+
+    def test_crypto_redteam_verifier_skill_selftest(self) -> None:
+        # The red-team verifier also kernel-checks all 5 Lean proofs, so it needs the pinned Lean toolchain.
+        require_numpy(self)
+        require_lean(self)
+        self._run_selftest(ROOT / ".agents/skills/crypto-redteam-verifier/scripts/run_attack_sim_selftest.py")
 
 
 if __name__ == "__main__":

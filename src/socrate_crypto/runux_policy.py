@@ -3452,11 +3452,15 @@ mod tests {
         let sh_wire = fragment_as_tls_records(&sh, &[sh.len()]);
         let srv_handle = thread::spawn(move || {
             if let Ok((mut s, _)) = up_listener.accept() {
+                let _ = s.set_read_timeout(Some(Duration::from_secs(5)));
                 let mut ch_buf = vec![0u8; 20_000];
                 let _ = s.read(&mut ch_buf);
                 let _ = s.write_all(&sh_wire);
                 let _ = s.write_all(b"\x17\x03\x03\x00\x04PING");
                 let _ = s.shutdown(Shutdown::Write);
+                // Drain the rest of the ClientHello until the proxy closes: dropping a socket with
+                // unread bytes sends a TCP RST that can race the proxy's ServerHello read.
+                let _ = io::copy(&mut s, &mut io::sink());
             }
         });
 

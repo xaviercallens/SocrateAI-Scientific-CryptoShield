@@ -13,6 +13,8 @@ from __future__ import annotations
 import math
 from typing import Any, Dict, List, Tuple
 
+from ._optional import require_numpy
+
 # Exact systematic generator matrix G = [I_12 | B] matching lean/GolayLeechReconciliation.lean
 GOLAY_G_ROWS: Tuple[int, ...] = (
     0x800DC5,
@@ -112,7 +114,7 @@ MAX_E8_COORD: float = float(1 << 50)
 
 def _nearest_d8(x: Any) -> Any:
     """Conway-Sloane O(8) exact nearest lattice point in D_8 = {z in Z^8 : sum(z) even}."""
-    import numpy as np
+    np = require_numpy("socrate_crypto.lattice_reconciliation (E8/Golay reconciliation)")
 
     z = np.rint(x).astype(np.int64)
     if int(np.sum(z)) % 2 != 0:
@@ -129,7 +131,7 @@ def e8_nearest_point(x: Any) -> Any:
     Returns a float64 vector u in E_8 (equivalently 2*u in 2*E_8 subset Z^8).
     Rejects non-8D, non-finite, or |x_i| > 2^50 inputs to prevent int64 overflow & ULP loss.
     """
-    import numpy as np
+    np = require_numpy("socrate_crypto.lattice_reconciliation (E8/Golay reconciliation)")
 
     arr = np.asarray(x, dtype=np.float64)
     if arr.shape != (8,) or not np.all(np.isfinite(arr)):
@@ -145,7 +147,7 @@ def e8_nearest_point(x: Any) -> Any:
 
 def is_in_e8(u: Any) -> bool:
     """Verify u in E_8 <=> v = 2*u in Z^8 has uniform coordinate parity and sum(v) % 4 == 0."""
-    import numpy as np
+    np = require_numpy("socrate_crypto.lattice_reconciliation (E8/Golay reconciliation)")
 
     try:
         arr = np.asarray(u, dtype=np.float64)
@@ -180,7 +182,7 @@ def benchmark_e8_and_golay_reconciliation(
     if trials < 1 or not math.isfinite(noise_sigma) or noise_sigma < 0.0:
         raise ValueError("trials must be >= 1 and noise_sigma must be finite >= 0")
 
-    import numpy as np
+    np = require_numpy("socrate_crypto.lattice_reconciliation (E8/Golay reconciliation)")
 
     rng = np.random.default_rng(seed)
 

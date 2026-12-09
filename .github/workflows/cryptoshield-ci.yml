@@ -22,16 +22,19 @@ jobs:
         with:
           python-version: "3.11"
 
-      - name: Install pinned dependencies
-        run: python3 -m pip install "numpy>=1.26,<3.0"
+      - name: Install package with the optional numerical-simulation extra
+        run: python3 -m pip install -e ".[sim]" "numpy>=1.26,<3.0"
 
       - name: Set up Rust stable toolchain
         uses: dtolnay/rust-toolchain@stable
 
       - name: Install Lean 4 (elan) and verify all 5 constructive 0-sorry proofs (strict axiom allowlist)
         run: |
-          curl -sSf https://raw.githubusercontent.com/leanprover/elan/master/elan-init.sh | sh -s -- -y --default-toolchain leanprover/lean4:v4.36.0
+          LEAN_TOOLCHAIN="$(tr -d '[:space:]' < lean-toolchain)"
+          echo "Pinned Lean toolchain (from ./lean-toolchain): ${LEAN_TOOLCHAIN}"
+          curl -sSf https://raw.githubusercontent.com/leanprover/elan/master/elan-init.sh | sh -s -- -y --default-toolchain "${LEAN_TOOLCHAIN}"
           export PATH="$HOME/.elan/bin:$PATH"
+          lean --version
           python3 - <<'PY'
           import pathlib, sys
           sys.path.insert(0, "src")
@@ -44,6 +47,8 @@ jobs:
       - name: Run Python unit & regression tests (fail on SyntaxWarning)
         env:
           PYTHONPATH: src
+          # Lean, cargo, a PDF renderer and numpy are all present here: any toolchain skip is a failure.
+          CRYPTOSHIELD_REQUIRE_TOOLCHAINS: "1"
         run: |
           export PATH="$HOME/.elan/bin:$PATH"
           python3 -W error::SyntaxWarning -m unittest discover -s tests -v

@@ -25,6 +25,7 @@ from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any, Dict, List, Optional, Sequence, Tuple
 
+from ._optional import require_numpy
 from .bn254_migration import audit_bn254_directory
 from .cbom import build_cyclonedx_cbom
 from .runux_policy import (
@@ -53,7 +54,7 @@ _LOCATION_LINE_RE = re.compile(r"^(.*):([0-9]+)$")
 # ---------------------------------------------------------------------------
 
 def _validate_timing_trace(seq: Sequence[Any], label: str) -> Any:
-    import numpy as np
+    np = require_numpy("socrate_crypto.mini_cirg (Dudect/telemetry statistics)")
 
     if isinstance(seq, (str, bytes)) or not hasattr(seq, "__len__"):
         raise ValueError(f"{label} must be a 1-D numeric sequence")
@@ -73,7 +74,7 @@ def _validate_timing_trace(seq: Sequence[Any], label: str) -> Any:
 
 def _welch_t_normalized(xa: Any, xb: Any, threshold: float) -> Tuple[float, bool, bool]:
     """Compute Welch's two-sample t-statistic on pre-scaled 1-D arrays with fail-closed zero-variance handling."""
-    import numpy as np
+    np = require_numpy("socrate_crypto.mini_cirg (Dudect/telemetry statistics)")
 
     mean_xa = float(np.mean(xa))
     mean_xb = float(np.mean(xb))
@@ -114,7 +115,7 @@ def detect_timing_leakage_welch(
     """
     if isinstance(threshold, bool) or not isinstance(threshold, (int, float)) or not math.isfinite(threshold) or threshold <= 0.0:
         raise ValueError("threshold must be a finite positive number")
-    import numpy as np
+    np = require_numpy("socrate_crypto.mini_cirg (Dudect/telemetry statistics)")
 
     arr_a = _validate_timing_trace(class_a_ns, "class_a_ns")
     arr_b = _validate_timing_trace(class_b_ns, "class_b_ns")
@@ -469,7 +470,7 @@ def run_autoevolve_negative_controls(inject_blinding_fault: bool = False) -> Dic
         })
 
         # Control 5: Dudect Welch's t-test detects 50ns leak & passes constant-time null
-        import numpy as np
+        np = require_numpy("socrate_crypto.mini_cirg (Dudect/telemetry statistics)")
 
         rng = np.random.default_rng(20261208)
         base_a = rng.normal(1000.0, 5.0, size=200)
@@ -726,14 +727,35 @@ def _verify_lean_dir_zero_sorry(lean_dir: Path) -> Dict[str, Any]:
     lean_bin = shutil.which("lean") or str(Path.home() / ".elan/bin/lean")
     if not Path(lean_bin).exists():
         return {"passed": False, "reason": "lean binary not installed (fail-closed)", "files_checked": 0}
+    # Lean runs with cwd=lean_dir so elan picks up the repo's ./lean-toolchain pin.
+    # Resolve the toolchain once up front: when elan has to fetch the pinned toolchain lazily, its
+    # download/progress output must not be mixed into (and fail) the first proof check.
+    try:
+        warm = subprocess.run([lean_bin, "--version"], cwd=root_resolved, capture_output=True, text=True, timeout=900)
+    except (OSError, subprocess.TimeoutExpired) as exc:
+        return {"passed": False, "reason": f"lean toolchain not usable (fail-closed): {exc}", "files_checked": 0}
+    if warm.returncode != 0:
+        return {
+            "passed": False,
+            "reason": "lean toolchain not usable (fail-closed)",
+            "files_checked": 0,
+            "lean_diagnostics": (warm.stdout + warm.stderr)[-2000:],
+        }
     for lf in lean_files:
         src_no_comments = _strip_lean_comments(lf.read_text(encoding="utf-8", errors="ignore"))
         if _LEAN_CUSTOM_AXIOM_RE.search(src_no_comments):
             return {"passed": False, "reason": f"Forbidden custom `axiom` declaration in {lf.name}", "files_checked": len(lean_files)}
-        proc = subprocess.run([lean_bin, str(lf)], capture_output=True, text=True)
+        proc = subprocess.run([lean_bin, str(lf.resolve())], cwd=root_resolved, capture_output=True, text=True)
         out = proc.stdout + proc.stderr
         if proc.returncode != 0 or "sorryAx" in out or "Classical.choice" in out or "warning:" in out:
-            return {"passed": False, "reason": f"Lean check failed on {lf.name}", "files_checked": len(lean_files)}
+            diag = [ln for ln in out.splitlines() if "error" in ln or "warning:" in ln or "sorryAx" in ln or "Classical.choice" in ln]
+            return {
+                "passed": False,
+                "reason": f"Lean check failed on {lf.name}",
+                "files_checked": len(lean_files),
+                "lean_returncode": proc.returncode,
+                "lean_diagnostics": "\n".join(diag[:20])[:4000] or out[-4000:],
+            }
         for m in _LEAN_AXIOMS_LINE_RE.finditer(out):
             used = {tok.strip() for tok in m.group(1).split(",") if tok.strip()}
             disallowed = sorted(used - _LEAN_ALLOWED_AXIOMS)

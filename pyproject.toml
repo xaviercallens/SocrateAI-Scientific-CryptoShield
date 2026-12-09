@@ -4,8 +4,8 @@ build-backend = "setuptools.build_meta"
 
 [project]
 name = "socrate-crypto"
-version = "2.0.0"
-description = "SocrateAI Scientific CryptoShield v2.0.0: Turnkey Hybrid-PQC Edge Firewall, 10-Scenario Leak-Resilience Gate, 43-Profile Standard Matcher, Signed Threat Feed, Bilingual Web GUI, and Constructive Lean 4 Proofs."
+version = "2.0.2"
+description = "SocrateAI Scientific CryptoShield: Turnkey Hybrid-PQC Edge Firewall, 10-Scenario Leak-Resilience Gate, 43-Profile Standard Matcher, Signed Threat Feed, Bilingual Web GUI, and Constructive Lean 4 Proofs."
 readme = "README.md"
 license = { file = "LICENSE" }
 requires-python = ">=3.11"
@@ -15,9 +15,13 @@ classifiers = [
     "Programming Language :: Python :: 3.11",
     "Topic :: Security :: Cryptography",
 ]
-dependencies = [
-    "numpy>=1.24",
-]
+# The CLI, Web GUI, auditors and threat feed are Python-stdlib only.
+dependencies = []
+
+[project.optional-dependencies]
+# Numerical simulations: attack_sim, leak_resilience_loop (leak-audit), mini_cirg statistics
+# (gwaya-gate, Dudect/telemetry) and lattice_reconciliation.
+sim = ["numpy>=1.24"]
 
 [project.scripts]
 socrate-crypto = "socrate_crypto.cli:main"
