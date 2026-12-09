@@ -13,6 +13,7 @@ source/config files against:
 from __future__ import annotations
 
 import base64
+import fnmatch
 import ipaddress
 import math
 import re
@@ -1099,12 +1100,86 @@ def audit_live_upstream_tls_cert(
     }
 
 
+# REX-002: Secret/key-leak and post-restore sentinel rules are NEVER suppressible via .cryptoshieldignore or inline comments!
+NON_SUPPRESSIBLE_RULES = frozenset({
+    "sec-hardcoded-private-key",
+    "sec-raw-hex-private-key",
+    "sec-headerless-base64-key",
+    "sec-bip39-mnemonic-seed",
+    "sec-binary-private-key-container",
+    "crypto-post-restore-rotation-required",
+})
+_MAX_IGNORE_FILE_BYTES = 65536
+_MAX_IGNORE_PATTERNS = 200
+_INLINE_SUPPRESS_RE = re.compile(
+    r"(?:#|//)\s*cryptoshield\s*:\s*ignore\s+([a-z][a-z0-9-]{2,64})\s+--\s+(.+?)\s*$",
+    re.IGNORECASE,
+)
+
+
+def _load_cryptoshieldignore(target_dir: Path) -> List[str]:
+    """Load root-contained `.cryptoshieldignore` globs (H1 fail-closed: refuses symlinks, `\\`, `..`, & wildcard-leading patterns)."""
+    ig_path = target_dir / ".cryptoshieldignore"
+    if not ig_path.exists() or ig_path.is_symlink() or not ig_path.is_file():
+        return []
+    try:
+        raw = ig_path.read_bytes()
+    except OSError:
+        return []
+    if len(raw) > _MAX_IGNORE_FILE_BYTES:
+        return []
+    patterns: List[str] = []
+    for raw_line in raw.decode("utf-8", errors="ignore").splitlines():
+        pat = raw_line.strip()
+        if not pat or pat.startswith("#"):
+            continue
+        # Reject backslashes, absolute paths, and parent traversal in any segment
+        if "\\" in pat or pat.startswith("/") or ".." in pat.split("/"):
+            continue
+        norm_pat = pat[2:] if pat.startswith("./") else pat
+        if norm_pat.endswith("/"):
+            norm_pat = norm_pat.rstrip("/") + "/*"
+        # H1: Require a concrete literal non-wildcard leading segment (blocks `*.py`, `*/*`, `**/`, `a*`, `[!a]*`)
+        first_seg = norm_pat.split("/")[0]
+        if not first_seg or first_seg in (".", "..") or any(ch in first_seg for ch in ("*", "?", "[", "]")):
+            continue
+        patterns.append(norm_pat)
+        if len(patterns) >= _MAX_IGNORE_PATTERNS:
+            break
+    return patterns
+
+
+def _match_cryptoshieldignore(rel_posix: str, patterns: Sequence[str]) -> Optional[str]:
+    """Return the first matching `.cryptoshieldignore` pattern for `rel_posix`, or None."""
+    for pat in patterns:
+        if fnmatch.fnmatchcase(rel_posix, pat):
+            return pat
+        if pat.endswith("/*") and rel_posix.startswith(pat[:-1]):
+            return pat
+    return None
+
+
+def _extract_inline_suppression(raw_line: str, active_part: str) -> Optional[Tuple[str, str]]:
+    """Extract audited inline `# cryptoshield: ignore <rule_id> -- <reason>` strictly from the comment tail."""
+    comment_tail = raw_line[len(active_part):] if active_part else raw_line
+    m = _INLINE_SUPPRESS_RE.search(comment_tail)
+    if not m:
+        return None
+    rule_id = m.group(1).strip().lower()
+    reason = m.group(2).strip()
+    if rule_id in ("all", "any") or rule_id in NON_SUPPRESSIBLE_RULES or len(reason) < 8:
+        return None
+    return rule_id, reason
+
+
 def audit_config_directory(target_dir: Path, ignore_dirs: Optional[Sequence[str]] = None) -> Dict[str, object]:
     """Scan code, configuration, and binary key-container files for ECC/PQC & secret-leakage issues."""
     skip = set(ignore_dirs or (".git", "__pycache__", ".venv", "node_modules"))
     findings: List[AuditFinding] = []
     files_scanned = 0
     rfc10024_hybrid_found = False
+    ignore_patterns = _load_cryptoshieldignore(target_dir)
+    inline_suppressions: Dict[Tuple[str, int], Tuple[str, str]] = {}
 
     compiled_rules = [
         (rule_id, sev, std, re.compile(pattern, re.IGNORECASE), summary, remediation)
@@ -1297,6 +1372,9 @@ def audit_config_directory(target_dir: Path, ignore_dirs: Optional[Sequence[str]
                 prev_line_ctx = stripped_line[:160]
 
             active = _strip_line_comment(line)
+            sup = _extract_inline_suppression(line, active)
+            if sup is not None:
+                inline_suppressions[(rel.as_posix(), lineno)] = sup
             if active and active.strip():
                 active_lines.append((lineno, active))
             # H1 fix: Only count RFC 10024 hybrid when present in non-comment active directives!
@@ -1370,7 +1448,9 @@ def audit_config_directory(target_dir: Path, ignore_dirs: Optional[Sequence[str]
                 for rule_id, sev, std, rx, summary, remediation in compiled_rules:
                     if not (rule_id == "sec-hardcoded-private-key" or is_sol):
                         continue
-                    for m in rx.finditer(chunk):
+                    # L3: On Solidity files with an inline suppression comment, scan only the non-suppression code prefix for non-secret rules
+                    scan_chunk = active if (is_sol and rule_id != "sec-hardcoded-private-key" and sup is not None) else chunk
+                    for m in rx.finditer(scan_chunk):
                         dedup = (rule_id, m.group(0))
                         if dedup in seen_rule_tokens:
                             continue
@@ -1515,7 +1595,6 @@ def audit_config_directory(target_dir: Path, ignore_dirs: Optional[Sequence[str]
                                 matched_token=hm.group(0),
                             )
                         )
-                        break
 
             if _SHARED_HMAC_ALG_RE.search(full_active) and _MULTI_VERIFIER_CTX_RE.search(full_active):
                 for lineno, act in active_lines:
@@ -1532,7 +1611,6 @@ def audit_config_directory(target_dir: Path, ignore_dirs: Optional[Sequence[str]
                                 matched_token=jm.group(0),
                             )
                         )
-                        break
 
             # Wave B3 context-gated VPN / IPsec checks (zero false positives on Python/JS/Go variable names!)
             is_swanctl_ctx = path.name.lower() == "swanctl.conf" or (
@@ -1595,30 +1673,34 @@ def audit_config_directory(target_dir: Path, ignore_dirs: Optional[Sequence[str]
                             )
                         )
 
-            # Wave B4 H1 + L2-M2 multiline checks: jwt.decode(nested_call(), verify=False / complete: true) & multiline algorithms: [..., "none"]
+            # Wave B4 H1 + L2-M2 + M3 multiline checks: exact match-offset line attribution (prevents decoy-line suppression hijack!)
             _JWT_MULTILINE_UNSAFE_RE = re.compile(
                 r"(?:\bjwt\.decode\(\s*(?:[^()]|\([^()]*\)){0,240}?(?:\bverify\s*=\s*False\b|\bcomplete\s*:\s*true\b|['\"]verify_?signature['\"]\s*:\s*['\"]?false['\"]?\b)|(?<![A-Za-z0-9_])['\"]?algorithms['\"]?\s*[:=]\s*[\[\(\{][^\]\)\}]{0,240}?['\"]none['\"])",
                 re.IGNORECASE | re.DOTALL,
             )
-            if not any(f.rule_id == "jwt-unsafe-alg-policy" and f.location.startswith(f"{rel}:") for f in findings):
-                ml_jwt = _JWT_MULTILINE_UNSAFE_RE.search(_JWT_DENY_INLINE_RE.sub("", full_active))
-                if ml_jwt is not None:
-                    hit_lineno = active_lines[0][0]
-                    for ln, act in active_lines:
-                        if "jwt.decode(" in act.lower() or "algorithms" in act.lower():
-                            hit_lineno = ln
-                            break
-                    findings.append(
-                        AuditFinding(
-                            rule_id="jwt-unsafe-alg-policy",
-                            severity="CRITICAL",
-                            standard="RFC 8725 §3.1 / Plan B B4",
-                            location=f"{rel}:{hit_lineno}",
-                            summary="Unauthenticated multiline JWT decode or `algorithms` allowlist permitting `none` detected.",
-                            remediation="Fail closed: reject `none` and verify JWT signatures with strict ES384/PS384 or internal HS384/HS512 allowlist (`jwt_es384_hs384_guard`).",
-                            matched_token="jwt-none",
-                        )
+            masked_active_lines = [(ln, _JWT_DENY_INLINE_RE.sub("", act)) for ln, act in active_lines]
+            masked_full = "\n".join(a for _, a in masked_active_lines)
+            existing_jwt_locs = {
+                f.location for f in findings if f.rule_id == "jwt-unsafe-alg-policy" and f.location.startswith(f"{rel}:")
+            }
+            for ml_jwt in _JWT_MULTILINE_UNSAFE_RE.finditer(masked_full):
+                line_idx = masked_full.count("\n", 0, ml_jwt.start())
+                hit_lineno = masked_active_lines[min(line_idx, len(masked_active_lines) - 1)][0]
+                loc_str = f"{rel}:{hit_lineno}"
+                if loc_str in existing_jwt_locs:
+                    continue
+                existing_jwt_locs.add(loc_str)
+                findings.append(
+                    AuditFinding(
+                        rule_id="jwt-unsafe-alg-policy",
+                        severity="CRITICAL",
+                        standard="RFC 8725 §3.1 / Plan B B4",
+                        location=loc_str,
+                        summary="Unauthenticated multiline JWT decode or `algorithms` allowlist permitting `none` detected.",
+                        remediation="Fail closed: reject `none` and verify JWT signatures with strict ES384/PS384 or internal HS384/HS512 allowlist (`jwt_es384_hs384_guard`).",
+                        matched_token="jwt-none",
                     )
+                )
 
             # Wave B4 context-gated OpenSSH legacy cipher / non-ETM MAC checks (H2, M2: `=` syntax, quoted lists, sshd_config.d)
             rel_parts_lower = [p.lower() for p in rel.parts]
@@ -1764,27 +1846,68 @@ def audit_config_directory(target_dir: Path, ignore_dirs: Optional[Sequence[str]
                         if _COSIGN_SIGN_CMD_RE.search(subcmd):
                             cosign_sign_subcmds.append((ln, subcmd))
                 if cosign_sign_subcmds and not any(_COSIGN_KEY_FLAG_RE.search(subcmd) for _, subcmd in cosign_sign_subcmds):
-                    findings.append(
-                        AuditFinding(
-                            rule_id="supplychain-cosign-missing-secondary-kms",
-                            severity="MEDIUM",
-                            standard="Plan B B4 Fail-Closed Dual Signing",
-                            location=f"{rel}:{cosign_sign_subcmds[0][0]}",
-                            summary="Cosign keyless OIDC signing/attestation workflow has no secondary P-384 HSM/KMS signature (`--key`).",
-                            remediation="Enforce fail-closed dual signing (keyless Sigstore OIDC + mandatory P-384 KMS `--key` signature) to prevent silent downgrade.",
-                            matched_token="cosign-keyless-only",
+                    seen_cosign_lns: set[int] = set()
+                    for cln, _ in cosign_sign_subcmds:
+                        if cln in seen_cosign_lns:
+                            continue
+                        seen_cosign_lns.add(cln)
+                        findings.append(
+                            AuditFinding(
+                                rule_id="supplychain-cosign-missing-secondary-kms",
+                                severity="MEDIUM",
+                                standard="Plan B B4 Fail-Closed Dual Signing",
+                                location=f"{rel}:{cln}",
+                                summary="Cosign keyless OIDC signing/attestation workflow has no secondary P-384 HSM/KMS signature (`--key`).",
+                                remediation="Enforce fail-closed dual signing (keyless Sigstore OIDC + mandatory P-384 KMS `--key` signature) to prevent silent downgrade.",
+                                matched_token="cosign-keyless-only",
+                            )
                         )
-                    )
+
+    # REX-002: Apply audited `.cryptoshieldignore` & inline suppressions (NEVER suppressing secret/key-leak rules!)
+    active_findings: List[AuditFinding] = []
+    suppressed_findings: List[Dict[str, str]] = []
+    for f in findings:
+        if f.rule_id in NON_SUPPRESSIBLE_RULES:
+            active_findings.append(f)
+            continue
+        loc_file_raw, _, loc_line_s = f.location.rpartition(":")
+        loc_file = loc_file_raw.replace("\\", "/")
+        loc_line = int(loc_line_s) if loc_line_s.isdigit() else 0
+        inl = inline_suppressions.get((loc_file, loc_line))
+        if inl is not None and inl[0] == f.rule_id.lower():
+            suppressed_findings.append(
+                {
+                    "rule_id": f.rule_id,
+                    "location": f.location,
+                    "mechanism": "inline",
+                    "reason": inl[1],
+                }
+            )
+            continue
+        matched_pat = _match_cryptoshieldignore(loc_file, ignore_patterns) if ignore_patterns else None
+        if matched_pat is not None:
+            suppressed_findings.append(
+                {
+                    "rule_id": f.rule_id,
+                    "location": f.location,
+                    "mechanism": "cryptoshieldignore",
+                    "reason": f"Matched .cryptoshieldignore pattern '{matched_pat}'",
+                }
+            )
+            continue
+        active_findings.append(f)
 
     return {
         "epistemic_tag": "OFFICIAL_POLICY",
         "target_directory": str(target_dir),
         "files_scanned": files_scanned,
         "rfc_10024_hybrid_detected": rfc10024_hybrid_found,
-        "finding_count": len(findings),
+        "finding_count": len(active_findings),
+        "suppressed_count": len(suppressed_findings),
+        "suppressed_findings": suppressed_findings,
         "severity_counts": {
-            sev: sum(1 for f in findings if f.severity == sev)
+            sev: sum(1 for f in active_findings if f.severity == sev)
             for sev in ("CRITICAL", "HIGH", "MEDIUM", "INFO")
         },
-        "findings": [asdict(f) for f in findings],
+        "findings": [asdict(f) for f in active_findings],
     }

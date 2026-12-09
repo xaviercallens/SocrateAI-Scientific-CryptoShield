@@ -58,6 +58,13 @@ from .threat_feed import (
     strict_json_loads,
     verify_threat_feed,
 )
+from .user_rex import (
+    load_rex_backlog,
+    reject_symlink_components,
+    save_rex_backlog,
+    submit_rex_item,
+    triage_rex_backlog,
+)
 
 MAX_API_BODY_BYTES = MAX_FEED_BYTES  # 2 MiB cap for CBOM & Threat-Feed POST payloads
 MAX_TELEMETRY_TAIL_BYTES = 4 * 1024 * 1024  # 4 MiB bounded tail read
@@ -101,9 +108,12 @@ class ShieldState:
         scan_dir: Optional[Path] = None,
         telemetry_log: Optional[Path] = None,
         feed_path: Optional[Path] = None,
+        rex_path: Optional[Path] = None,
         hmac_key: Optional[Union[bytes, bytearray, ZeroizingSecretBuf]] = None,
         auth_token: Optional[Union[str, ZeroizingSecretBuf]] = None,
     ) -> None:
+        self._hmac_buf: Optional[ZeroizingSecretBuf] = None
+        self._auth_buf: Optional[ZeroizingSecretBuf] = None
         self._lock = threading.Lock()
         self._scan_lock = threading.Lock()
         self.scan_dir = scan_dir.resolve() if scan_dir is not None else None
@@ -111,8 +121,12 @@ class ShieldState:
             raise ValueError(f"Refusing symlink telemetry_log: {telemetry_log.name}")
         if feed_path is not None and feed_path.is_symlink():
             raise ValueError(f"Refusing symlink feed_path: {feed_path.name}")
+        if rex_path is not None:
+            reject_symlink_components(rex_path)
         self.telemetry_log = telemetry_log
         self.feed_path = feed_path
+        self.rex_path = rex_path
+        self._rex_backlog: Dict[str, Any] = load_rex_backlog(self.rex_path)
         if hmac_key is not None or auth_token is not None:
             disable_core_dumps()
         if isinstance(hmac_key, ZeroizingSecretBuf):
@@ -253,6 +267,47 @@ class ShieldState:
             "live_jepa_sec": tel["jepa_sec"],
             "models": list_open_weights_models(),
         }
+
+    def get_rex_triage(self) -> Dict[str, Any]:
+        with self._lock:
+            return triage_rex_backlog(self._rex_backlog)
+
+    def submit_rex_feedback(self, body: Dict[str, Any]) -> Dict[str, Any]:
+        allowed_fields = {"category", "severity", "title", "summary", "environment", "target_workstream"}
+        extra = set(body.keys()) - allowed_fields
+        if extra:
+            raise ValueError(f"Disallowed REX submission fields: {sorted(extra)}")
+        for req_k in ("category", "title", "summary"):
+            if not isinstance(body.get(req_k), str):
+                raise ValueError(f"Field '{req_k}' must be a string")
+        severity = body.get("severity", "MEDIUM")
+        environment = body.get("environment", "shield-gui-operator")
+        target_workstream = body.get("target_workstream", "B1-B6")
+        for opt_k, opt_v in (("severity", severity), ("environment", environment), ("target_workstream", target_workstream)):
+            if not isinstance(opt_v, str):
+                raise ValueError(f"Field '{opt_k}' must be a string")
+        with self._lock:
+            updated, item, dedup = submit_rex_item(
+                self._rex_backlog,
+                category=body["category"],
+                severity=severity,
+                title=body["title"],
+                summary=body["summary"],
+                environment=environment,
+                target_workstream=target_workstream,
+            )
+            persisted = False
+            if self.rex_path is not None:
+                updated = save_rex_backlog(updated, self.rex_path)
+                persisted = True
+            self._rex_backlog = updated
+            return {
+                "submitted": True,
+                "deduplicated": dedup,
+                "persisted": persisted,
+                "item": item,
+                "integrity_sha256": updated["integrity_sha256"],
+            }
 
     def prepare_crowd_share_bundle(self, *, reporter_seed: Optional[str] = None) -> Dict[str, Any]:
         tel = self.get_telemetry()
@@ -1208,6 +1263,7 @@ def create_shield_http_server(
     scan_dir: Optional[Path] = None,
     telemetry_log: Optional[Path] = None,
     feed_path: Optional[Path] = None,
+    rex_path: Optional[Path] = None,
     hmac_key: Optional[Union[bytes, bytearray, ZeroizingSecretBuf]] = None,
     auth_token: Optional[Union[str, ZeroizingSecretBuf]] = None,
     allowed_hosts: Optional[Sequence[str]] = None,
@@ -1235,6 +1291,7 @@ def create_shield_http_server(
         scan_dir=scan_dir,
         telemetry_log=telemetry_log,
         feed_path=feed_path,
+        rex_path=rex_path,
         hmac_key=hmac_key,
         auth_token=auth_token,
     )
@@ -1389,6 +1446,9 @@ def create_shield_http_server(
                 if path == "/api/ai-models":
                     self._send_json(HTTPStatus.OK, state.get_ai_models_status())
                     return
+                if path == "/api/rex":
+                    self._send_json(HTTPStatus.OK, state.get_rex_triage())
+                    return
                 if path == "/api/standards":
                     qs = urllib.parse.parse_qs(parsed.query)
                     q = qs.get("q", [None])[0]
@@ -1448,6 +1508,17 @@ def create_shield_http_server(
                     self._send_json(HTTPStatus.BAD_REQUEST, {"error": str(exc)})
                     return
                 self._send_json(HTTPStatus.OK, bundle)
+                return
+            if path == "/api/rex":
+                try:
+                    receipt = state.submit_rex_feedback(body)
+                except ValueError as exc:
+                    self._send_json(HTTPStatus.BAD_REQUEST, {"error": str(exc)})
+                    return
+                except OSError:
+                    self._send_json(HTTPStatus.INTERNAL_SERVER_ERROR, {"error": "Failed to persist REX backlog"})
+                    return
+                self._send_json(HTTPStatus.OK, receipt)
                 return
 
             self._send_json(HTTPStatus.NOT_FOUND, {"error": "Not found"})

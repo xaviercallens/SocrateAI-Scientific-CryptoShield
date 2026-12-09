@@ -380,20 +380,29 @@ def run_local_benchmarks(iterations: int = 200) -> Dict[str, Any]:
     return results
 
 
-def _fetch_metrics(host: str, health_port: int) -> Dict[str, Any]:
-    """Fetch `/metrics` directly without HTTP redirect following and with strict byte cap."""
-    conn = http.client.HTTPConnection(host, health_port, timeout=6)
-    try:
-        conn.request("GET", "/metrics", headers={"Host": f"{host}:{health_port}", "Connection": "close"})
-        resp = conn.getresponse()
-        if resp.status != 200:
-            raise RuntimeError(f"Unexpected HTTP {resp.status} from {host}:{health_port}/metrics")
-        raw = resp.read(_MAX_METRICS_BYTES + 1)
-        if len(raw) > _MAX_METRICS_BYTES:
-            raise RuntimeError("Metrics response exceeded 64 KiB cap")
-        return json.loads(raw.decode("utf-8"))
-    finally:
-        conn.close()
+def _fetch_metrics(host: str, health_port: int, retries: int = 3) -> Dict[str, Any]:
+    """Fetch `/metrics` directly without HTTP redirect following, with strict 64 KiB cap & transient retry (REX-001)."""
+    attempts = max(1, min(5, int(retries)))
+    last_err: Optional[Exception] = None
+    for attempt in range(attempts):
+        conn = http.client.HTTPConnection(host, health_port, timeout=6)
+        try:
+            conn.request("GET", "/metrics", headers={"Host": f"{host}:{health_port}", "Connection": "close"})
+            resp = conn.getresponse()
+            if resp.status != 200:
+                raise RuntimeError(f"Unexpected HTTP {resp.status} from {host}:{health_port}/metrics")
+            raw = resp.read(_MAX_METRICS_BYTES + 1)
+            if len(raw) > _MAX_METRICS_BYTES:
+                raise RuntimeError("Metrics response exceeded 64 KiB cap")
+            return json.loads(raw.decode("utf-8"))
+        except (TimeoutError, socket.timeout, OSError, http.client.HTTPException) as exc:
+            last_err = exc
+            if attempt + 1 < attempts:
+                time.sleep(0.35 * (attempt + 1))
+        finally:
+            conn.close()
+    assert last_err is not None
+    raise last_err
 
 
 def _openssl_probe_timed(host: str, tls_port: int, groups: str, timeout: float = 8.0) -> Tuple[float, bool, str]:

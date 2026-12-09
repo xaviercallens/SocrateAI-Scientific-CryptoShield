@@ -4160,6 +4160,425 @@ class TestPlanBWaveB4SshJwtSupplyChainEmergency(unittest.TestCase):
             self.assertIn("+MACs hmac-sha2-512-etm@openssh.com,hmac-sha2-256-etm@openssh.com", diffs["sshd_config"])
 
 
+class TestUserRexAndHourlyLoopV230(unittest.TestCase):
+    """v2.3.0: User Return-of-Experience (REX) Engine, REX-001 Retry Resilience & REX-002 Audited Suppression."""
+
+    def test_user_rex_zero_pii_dedup_sha256_cli_and_gui_api(self) -> None:
+        import http.client
+        import threading
+        from socrate_crypto.shield_gui import create_shield_http_server
+        from socrate_crypto.user_rex import (
+            build_default_rex_backlog,
+            load_rex_backlog,
+            resolve_rex_item,
+            save_rex_backlog,
+            submit_rex_item,
+            triage_rex_backlog,
+            verify_rex_backlog,
+        )
+
+        # 1. Tracked repo backlog verifies cleanly with SHA-256 integrity
+        repo_backlog = load_rex_backlog(ROOT / "reports/user_rex_backlog.json")
+        tri = triage_rex_backlog(repo_backlog)
+        self.assertEqual(tri["epistemic_tag"], "COMMUNITY_TELEMETRY")
+        self.assertGreaterEqual(tri["resolved_count"], 2)
+        self.assertGreaterEqual(tri["open_count"], 3)
+        self.assertEqual(tri["next_recommended_item"]["rex_id"], "REX-003")
+
+        # 2. Zero-PII & secret-leak rejection on all adversarial inputs
+        base = build_default_rex_backlog()
+        for bad_summary in (
+            "Contact admin@example.com for details",
+            "Server at 203.0.113.42 timed out",
+            "Host IPv6 2001:db8:85a3::8a2e:370:7334 failed",
+            "Located at /home/alice/secrets/key.pem",
+            "Leaked token " + "ghp" + "_" + "1234567890abcdefghij1234567890",
+            "-----BEGIN " + "PRIVATE KEY----- MIIEvg...",
+            "Raw key " + ("a1b2c3d4" * 8),
+            "Bad\x00control char",
+        ):
+            with self.assertRaises(ValueError):
+                submit_rex_item(
+                    base,
+                    category="DEPLOYMENT_FRICTION",
+                    severity="HIGH",
+                    title="Operational issue",
+                    summary=bad_summary,
+                )
+
+        # 3. Dedup increment + severity escalation + resolve + tamper rejection + symlink refusal
+        with tempfile.TemporaryDirectory() as td:
+            p = Path(td) / "rex.json"
+            save_rex_backlog(base, p)
+            b1, item1, d1 = submit_rex_item(
+                load_rex_backlog(p),
+                category="FALSE_POSITIVE",
+                severity="MEDIUM",
+                title="Helm chart comment triggers legacy rule",
+                summary="Helm template helper comments trigger false positive on clean chart.",
+                environment="Kubernetes / Helm 3",
+            )
+            self.assertFalse(d1)
+            self.assertEqual(item1["rex_id"], "REX-006")
+            b2, item2, d2 = submit_rex_item(
+                b1,
+                category="FALSE_POSITIVE",
+                severity="HIGH",
+                title="Helm chart comment triggers legacy rule",
+                summary="Second operator hit the same Helm comment FP.",
+            )
+            self.assertTrue(d2)
+            self.assertEqual(item2["reports_count"], 2)
+            self.assertEqual(item2["severity"], "HIGH")
+            self.assertGreater(item2["priority_score"], item1["priority_score"])
+            b3, resolved = resolve_rex_item(b2, rex_id="REX-006", resolution_note="Added Helm comment stripping.", resolved_in_tag="v2.3.1")
+            self.assertEqual(resolved["status"], "RESOLVED")
+            save_rex_backlog(b3, p)
+
+            # Tamper detection
+            tampered = json.loads(p.read_text(encoding="utf-8"))
+            tampered["items"][0]["title"] = "Tampered title"
+            with self.assertRaises(ValueError):
+                verify_rex_backlog(tampered)
+
+            # Symlink refusal
+            sym = Path(td) / "sym_rex.json"
+            sym.symlink_to(p)
+            with self.assertRaises(ValueError):
+                load_rex_backlog(sym)
+            with self.assertRaises(ValueError):
+                save_rex_backlog(b3, sym)
+
+            # 4. CLI `rex --submit` & `--triage`
+            cli_sub = subprocess.run(
+                [
+                    sys.executable, "-m", "socrate_crypto.cli", "rex",
+                    "--backlog", str(p),
+                    "--submit",
+                    "--category", "DOC_CLARITY",
+                    "--severity", "LOW",
+                    "--title", "Clarify Docker Compose scan mount",
+                    "--summary", "Document read-only SCAN_TARGET bind mount behavior clearly.",
+                ],
+                cwd=str(ROOT),
+                env={**__import__("os").environ, "PYTHONPATH": str(ROOT / "src")},
+                capture_output=True,
+                text=True,
+                check=True,
+            )
+            sub_payload = json.loads(cli_sub.stdout)
+            self.assertTrue(sub_payload["submitted"])
+
+            # 5. Shield GUI GET & POST /api/rex (with CSRF + zero-PII enforcement)
+            srv = create_shield_http_server(host="127.0.0.1", port=0, rex_path=p)
+            port = srv.server_address[1]
+            t = threading.Thread(target=srv.serve_forever, daemon=True)
+            t.start()
+            try:
+                conn = http.client.HTTPConnection("127.0.0.1", port, timeout=5)
+                conn.request("GET", "/api/rex", headers={"Host": f"127.0.0.1:{port}"})
+                r_get = conn.getresponse()
+                self.assertEqual(r_get.status, 200)
+                get_data = json.loads(r_get.read().decode("utf-8"))
+                self.assertEqual(get_data["epistemic_tag"], "COMMUNITY_TELEMETRY")
+
+                # Missing CSRF header -> 403
+                good_body = json.dumps({
+                    "category": "LATENCY_REGRESSION",
+                    "severity": "MEDIUM",
+                    "title": "Slow scan on monorepo node_modules",
+                    "summary": "Scanning nested vendor folders increases p95 latency.",
+                }).encode("utf-8")
+                conn.request("POST", "/api/rex", body=good_body, headers={"Host": f"127.0.0.1:{port}", "Content-Type": "application/json", "Content-Length": str(len(good_body))})
+                r_no_csrf = conn.getresponse()
+                r_no_csrf.read()
+                self.assertEqual(r_no_csrf.status, 403)
+
+                # Valid CSRF + zero-PII -> 200 persisted
+                conn.request("POST", "/api/rex", body=good_body, headers={"Host": f"127.0.0.1:{port}", "Content-Type": "application/json", "X-CryptoShield-Request": "1", "Content-Length": str(len(good_body))})
+                r_ok = conn.getresponse()
+                ok_data = json.loads(r_ok.read().decode("utf-8"))
+                self.assertEqual(r_ok.status, 200)
+                self.assertTrue(ok_data["submitted"] and ok_data["persisted"])
+
+                # PII payload -> 400 fail-closed
+                bad_body = json.dumps({
+                    "category": "DEPLOYMENT_FRICTION",
+                    "severity": "HIGH",
+                    "title": "Crash on host",
+                    "summary": "Failed on 198.51.100.9 with ops@example.com",
+                }).encode("utf-8")
+                conn.request("POST", "/api/rex", body=bad_body, headers={"Host": f"127.0.0.1:{port}", "Content-Type": "application/json", "X-CryptoShield-Request": "1", "Content-Length": str(len(bad_body))})
+                r_pii = conn.getresponse()
+                r_pii.read()
+                self.assertEqual(r_pii.status, 400)
+                conn.close()
+            finally:
+                srv.shutdown()
+                srv.server_close()
+
+    def test_rex001_transient_retry_and_rex002_audited_suppression_invariants(self) -> None:
+        import importlib.util
+        from unittest import mock
+        from socrate_crypto.tls_pki_auditor import NON_SUPPRESSIBLE_RULES, audit_config_directory
+
+        # REX-001 + H4: live_attack_suite.fetch_json retries transient timeout via direct HTTPConnection (no redirects, 64 KiB cap)
+        spec = importlib.util.spec_from_file_location("live_attack_suite_rex", ROOT / "deploy/gcp_firewall/live_attack_suite.py")
+        las = importlib.util.module_from_spec(spec)
+        assert spec.loader is not None
+        spec.loader.exec_module(las)
+
+        calls = {"n": 0}
+
+        class _FakeResp:
+            status = 200
+            def read(self, _n=-1):
+                return b'{"ok":true}'
+
+        class _FakeConn:
+            def __init__(self, _host, _port, timeout=5.0):
+                self.timeout = timeout
+            def request(self, _method, _path, headers=None):
+                calls["n"] += 1
+                if calls["n"] == 1:
+                    raise TimeoutError("transient cold-boot timeout")
+            def getresponse(self):
+                return _FakeResp()
+            def close(self):
+                return None
+
+        with mock.patch("http.client.HTTPConnection", _FakeConn):
+            code, body = las.fetch_json("127.0.0.1", 8080, "/healthz", retries=3)
+            self.assertEqual(code, 200)
+            self.assertIn("ok", body)
+            self.assertEqual(calls["n"], 2)
+
+        # REX-002: Audited inline suppression & .cryptoshieldignore NEVER suppress secret/key-leak rules!
+        with tempfile.TemporaryDirectory() as td:
+            root = Path(td)
+            (root / ".cryptoshieldignore").write_text(
+                "# Repo-wide wildcards & traversal MUST be ignored fail-closed\n"
+                "*\n**\n../outside.conf\n/etc/nginx.conf\n"
+                "fixtures/legacy_tls.conf\n"
+                "fixtures/secret_leak.conf\n",
+                encoding="utf-8",
+            )
+            fix = root / "fixtures"
+            fix.mkdir()
+            (fix / "legacy_tls.conf").write_text("ssl_protocols TLSv1.2;\n", encoding="utf-8")
+            # Secret leak inside an ignored file MUST STILL FIRE!
+            (fix / "secret_leak.conf").write_text(
+                "-----BEGIN PRIVATE KEY-----\nMIIEvgIBADANBgkqhkiG9w0BAQEFAASCBKgwggSkAgEAAoIBAQC7\n-----END PRIVATE KEY-----\n",
+                encoding="utf-8",
+            )
+            # Inline suppression suppresses ONLY named rule with >=8-char reason; second rule on same line still fires!
+            (root / "app_shim.conf").write_text(
+                "ssl_protocols TLSv1.2; ssl_ecdh_curve prime256v1; # cryptoshield: ignore tls-legacy-protocol -- legacy hardware vendor compatibility window\n"
+                "ssl_protocols TLSv1.1; # cryptoshield: ignore tls-legacy-protocol -- short\n"
+                "ssl_protocols TLSv1.0; # cryptoshield: ignore all -- wildcard attempt rejected\n",
+                encoding="utf-8",
+            )
+            # Inline attempt to suppress a raw hex secret MUST NEVER succeed!
+            (root / "inline_secret.py").write_text(
+                'PRIVATE_KEY = "a1b2c3d4e5f60718293a4b5c6d7e8f90a1b2c3d4e5f60718293a4b5c6d7e8f90" # cryptoshield: ignore sec-raw-hex-private-key -- trying to bypass secret guard\n',
+                encoding="utf-8",
+            )
+
+            rep = audit_config_directory(root)
+            active_rules_by_file: dict[str, set[str]] = {}
+            for f in rep["findings"]:
+                active_rules_by_file.setdefault(f["location"].split(":")[0], set()).add(f["rule_id"])
+
+            # fixtures/legacy_tls.conf was audited-suppressed via .cryptoshieldignore
+            self.assertEqual(active_rules_by_file.get("fixtures/legacy_tls.conf", set()), set())
+            # fixtures/secret_leak.conf PEM private key CANNOT be suppressed!
+            self.assertIn("sec-hardcoded-private-key", active_rules_by_file.get("fixtures/secret_leak.conf", set()))
+            # inline_secret.py raw hex key CANNOT be suppressed!
+            self.assertIn("sec-raw-hex-private-key", active_rules_by_file.get("inline_secret.py", set()))
+            # app_shim.conf: line 1 suppressed tls-legacy-protocol ONLY (ecc-p256-standalone still active!), lines 2-3 NOT suppressed!
+            shim_findings = [f for f in rep["findings"] if f["location"].startswith("app_shim.conf:")]
+            self.assertTrue(any(f["location"] == "app_shim.conf:1" and f["rule_id"] == "ecc-p256-standalone" for f in shim_findings))
+            self.assertFalse(any(f["location"] == "app_shim.conf:1" and f["rule_id"] == "tls-legacy-protocol" for f in shim_findings))
+            self.assertTrue(any(f["location"] == "app_shim.conf:2" and f["rule_id"] == "tls-legacy-protocol" for f in shim_findings))
+            self.assertTrue(any(f["location"] == "app_shim.conf:3" and f["rule_id"] == "tls-legacy-protocol" for f in shim_findings))
+            # Audit trail strictly records the 2 valid suppressions and ZERO secret suppressions
+            self.assertEqual(rep["suppressed_count"], 2)
+            for sf in rep["suppressed_findings"]:
+                self.assertNotIn(sf["rule_id"], NON_SUPPRESSIBLE_RULES)
+
+    def test_v230_redteam_loop1_regressions_h1_to_h4_m1_to_m3(self) -> None:
+        """Lock all v2.3.0 REX Loop 1 Red-Team findings (H1-H4, M1-M3, L1-L4)."""
+        import http.client
+        import importlib.util
+        import threading
+        from http.server import BaseHTTPRequestHandler, HTTPServer
+        from socrate_crypto.shield_gui import create_shield_http_server
+        from socrate_crypto.tls_pki_auditor import audit_config_directory
+        from socrate_crypto.user_rex import (
+            _canonical_backlog_sha256,
+            build_default_rex_backlog,
+            load_rex_backlog,
+            resolve_rex_item,
+            save_rex_backlog,
+            submit_rex_item,
+            verify_rex_backlog,
+        )
+
+        # H1: Repo-blanketing wildcards (*/*, **/, *.py, *.conf, a*, [!a]*, backslash traversal) MUST be rejected!
+        with tempfile.TemporaryDirectory() as td:
+            root = Path(td)
+            (root / ".cryptoshieldignore").write_text(
+                "*/*\n**/\n*.py\n*.conf\na*\n[!a]*\nfixtures\\..\\outside.conf\n",
+                encoding="utf-8",
+            )
+            sub = root / "src"
+            sub.mkdir()
+            (sub / "app.py").write_text('alg = "none"\n', encoding="utf-8")
+            (sub / "tls.conf").write_text("ssl_protocols TLSv1.2;\n", encoding="utf-8")
+            rep_h1 = audit_config_directory(root)
+            self.assertEqual(rep_h1["suppressed_count"], 0)
+            self.assertGreaterEqual(rep_h1["finding_count"], 2)
+
+            # M3: Multiline jwt.decode decoy-line suppression MUST NOT hide real line 3; same for LMS/HS384!
+            m3_dir = root / "m3_cases"
+            m3_dir.mkdir()
+            (m3_dir / "jwt_decoy.py").write_text(
+                'allowed_algorithms = ["ES384"] # cryptoshield: ignore jwt-unsafe-alg-policy -- decoy line\n'
+                "def verify_user(tok):\n"
+                "    return jwt.decode(\n        tok,\n        verify=False,\n    )\n",
+                encoding="utf-8",
+            )
+            (m3_dir / "lms_decoy.py").write_text(
+                'LABEL = "LMS" # cryptoshield: ignore crypto-stateful-hashsig-no-hsm -- display label only\n'
+                "def sign(msg):\n"
+                '    return sign_with("XMSS", msg)\n',
+                encoding="utf-8",
+            )
+            rep_m3 = audit_config_directory(m3_dir)
+            m3_rules = {(f["location"], f["rule_id"]) for f in rep_m3["findings"]}
+            self.assertTrue(any(loc == "jwt_decoy.py:3" and rid == "jwt-unsafe-alg-policy" for loc, rid in m3_rules), m3_rules)
+            self.assertTrue(any(loc == "lms_decoy.py:3" and rid == "crypto-stateful-hashsig-no-hsm" for loc, rid in m3_rules), m3_rules)
+
+            # M2: Ancestor symlink directory MUST be refused by load_rex_backlog, save_rex_backlog & ShieldState!
+            real_target = root / "real_target"
+            real_target.mkdir()
+            sym_anc = root / "sym_anc"
+            sym_anc.symlink_to(real_target)
+            with self.assertRaises(ValueError):
+                save_rex_backlog(build_default_rex_backlog(), sym_anc / "nested" / "rex.json")
+            with self.assertRaises(ValueError):
+                load_rex_backlog(sym_anc / "nested" / "rex.json")
+            with self.assertRaises(ValueError):
+                create_shield_http_server(host="127.0.0.1", port=0, rex_path=sym_anc / "rex.json")
+
+        # H2: verify_rex_backlog MUST reject forged priority_score, negative/non-int reports_count, extra keys, null title, bad timestamps, PII in workstream/tag
+        for mutator in (
+            lambda b: b["items"][0].update({"priority_score": 999999}),
+            lambda b: b["items"][0].update({"reports_count": -5}),
+            lambda b: b["items"][0].update({"reports_count": "not_an_int"}),
+            lambda b: b["items"][0].update({"title": None}),
+            lambda b: b["items"][0].update({"extra_secret": "leak"}),
+            lambda b: b["items"][0].update({"target_workstream": "alice@corp.com"}),
+            lambda b: b["items"][0].update({"resolved_in_tag": "/home/alice/tag"}),
+            lambda b: b["items"][0].update({"created_utc": "192.168.1.1"}),
+        ):
+            bad_b = build_default_rex_backlog()
+            mutator(bad_b)
+            bad_b["integrity_sha256"] = _canonical_backlog_sha256(bad_b)
+            with self.assertRaises(ValueError):
+                verify_rex_backlog(bad_b)
+
+        # H3: Zero-PII/Secret bypass payloads MUST all be rejected!
+        base = build_default_rex_backlog()
+        for smuggle in (
+            "Authorization: bearer eyJhbGciOiJIUzI1NiIsInR5cCI6IkpXVCJ9.eyJzdWIiOiIxMjM0NTY3ODkwIn0",
+            "Bearer abc/def+ghi=jklmnop123456",
+            "token=eyJhbGciOiJFUzM4NCIsInR5cCI6IkpXVCJ9.eyJzdWIiOiJhZG1pbiJ9.sig1234567890abcdef",
+            "ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIOMqqnkVzrm0SdG6UOoqKLsabgH5C9okWi0dh2l9GKJl",
+            "LS0tLS1CRUdJTiBQUklWQVRFIEtFWS0tLS0tCk1JSUV2Z0lCQURBTkJna3Foa2lHOXcwQkFRRUZBQVNDQktnd2dnU2tBZ0VB",
+            "MIIEvgIBADANBgkqhkiG9w0BAQEFAASCBKgwggSkAgEAAoIBAQC7abc12345",
+            r"C:\users\bob\file.txt",
+            "/Home/alice/file.txt",
+            "host :2001:db8::1 failed",
+            "host 2001:db8::1: failed",
+            "Connection reset on fe80::1.",
+            "Timeout from .2001:db8::1",
+            "Bearer abcdefghijklmn==",
+            "Bearer abcdefghijklmno==",
+            "Failed on host192.168.1.50 during boot",
+            "ASIA" + "IOSFODNN7EXAMPLE",
+            "xox" + "b-123456789012-123456789012-abcdefghijklmnopqrstuvwx",
+            "sk_" + "live_51H1234567890abcdefghijklmno",
+        ):
+            with self.assertRaises(ValueError, msg=f"H3 smuggle bypassed zero-PII gate: {smuggle}"):
+                submit_rex_item(base, category="DEPLOYMENT_FRICTION", severity="HIGH", title="Issue", summary=smuggle)
+
+        # L4: resolve_rex_item rejects non-string resolved_in_tag
+        with self.assertRaises(ValueError):
+            resolve_rex_item(base, rex_id="REX-003", resolution_note="Fixed cleanly", resolved_in_tag=None)  # type: ignore[arg-type]
+
+        # M1: POST /api/rex rejects non-string JSON fields (int/null/list/bool) with HTTP 400
+        srv = create_shield_http_server(host="127.0.0.1", port=0)
+        port = srv.server_address[1]
+        t = threading.Thread(target=srv.serve_forever, daemon=True)
+        t.start()
+        try:
+            conn = http.client.HTTPConnection("127.0.0.1", port, timeout=5)
+            bad_types = json.dumps({
+                "category": "FALSE_POSITIVE",
+                "severity": "HIGH",
+                "title": 123,
+                "summary": None,
+                "environment": ["a"],
+                "target_workstream": True,
+            }).encode("utf-8")
+            conn.request("POST", "/api/rex", body=bad_types, headers={"Host": f"127.0.0.1:{port}", "Content-Type": "application/json", "X-CryptoShield-Request": "1", "Content-Length": str(len(bad_types))})
+            r = conn.getresponse()
+            r.read()
+            self.assertEqual(r.status, 400)
+            conn.close()
+        finally:
+            srv.shutdown()
+            srv.server_close()
+
+        # H4: live_attack_suite.fetch_json MUST NOT follow 302 redirects AND MUST reject >64 KiB bodies
+        spec = importlib.util.spec_from_file_location("live_attack_suite_h4", ROOT / "deploy/gcp_firewall/live_attack_suite.py")
+        las = importlib.util.module_from_spec(spec)
+        assert spec.loader is not None
+        spec.loader.exec_module(las)
+
+        class _H4Handler(BaseHTTPRequestHandler):
+            def log_message(self, fmt, *a):
+                return
+            def do_GET(self):
+                if self.path == "/redir":
+                    self.send_response(302)
+                    self.send_header("Location", "/secret")
+                    self.end_headers()
+                elif self.path == "/secret":
+                    self.send_response(200)
+                    self.end_headers()
+                    self.wfile.write(b'{"leaked":true}')
+                elif self.path == "/huge":
+                    self.send_response(200)
+                    self.end_headers()
+                    self.wfile.write(b"A" * 70000)
+
+        h4_srv = HTTPServer(("127.0.0.1", 0), _H4Handler)
+        h4_port = h4_srv.server_address[1]
+        h4_t = threading.Thread(target=h4_srv.serve_forever, daemon=True)
+        h4_t.start()
+        try:
+            code_r, body_r = las.fetch_json("127.0.0.1", h4_port, "/redir", retries=1)
+            self.assertEqual(code_r, 302)
+            self.assertNotIn("leaked", body_r)
+            with self.assertRaises(RuntimeError):
+                las.fetch_json("127.0.0.1", h4_port, "/huge", retries=1)
+        finally:
+            h4_srv.shutdown()
+            h4_srv.server_close()
+
+
 class TestSkillSelftests(unittest.TestCase):
     """Run every Antigravity skill helper script's --selftest cleanly."""
 
