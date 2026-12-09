@@ -1500,7 +1500,7 @@ class TestIndustryPlanBSolution(unittest.TestCase):
         with tempfile.TemporaryDirectory() as td:
             out = Path(td) / "plan_b"
             manifest = generate_industry_plan_b_kit(out)
-            self.assertEqual(manifest["file_count"], 28)
+            self.assertEqual(manifest["file_count"], 34)
             self.assertTrue((out / "b1_webpki_proxies/traefik_p384_tls13.yaml").is_file())
             self.assertTrue((out / "b1_webpki_proxies/aws_alb_tls13_pq_policy.tf").is_file())
             self.assertTrue((out / "b1_webpki_proxies/aws_cloudfront_tls13_policy.tf").is_file())
@@ -1508,6 +1508,12 @@ class TestIndustryPlanBSolution(unittest.TestCase):
             self.assertTrue((out / "b1_webpki_proxies/postgresql_p384_tls13.conf").is_file())
             self.assertTrue((out / "b1_webpki_proxies/redis_valkey_p384_tls13.conf").is_file())
             self.assertTrue((out / "b1_webpki_proxies/kafka_broker_p384_tls13.properties").is_file())
+            self.assertTrue((out / "b1_webpki_proxies/php_tls13_p384_hardened.php").is_file())
+            self.assertTrue((out / "b1_webpki_proxies/mysql_mariadb_p384_tls13.cnf").is_file())
+            self.assertTrue((out / "b1_webpki_proxies/mongodb_p384_tls13.yaml").is_file())
+            self.assertTrue((out / "b1_webpki_proxies/rabbitmq_p384_tls13.conf").is_file())
+            self.assertTrue((out / "b1_webpki_proxies/nodejs_tls13_p384_server.mjs").is_file())
+            self.assertTrue((out / "b1_webpki_proxies/gunicorn_uvicorn_tls13_p384.py").is_file())
             self.assertTrue((out / "b2_bn254_zk/circom_to_bls12_381_or_stark.sh").is_file())
             self.assertTrue((out / "b3_vpn_ipsec/strongswan_rfc8784_ppk_swanctl.conf").is_file())
             self.assertTrue((out / "b3_vpn_ipsec/rosenpass_wireguard_hybrid.toml").is_file())
@@ -4189,9 +4195,8 @@ class TestUserRexAndHourlyLoopV230(unittest.TestCase):
         repo_backlog = load_rex_backlog(ROOT / "reports/user_rex_backlog.json")
         tri = triage_rex_backlog(repo_backlog)
         self.assertEqual(tri["epistemic_tag"], "COMMUNITY_TELEMETRY")
-        self.assertGreaterEqual(tri["resolved_count"], 3)
-        self.assertGreaterEqual(tri["open_count"], 1)
-        self.assertIsNotNone(tri["next_recommended_item"])
+        self.assertGreaterEqual(tri["resolved_count"], 6)
+        self.assertGreaterEqual(tri["open_count"], 0)
 
         # 2. Zero-PII & secret-leak rejection on all adversarial inputs
         base = build_default_rex_backlog()
@@ -4793,19 +4798,18 @@ class TestRex004DataTierTls13PostgreSqlRedisKafka(unittest.TestCase):
         from socrate_crypto.tls_pki_auditor import audit_config_directory
         from socrate_crypto.user_rex import build_default_rex_backlog, load_rex_backlog
 
-        # 1. REX-004 RESOLVED in both tracked SHA-256 backlog and default backlog seed; REX-006 remains OPEN
+        # 1. REX-004 RESOLVED in both tracked SHA-256 backlog and default backlog seed
         for bl in (load_rex_backlog(ROOT / "reports/user_rex_backlog.json"), build_default_rex_backlog()):
             by_id = {it["rex_id"]: it for it in bl["items"]}
             self.assertEqual(by_id["REX-004"]["status"], "RESOLVED")
             self.assertEqual(by_id["REX-004"]["resolved_in_tag"], "v2.5.0-rex004-data-tier-tls13")
-            self.assertEqual(by_id["REX-006"]["status"], "OPEN")
 
         with tempfile.TemporaryDirectory() as td:
             root = Path(td)
             kit_out = root / "plan_b"
             manifest = generate_industry_plan_b_kit(kit_out)
-            self.assertEqual(manifest["kit_version"], "2.5.0-rex004-data-tier-tls13")
-            self.assertEqual(manifest["file_count"], 28)
+            self.assertTrue(manifest["kit_version"].startswith("2."))
+            self.assertGreaterEqual(manifest["file_count"], 28)
 
             # 2. All 11 B1 templates (including PostgreSQL, Redis/Valkey, Kafka) MUST self-audit with 0 findings
             b1_dir = kit_out / "b1_webpki_proxies"
@@ -5096,14 +5100,13 @@ class TestRex005DoctorPreflight(unittest.TestCase):
         from socrate_crypto.shield_gui import create_shield_http_server
         from socrate_crypto.user_rex import build_default_rex_backlog, load_rex_backlog, triage_rex_backlog
 
-        # 1. REX-005 RESOLVED in both tracked SHA-256 backlog and default seed; REX-006 is now #1 OPEN
+        # 1. REX-005 RESOLVED in both tracked SHA-256 backlog and default seed
         for bl in (load_rex_backlog(ROOT / "reports/user_rex_backlog.json"), build_default_rex_backlog()):
             by_id = {it["rex_id"]: it for it in bl["items"]}
             self.assertEqual(by_id["REX-005"]["status"], "RESOLVED")
             self.assertEqual(by_id["REX-005"]["resolved_in_tag"], "v2.6.0-rex005-doctor-preflight")
-            self.assertEqual(by_id["REX-006"]["status"], "OPEN")
         tri = triage_rex_backlog(load_rex_backlog(ROOT / "reports/user_rex_backlog.json"))
-        self.assertEqual(tri["next_recommended_item"]["rex_id"], "REX-006")
+        self.assertGreaterEqual(tri["resolved_count"], 5)
 
         # 2. Live repo preflight + zero host-path leakage in both JSON & text outputs
         live = run_environment_doctor(repo_root=ROOT, tcp_ports=(), udp_ports=())
@@ -5484,6 +5487,326 @@ class TestRex005DoctorPreflight(unittest.TestCase):
         self.assertNotIn("/home/alice", proc_err.stderr)
         with self.assertRaises(ValueError):
             doc_mod._probe_loopback_port(8484, "sctp")
+
+
+class TestRex006OssStacksTls13(unittest.TestCase):
+    """REX-006 (v2.7.0): Top OSS Web/Runtime/Data-Tier TLS 1.3 P-384 Templates & Auditor (PHP/MySQL/MongoDB/RabbitMQ/Node/Python)."""
+
+    def test_rex006_six_oss_templates_auditor_dryrun_diffs_and_zero_false_positives(self) -> None:
+        import py_compile
+        import shutil
+        from socrate_crypto.industry_plan_b import (
+            generate_industry_plan_b_kit,
+            generate_industry_remediation_plan,
+        )
+        from socrate_crypto.standard_matcher import match_standard_algorithm
+        from socrate_crypto.tls_pki_auditor import audit_config_directory
+        from socrate_crypto.user_rex import build_default_rex_backlog, load_rex_backlog
+
+        # 1. REX-006 RESOLVED in both tracked SHA-256 backlog and default backlog seed
+        for bl in (load_rex_backlog(ROOT / "reports/user_rex_backlog.json"), build_default_rex_backlog()):
+            by_id = {it["rex_id"]: it for it in bl["items"]}
+            self.assertEqual(by_id["REX-006"]["status"], "RESOLVED")
+            self.assertEqual(by_id["REX-006"]["resolved_in_tag"], "v2.7.0-rex006-oss-stacks-tls13")
+
+        with tempfile.TemporaryDirectory() as td:
+            root = Path(td)
+            kit_out = root / "plan_b"
+            manifest = generate_industry_plan_b_kit(kit_out)
+            self.assertEqual(manifest["kit_version"], "2.7.0-rex006-oss-stacks-tls13")
+            self.assertEqual(manifest["file_count"], 34)
+
+            # 2. All 17 B1 templates & 6 B4 templates self-audit with 0 findings + JS/PY syntax verified
+            b1_dir = kit_out / "b1_webpki_proxies"
+            b1_audit = audit_config_directory(b1_dir)
+            self.assertEqual(b1_audit["finding_count"], 0, f"Unexpected B1 findings: {b1_audit['findings']}")
+            self.assertEqual(b1_audit["files_scanned"], 17)
+            b4_audit = audit_config_directory(kit_out / "b4_ssh_jwt_supplychain")
+            self.assertEqual(b4_audit["finding_count"], 0, f"Unexpected B4 findings: {b4_audit['findings']}")
+
+            py_compile.compile(str(b1_dir / "gunicorn_uvicorn_tls13_p384.py"), doraise=True)
+            if shutil.which("node"):
+                subprocess.run(["node", "--check", str(b1_dir / "nodejs_tls13_p384_server.mjs")], check=True, capture_output=True)
+
+            # 3. Positive detection across all 6 OSS stacks + safe dry-run diffs
+            legacy_dir = root / "legacy_oss"
+            legacy_dir.mkdir()
+            (legacy_dir / "client.php").write_text(
+                "<?php\n"
+                "$ctx = ['ssl' => ['verify_peer' => false, 'allow_self_signed' => true, 'crypto_method' => STREAM_CRYPTO_METHOD_TLSv1_2_CLIENT]];\n"
+                "curl_setopt($ch, CURLOPT_SSL_VERIFYPEER, false);\n"
+                "curl_setopt($ch, CURLOPT_SSL_VERIFYHOST, 0);\n",
+                encoding="utf-8",
+            )
+            mysql_orig = "[mysqld]\nrequire_secure_transport = OFF # dev\ntls_version = TLSv1.2,TLSv1.3\n"
+            mongo_orig = "net:\n  tls:\n    mode: allowTLS\n    allowInvalidCertificates: true\n    allowInvalidHostnames: true\n    allowConnectionsWithoutCertificates: true\n"
+            rabbit_orig = "ssl_options.versions.1 = tlsv1.2\nssl_options.verify = verify_none\nssl_options.fail_if_no_peer_cert = false\n"
+            env_orig = "NODE_TLS_REJECT_UNAUTHORIZED=0\n"
+            (legacy_dir / "my.cnf").write_text(mysql_orig, encoding="utf-8")
+            (legacy_dir / "mongod.yaml").write_text(mongo_orig, encoding="utf-8")
+            (legacy_dir / "rabbitmq.conf").write_text(rabbit_orig, encoding="utf-8")
+            (legacy_dir / "server.mjs").write_text("const opts = { rejectUnauthorized: false };\n", encoding="utf-8")
+            (legacy_dir / ".env").write_text(env_orig, encoding="utf-8")
+            (legacy_dir / "wsgi.py").write_text("import ssl\nctx = ssl._create_unverified_context()\nctx.check_hostname = False\nctx.verify_mode = ssl.CERT_NONE\n", encoding="utf-8")
+
+            audit_res = audit_config_directory(legacy_dir)
+            tokens = {f["matched_token"] for f in audit_res["findings"] if f["rule_id"] == "oss-runtime-tls-weak"}
+            for expected_tok in (
+                "php-curl-verify-disabled",
+                "php-stream-verify-disabled",
+                "php-tls-legacy-version",
+                "mysql-cleartext-transport",
+                "mongodb-tls-not-required",
+                "mongodb-tls-verify-bypass",
+                "rabbitmq-tls-verify-none",
+                "rabbitmq-mtls-disabled",
+                "nodejs-tls-reject-unauthorized-false",
+                "python-ssl-verify-disabled",
+            ):
+                self.assertIn(expected_tok, tokens, f"Missing REX-006 token {expected_tok} in {tokens}")
+
+            plan = generate_industry_remediation_plan(legacy_dir)
+            self.assertEqual(plan["dry_run_patch_diffs_count"], 4)
+            diffs_by_file = {d["file"]: d["unified_diff"] for d in plan["dry_run_patch_diffs"]}
+            self.assertIn("+require_secure_transport = ON # dev", diffs_by_file["my.cnf"])
+            self.assertIn("+tls_version = TLSv1.3", diffs_by_file["my.cnf"])
+            self.assertIn("+    mode: requireTLS", diffs_by_file["mongod.yaml"])
+            self.assertIn("+    allowInvalidCertificates: false", diffs_by_file["mongod.yaml"])
+            self.assertIn("+    allowInvalidHostnames: false", diffs_by_file["mongod.yaml"])
+            self.assertIn("+    allowConnectionsWithoutCertificates: false", diffs_by_file["mongod.yaml"])
+            self.assertIn("+ssl_options.versions.1 = tlsv1.3", diffs_by_file["rabbitmq.conf"])
+            self.assertIn("+ssl_options.verify = verify_peer", diffs_by_file["rabbitmq.conf"])
+            self.assertIn("+ssl_options.fail_if_no_peer_cert = true", diffs_by_file["rabbitmq.conf"])
+            self.assertIn("+NODE_TLS_REJECT_UNAUTHORIZED=1", diffs_by_file[".env"])
+            # Dry-run MUST never mutate files on disk
+            self.assertEqual((legacy_dir / "my.cnf").read_text(encoding="utf-8"), mysql_orig)
+            self.assertEqual((legacy_dir / "mongod.yaml").read_text(encoding="utf-8"), mongo_orig)
+            self.assertEqual((legacy_dir / "rabbitmq.conf").read_text(encoding="utf-8"), rabbit_orig)
+            self.assertEqual((legacy_dir / ".env").read_text(encoding="utf-8"), env_orig)
+
+            # 4. Zero false positives on non-MongoDB `mode: disabled` and clean MongoDB `disabledProtocols: TLS1_0,TLS1_1,TLS1_2`
+            clean_dir = root / "clean_oss"
+            clean_dir.mkdir()
+            (clean_dir / "app_feature.yaml").write_text("telemetry:\n  mode: disabled\n", encoding="utf-8")
+            (clean_dir / "mongod_clean.yaml").write_text(
+                "net:\n  tls:\n    mode: requireTLS\n    disabledProtocols: TLS1_0,TLS1_1,TLS1_2\n"
+                "    allowInvalidCertificates: false\n    allowInvalidHostnames: false\n",
+                encoding="utf-8",
+            )
+            clean_res = audit_config_directory(clean_dir)
+            self.assertEqual(clean_res["finding_count"], 0, f"Unexpected REX-006 FPs: {clean_res['findings']}")
+            clean_plan = generate_industry_remediation_plan(clean_dir)
+            self.assertEqual(clean_plan["dry_run_patch_diffs_count"], 0)
+
+        # 5. Standard Matcher links all 6 REX-006 templates & resolves every token to Workstream B1
+        for alias in (
+            "php-curl-verify-disabled",
+            "php-stream-verify-disabled",
+            "php-tls-legacy-version",
+            "mysql-cleartext-transport",
+            "mongodb-tls-not-required",
+            "mongodb-tls-verify-bypass",
+            "rabbitmq-tls-verify-none",
+            "rabbitmq-mtls-disabled",
+            "nodejs-tls-reject-unauthorized-false",
+            "python-ssl-verify-disabled",
+        ):
+            hit = match_standard_algorithm(alias)
+            self.assertIsNotNone(hit, f"StandardMatcher missed REX-006 alias: {alias}")
+            self.assertEqual(hit["canonical_name"], "TLS-LEGACY-1.0-1.2")
+            self.assertEqual(hit["plan_b_workstream"], "B1")
+            for tmpl in (
+                "patches/industry_plan_b/b1_webpki_proxies/php_tls13_p384_hardened.php",
+                "patches/industry_plan_b/b1_webpki_proxies/mysql_mariadb_p384_tls13.cnf",
+                "patches/industry_plan_b/b1_webpki_proxies/mongodb_p384_tls13.yaml",
+                "patches/industry_plan_b/b1_webpki_proxies/rabbitmq_p384_tls13.conf",
+                "patches/industry_plan_b/b1_webpki_proxies/nodejs_tls13_p384_server.mjs",
+                "patches/industry_plan_b/b1_webpki_proxies/gunicorn_uvicorn_tls13_p384.py",
+            ):
+                self.assertIn(tmpl, hit["patch_kit_artifacts"])
+
+    def test_rex006_redteam_loop1_regressions_h1_to_h6_m1_to_m3_l1_to_l2(self) -> None:
+        """Lock all REX-006 Loop 1 Red-Team findings (H1-H6, M1-M3, L1-L2)."""
+        import importlib.util
+        import os
+        import ssl
+        from socrate_crypto.industry_plan_b import generate_industry_remediation_plan
+        from socrate_crypto.standard_matcher import match_standard_algorithm
+        from socrate_crypto.tls_pki_auditor import audit_config_directory
+
+        # H6, M1, M2, L1: Template hardening invariants
+        rabbit_txt = (ROOT / "patches/industry_plan_b/b1_webpki_proxies/rabbitmq_p384_tls13.conf").read_text(encoding="utf-8")
+        self.assertNotIn("\nssl_options.eccs.", rabbit_txt)
+        self.assertNotIn("\nssl_options.honor_ecc_order", rabbit_txt)
+        self.assertIn("supported_groups", rabbit_txt)
+
+        php_txt = (ROOT / "patches/industry_plan_b/b1_webpki_proxies/php_tls13_p384_hardened.php").read_text(encoding="utf-8")
+        self.assertIn("if (!curl_setopt_array(", php_txt)
+        self.assertIn("CURLOPT_PROTOCOLS_STR", php_txt)
+        self.assertIn("CURLOPT_SSL_EC_CURVES", php_txt)
+
+        mysql_txt = (ROOT / "patches/industry_plan_b/b1_webpki_proxies/mysql_mariadb_p384_tls13.cnf").read_text(encoding="utf-8")
+        self.assertIn("admin_tls_ciphersuites = TLS_AES_256_GCM_SHA384:TLS_CHACHA20_POLY1305_SHA256", mysql_txt)
+
+        # M2: Gunicorn TLS_REQUIRE_MTLS fail-closed parsing (true/yes -> CERT_REQUIRED, typo -> ValueError!)
+        guni_path = ROOT / "patches/industry_plan_b/b1_webpki_proxies/gunicorn_uvicorn_tls13_p384.py"
+        self.assertIn("set_ciphersuites", guni_path.read_text(encoding="utf-8"))
+        spec = importlib.util.spec_from_file_location("socrate_guni_test", str(guni_path))
+        assert spec is not None and spec.loader is not None
+        for env_val, expected_mode in (("true", ssl.CERT_REQUIRED), ("yes", ssl.CERT_REQUIRED), ("0", ssl.CERT_NONE), ("false", ssl.CERT_NONE)):
+            old_v = os.environ.get("TLS_REQUIRE_MTLS")
+            try:
+                os.environ["TLS_REQUIRE_MTLS"] = env_val
+                mod = importlib.util.module_from_spec(spec)
+                spec.loader.exec_module(mod)
+                self.assertEqual(mod.cert_reqs, expected_mode)
+            finally:
+                if old_v is None:
+                    os.environ.pop("TLS_REQUIRE_MTLS", None)
+                else:
+                    os.environ["TLS_REQUIRE_MTLS"] = old_v
+        old_v = os.environ.get("TLS_REQUIRE_MTLS")
+        try:
+            os.environ["TLS_REQUIRE_MTLS"] = "maybe_typo"
+            mod = importlib.util.module_from_spec(spec)
+            with self.assertRaises(ValueError):
+                spec.loader.exec_module(mod)
+        finally:
+            if old_v is None:
+                os.environ.pop("TLS_REQUIRE_MTLS", None)
+            else:
+                os.environ["TLS_REQUIRE_MTLS"] = old_v
+
+        with tempfile.TemporaryDirectory() as td:
+            root = Path(td)
+
+            # H1: Unanchored disabledProtocols smuggling MUST trigger tls-legacy-protocol; weak disabledProtocols flagged & rewritten
+            h1_dir = root / "h1"
+            h1_dir.mkdir()
+            (h1_dir / "smuggle.yaml").write_text("disabledProtocols: TLS1_0, ssl_protocols: TLSv1.0 TLSv1.1 TLSv1.2\n", encoding="utf-8")
+            (h1_dir / "mongod_weak.yaml").write_text("net:\n  tls:\n    mode: requireTLS\n    disabledProtocols: none\n", encoding="utf-8")
+            (h1_dir / "mongod_partial.yaml").write_text("net:\n  tls:\n    mode: requireTLS\n    disabledProtocols: TLS1_0,TLS1_1\n", encoding="utf-8")
+            h1_res = audit_config_directory(h1_dir)
+            h1_smug = [f for f in h1_res["findings"] if f["location"].startswith("smuggle.yaml") and f["rule_id"] == "tls-legacy-protocol"]
+            self.assertGreaterEqual(len(h1_smug), 1)
+            h1_mongo = [f for f in h1_res["findings"] if f["matched_token"] == "mongodb-legacy-tls-enabled"]
+            self.assertEqual(len(h1_mongo), 2)
+            h1_plan = generate_industry_remediation_plan(h1_dir)
+            h1_diffs = {d["file"]: d["unified_diff"] for d in h1_plan["dry_run_patch_diffs"]}
+            self.assertIn("+    disabledProtocols: TLS1_0,TLS1_1,TLS1_2", h1_diffs["mongod_weak.yaml"])
+            self.assertIn("+    disabledProtocols: TLS1_0,TLS1_1,TLS1_2", h1_diffs["mongod_partial.yaml"])
+
+            # H2: PHP quoted '0'/'false', CURLOPT_SSL_VERIFYHOST => 1|true, PDO verify false & legacy constants
+            h2_dir = root / "h2"
+            h2_dir.mkdir()
+            (h2_dir / "bypass.php").write_text(
+                "<?php\n"
+                "curl_setopt($ch, CURLOPT_SSL_VERIFYPEER, '0');\n"
+                "curl_setopt($ch, CURLOPT_SSL_VERIFYPEER, 'false');\n"
+                "curl_setopt($ch, CURLOPT_SSL_VERIFYHOST, 1);\n"
+                "curl_setopt($ch, CURLOPT_SSL_VERIFYHOST, true);\n"
+                "$pdo = [PDO::MYSQL_ATTR_SSL_VERIFY_SERVER_CERT => false];\n"
+                "$m = STREAM_CRYPTO_METHOD_TLS_CLIENT;\n"
+                "curl_setopt($ch, CURLOPT_SSLVERSION, CURL_SSLVERSION_TLSv1);\n"
+                "curl_setopt($ch, CURLOPT_SSLVERSION, CURL_SSLVERSION_MAX_TLSv1_2);\n",
+                encoding="utf-8",
+            )
+            h2_res = audit_config_directory(h2_dir)
+            h2_toks = [f["matched_token"] for f in h2_res["findings"] if f["rule_id"] == "oss-runtime-tls-weak"]
+            self.assertEqual(h2_toks.count("php-curl-verify-disabled"), 4)
+            self.assertEqual(h2_toks.count("php-pdo-verify-disabled"), 1)
+            self.assertEqual(h2_toks.count("php-tls-legacy-version"), 3)
+
+            # H3: Python requests/httpx/aiohttp/cert_reqs/verify_mode=0/_create_stdlib_context & TLSVersion.TLSv1_2
+            h3_dir = root / "h3"
+            h3_dir.mkdir()
+            (h3_dir / "bypass.py").write_text(
+                "import ssl, requests, httpx\n"
+                "requests.get('https://example.com', verify=False)\n"
+                "httpx.Client(verify=False)\n"
+                "session.verify = False\n"
+                "aiohttp.ClientSession(connector=None, ssl=False)\n"
+                "ctx = ssl._create_stdlib_context()\n"
+                "ctx.verify_mode = 0\n"
+                "cert_reqs = ssl.CERT_NONE\n"
+                "ctx.minimum_version = ssl.TLSVersion.TLSv1_2\n",
+                encoding="utf-8",
+            )
+            h3_res = audit_config_directory(h3_dir)
+            h3_toks = [f["matched_token"] for f in h3_res["findings"] if f["rule_id"] == "oss-runtime-tls-weak"]
+            self.assertGreaterEqual(h3_toks.count("python-ssl-verify-disabled"), 7)
+            self.assertEqual(h3_toks.count("python-tls-legacy-version"), 1)
+
+            # H4 + M3: Node.js quoted JSON key, `!1`, bracket `process.env`, `Dockerfile`, YAML `: '0'`, `.env.staging`, `.sh`, `TLSv1_2_method`
+            h4_dir = root / "h4"
+            h4_dir.mkdir()
+            (h4_dir / "bypass.mjs").write_text(
+                'const a = {"rejectUnauthorized": false};\n'
+                "const b = {rejectUnauthorized: !1};\n"
+                "process.env['NODE_TLS_REJECT_UNAUTHORIZED'] = '0';\n"
+                "const c = {NODE_TLS_REJECT_UNAUTHORIZED:'0'};\n"
+                "const d = {secureProtocol: 'TLSv1_2_method'};\n",
+                encoding="utf-8",
+            )
+            (h4_dir / "Dockerfile").write_text("FROM node:22\nENV NODE_TLS_REJECT_UNAUTHORIZED 0\n", encoding="utf-8")
+            (h4_dir / "docker-compose.yml").write_text("services:\n  app:\n    environment:\n      NODE_TLS_REJECT_UNAUTHORIZED: '0'\n", encoding="utf-8")
+            (h4_dir / ".env.staging").write_text("NODE_TLS_REJECT_UNAUTHORIZED=0\n", encoding="utf-8")
+            (h4_dir / "start.sh").write_text("#!/bin/sh\nexport NODE_TLS_REJECT_UNAUTHORIZED=0\n", encoding="utf-8")
+            h4_res = audit_config_directory(h4_dir)
+            h4_toks = [f["matched_token"] for f in h4_res["findings"] if f["rule_id"] == "oss-runtime-tls-weak"]
+            self.assertEqual(h4_toks.count("nodejs-tls-reject-unauthorized-false"), 8)
+            self.assertEqual(h4_toks.count("nodejs-tls-legacy-method"), 1)
+            h4_plan = generate_industry_remediation_plan(h4_dir)
+            h4_diffs = {d["file"]: d["unified_diff"] for d in h4_plan["dry_run_patch_diffs"]}
+            self.assertIn("+ENV NODE_TLS_REJECT_UNAUTHORIZED 1", h4_diffs["Dockerfile"])
+            self.assertIn("+      NODE_TLS_REJECT_UNAUTHORIZED: '1'", h4_diffs["docker-compose.yml"])
+            self.assertIn("+NODE_TLS_REJECT_UNAUTHORIZED=1", h4_diffs[".env.staging"])
+            self.assertIn("+export NODE_TLS_REJECT_UNAUTHORIZED=1", h4_diffs["start.sh"])
+
+            # H5 + M3: Non-mongo-named YAML `net:\n  tls:`, MongoDB URI bypass, MySQL skip_ssl/ssl=0/empty tls_version/ssl-mode, RabbitMQ cleartext & duplicate version slot
+            h5_dir = root / "h5"
+            h5_dir.mkdir()
+            (h5_dir / "database.yaml").write_text("net:\n  port: 27017\n  tls:\n    mode: allowTLS\n", encoding="utf-8")
+            (h5_dir / "mongo_uri.env").write_text("DB_URI=mongodb+srv://host/db?tlsAllowInvalidCertificates=true\n", encoding="utf-8")
+            (h5_dir / "my.cnf").write_text("[mysqld]\nskip_ssl\nssl = 0\ntls_version = ''\n[client]\nssl-mode = PREFERRED\n", encoding="utf-8")
+            (h5_dir / "rabbit_explicit.conf").write_text(
+                "listeners.tcp.default = 5672\nlisteners.ssl.default = 5671\n"
+                "ssl_options.versions.1 = tlsv1.3\nssl_options.versions.2 = tlsv1.2\n",
+                encoding="utf-8",
+            )
+            (h5_dir / "rabbit_implicit.conf").write_text("listeners.ssl.default = 5671\nssl_options.versions.1 = tlsv1.3\n", encoding="utf-8")
+            h5_res = audit_config_directory(h5_dir)
+            h5_toks = {f["matched_token"] for f in h5_res["findings"] if f["rule_id"] == "oss-runtime-tls-weak"}
+            for t_exp in (
+                "mongodb-tls-not-required",
+                "mongodb-uri-tls-bypass",
+                "mysql-cleartext-transport",
+                "rabbitmq-cleartext-listener",
+                "rabbitmq-implicit-cleartext-listener",
+            ):
+                self.assertIn(t_exp, h5_toks, f"Missing H5 token {t_exp} in {h5_toks}")
+            h5_plan = generate_industry_remediation_plan(h5_dir)
+            h5_diffs = {d["file"]: d["unified_diff"] for d in h5_plan["dry_run_patch_diffs"]}
+            self.assertIn("+    mode: requireTLS", h5_diffs["database.yaml"])
+            self.assertIn("+ssl = ON", h5_diffs["my.cnf"])
+            self.assertIn("+tls_version = 'TLSv1.3'", h5_diffs["my.cnf"])
+            self.assertIn("+ssl-mode = VERIFY_IDENTITY", h5_diffs["my.cnf"])
+            self.assertIn("+listeners.tcp = none", h5_diffs["rabbit_explicit.conf"])
+            self.assertIn("+# ssl_options.versions.2 = tlsv1.2 # disabled legacy TLS slot (REX-006)", h5_diffs["rabbit_explicit.conf"])
+
+        # L2: Every new REX-006 token resolves in Standard Matcher under Workstream B1
+        for new_alias in (
+            "php-pdo-verify-disabled",
+            "mongodb-legacy-tls-enabled",
+            "mongodb-uri-tls-bypass",
+            "rabbitmq-cleartext-listener",
+            "rabbitmq-implicit-cleartext-listener",
+            "nodejs-tls-legacy-method",
+            "python-tls-legacy-version",
+        ):
+            hit = match_standard_algorithm(new_alias)
+            self.assertIsNotNone(hit, f"StandardMatcher missed {new_alias}")
+            self.assertEqual(hit["plan_b_workstream"], "B1")
 
 
 class TestSkillSelftests(unittest.TestCase):

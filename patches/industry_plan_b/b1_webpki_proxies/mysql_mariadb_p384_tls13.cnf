@@ -1,0 +1,19 @@
+# Plan B [P0.1 / REX-006] — MySQL 8.0/8.4+ (and MariaDB 11+ notes) Hardened TLS 1.3 P-384 Drop-In
+# Deploy to `/etc/mysql/conf.d/99-socrate-tls13-p384.cnf` and restart mysqld.
+# Enforce per-account mTLS in SQL: `ALTER USER 'app'@'10.%' REQUIRE X509;` (with `caching_sha2_password`).
+# Pair mysqld with `OPENSSL_CONF=/etc/ssl/openssl35_rfc10024_hybrid.cnf` on OpenSSL 3.5+ for RFC 10024 ML-KEM hybrids.
+# MariaDB 11+ compatibility note: Keep `require_secure_transport`, `tls_version`, `ssl_cert`, `ssl_key`, `ssl_ca`;
+# remove MySQL-only `tls_ciphersuites`, `admin_tls_version`, and `admin_tls_ciphersuites` on MariaDB (MariaDB inherits
+# TLS 1.3 suites via OPENSSL_CONF).
+
+[mysqld]
+require_secure_transport = ON
+tls_version = TLSv1.3
+tls_ciphersuites = TLS_AES_256_GCM_SHA384:TLS_CHACHA20_POLY1305_SHA256
+admin_tls_version = TLSv1.3
+admin_tls_ciphersuites = TLS_AES_256_GCM_SHA384:TLS_CHACHA20_POLY1305_SHA256
+
+# Provision P-384 PEM files (`0600` key owned by `mysql`) via Vault/KMS/cert-manager:
+ssl_cert = /etc/mysql/tls/server-p384.crt
+ssl_key = /etc/mysql/tls/server-p384.key
+ssl_ca = /etc/mysql/tls/ca-p384.crt

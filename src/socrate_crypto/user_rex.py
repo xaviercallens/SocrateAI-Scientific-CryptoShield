@@ -291,7 +291,7 @@ def build_default_rex_backlog() -> Dict[str, Any]:
             "epistemic_tag": REX_EPISTEMIC_TAG,
             "category": "MISSING_STACK_TEMPLATE",
             "severity": "HIGH",
-            "status": "OPEN",
+            "status": "RESOLVED",
             "title": "Top OSS web and runtime TLS 1.3 P-384 templates (PHP, MySQL/MariaDB, MongoDB, RabbitMQ, Node.js, Gunicorn)",
             "summary": "User REX request: ship turnkey drop-in TLS 1.3 P-384 + RFC 10024 hybrid hardened configs and auditor rules for the most widely deployed SME/OSS stacks (PHP streams/cURL/FPM, MySQL/MariaDB, MongoDB, RabbitMQ, Node.js TLS, Python Gunicorn/Uvicorn).",
             "environment": "SME / OSS Web & Data-Tier Stacks",
@@ -300,8 +300,8 @@ def build_default_rex_backlog() -> Dict[str, Any]:
             "priority_score": compute_rex_priority_score("MISSING_STACK_TEMPLATE", "HIGH", 1),
             "created_utc": seed_iso,
             "updated_utc": seed_iso,
-            "resolved_in_tag": "",
-            "resolution_note": "",
+            "resolved_in_tag": "v2.7.0-rex006-oss-stacks-tls13",
+            "resolution_note": "Shipped 6 TLS 1.3 P-384 templates (PHP, MySQL/MariaDB, MongoDB, RabbitMQ, Node.js, Gunicorn/Uvicorn; 34 Plan B templates total, 0 B1 self-audit findings), expanded SCANNABLE_EXTENSIONS (.php/.mjs/.cjs), added oss-runtime-tls-weak auditor checks, Rule 12 dry-run diffs, and B1 Standard Matcher links.",
         },
     ]
     payload: Dict[str, Any] = {

@@ -1,0 +1,14 @@
+# Plan B [P0.1 / REX-006] — MongoDB 7.0/8.0+ Hardened TLS 1.3 P-384 + mTLS (`mongod.conf`) Drop-In
+# Merge into `/etc/mongod.conf` and restart `mongod`.
+# Pair with `OPENSSL_CONF=/etc/ssl/openssl35_rfc10024_hybrid.cnf` on OpenSSL 3.5+ for RFC 10024 ML-KEM hybrid KEX.
+# For replica sets / sharded clusters, also enable `security.clusterAuthMode: x509` with P-384 member certs.
+
+net:
+  tls:
+    mode: requireTLS
+    certificateKeyFile: /etc/mongodb/tls/mongod-p384.pem
+    CAFile: /etc/mongodb/tls/ca-p384.crt
+    disabledProtocols: TLS1_0,TLS1_1,TLS1_2
+    allowConnectionsWithoutCertificates: false
+    allowInvalidCertificates: false
+    allowInvalidHostnames: false

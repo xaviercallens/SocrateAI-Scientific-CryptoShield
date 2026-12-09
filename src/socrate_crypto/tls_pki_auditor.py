@@ -161,7 +161,8 @@ CONFIG_AUDIT_RULES: Sequence[Tuple[str, str, str, str, str, str]] = (
 )
 
 SCANNABLE_EXTENSIONS = {
-    ".py", ".go", ".ts", ".tsx", ".js", ".jsx", ".rs", ".sol", ".java", ".c", ".cpp", ".h",
+    ".py", ".go", ".ts", ".tsx", ".js", ".jsx", ".mjs", ".cjs", ".php",
+    ".rs", ".sol", ".java", ".c", ".cpp", ".h",
     ".conf", ".cnf", ".cfg", ".ini", ".yaml", ".yml", ".json", ".toml", ".tf", ".nginx",
     ".env", ".sh", ".txt", ".properties", ".xml", ".pem", ".key", ".crt",
 }
@@ -1206,6 +1207,91 @@ _KAFKA_NO_CLIENT_AUTH_RE = re.compile(
     r"^\s*(?:listener\.name\.[^.\s:=]+\.)?ssl\.client\.auth\s*[:=]\s*['\"]?(?:none|requested)['\"]?\s*$",
     re.IGNORECASE,
 )
+# REX-006: Top OSS Web / Runtime / Data-Tier TLS 1.3 & Verification checks (PHP, MySQL/MariaDB, MongoDB, RabbitMQ, Node.js, Python)
+_MONGO_DISABLED_PROTOS_RE = re.compile(
+    r"^\s*(?:net\.(?:tls|ssl)\.)?disabledProtocols\s*[:=]\s*['\"]?(?:TLS1_[012](?:\s*,\s*TLS1_[012])*|TLSv1\.[012](?:\s*,\s*TLSv1\.[012])*|none)['\"]?\s*$",
+    re.IGNORECASE,
+)
+_MONGO_DISABLED_PROTOS_VAL_RE = re.compile(
+    r"^\s*(?:net\.(?:tls|ssl)\.)?disabledProtocols\s*[:=]\s*['\"]?([^'\"\n]+?)['\"]?\s*$",
+    re.IGNORECASE,
+)
+_MONGO_CTX_RE = re.compile(
+    r"\b(?:certificateKeyFile|allowInvalidCertificates|allowInvalidHostnames|allowConnectionsWithoutCertificates|disabledProtocols|clusterAuthMode|mongod)\b",
+    re.IGNORECASE,
+)
+_MONGO_NET_KEY_RE = re.compile(r"^\s*net\s*:\s*$", re.IGNORECASE | re.MULTILINE)
+_MONGO_TLS_KEY_RE = re.compile(r"^\s*(?:tls|ssl)\s*:\s*$", re.IGNORECASE | re.MULTILINE)
+_MONGO_URI_BYPASS_RE = re.compile(
+    r"mongodb(?:\+srv)?://[^\s'\"`<>]*[?&](?:tlsAllowInvalidCertificates=true|tlsAllowInvalidHostnames=true|tlsInsecure=true|tls=false|ssl=false)\b",
+    re.IGNORECASE,
+)
+_PHP_CURL_VERIFY_OFF_RE = re.compile(
+    r"\bCURLOPT_SSL_VERIFYPEER\b\s*(?:=>|,)\s*(?:false\b|0\b|['\"](?:0|false)['\"])"
+    r"|\bCURLOPT_SSL_VERIFYHOST\b\s*(?:=>|,)\s*(?:false\b|true\b|[01]\b|['\"](?:0|1|false|true)['\"])",
+    re.IGNORECASE,
+)
+_PHP_PDO_VERIFY_OFF_RE = re.compile(
+    r"\bPDO::MYSQL_ATTR_SSL_VERIFY_SERVER_CERT\b\s*=>\s*(?:false\b|0\b|['\"](?:0|false)['\"])",
+    re.IGNORECASE,
+)
+_PHP_STREAM_VERIFY_OFF_RE = re.compile(
+    r"['\"](?:verify_peer|verify_peer_name)['\"]\s*=>\s*(?:false\b|0\b|['\"](?:0|false)['\"])"
+    r"|['\"]allow_self_signed['\"]\s*=>\s*(?:true\b|1\b|['\"](?:1|true)['\"])",
+    re.IGNORECASE,
+)
+_PHP_TLS_LEGACY_RE = re.compile(
+    r"\b(?:STREAM_CRYPTO_METHOD_(?:TLSv1_[012]_(?:CLIENT|SERVER)|TLS_(?:CLIENT|SERVER)|SSLv[23]_(?:CLIENT|SERVER)|SSLv23_(?:CLIENT|SERVER)|ANY_(?:CLIENT|SERVER))"
+    r"|CURL_SSLVERSION_(?:TLSv1(?:_[012])?|SSLv[23]|DEFAULT|MAX_TLSv1_[012]))\b",
+    re.IGNORECASE,
+)
+_MYSQL_CTX_RE = re.compile(
+    r"(?:^\s*\[(?:mysqld|mariadb|mysql|client)\]\s*$|\b(?:require[_-]secure[_-]transport|tls[_-]version|admin_tls_version|innodb_buffer_pool|mysqld)\b)",
+    re.IGNORECASE | re.MULTILINE,
+)
+_MYSQL_CLEARTEXT_TRANSPORT_RE = re.compile(
+    r"^\s*(?:require[_-]secure[_-]transport\s*[:=]\s*['\"]?(?:off|0|false|no)['\"]?"
+    r"|skip[_-]ssl\b"
+    r"|ssl[_-]mode\s*[:=]\s*['\"]?(?:DISABLED|PREFERRED)['\"]?"
+    r"|(?:admin_)?tls[_-]version\s*[:=]\s*(?:''|\"\"))\s*$",
+    re.IGNORECASE,
+)
+_MYSQL_SSL_OFF_RE = re.compile(r"^\s*ssl\s*[:=]\s*['\"]?(?:0|off|false|no)['\"]?\s*$", re.IGNORECASE)
+_MONGO_TLS_MODE_WEAK_RE = re.compile(
+    r"^\s*(?:net\.(?:tls|ssl)\.)?mode\s*[:=]\s*['\"]?(?:disabled|allowTLS|preferTLS|allowSSL|preferSSL)['\"]?\s*$",
+    re.IGNORECASE,
+)
+_MONGO_TLS_VERIFY_BYPASS_RE = re.compile(
+    r"^\s*(?:net\.(?:tls|ssl)\.)?(?:allowInvalidCertificates|allowInvalidHostnames|allowConnectionsWithoutCertificates)\s*[:=]\s*['\"]?(?:true|1|yes)['\"]?\s*$",
+    re.IGNORECASE,
+)
+_RABBITMQ_VERIFY_NONE_RE = re.compile(
+    r"^\s*(?:management\.)?ssl_options\.verify\s*=\s*['\"]?verify_none['\"]?\s*$",
+    re.IGNORECASE,
+)
+_RABBITMQ_NO_PEER_CERT_RE = re.compile(
+    r"^\s*(?:management\.)?ssl_options\.fail_if_no_peer_cert\s*=\s*['\"]?(?:false|0|no)['\"]?\s*$",
+    re.IGNORECASE,
+)
+_RABBITMQ_SSL_LISTENER_RE = re.compile(r"^\s*listeners\.ssl\.[A-Za-z0-9_]+\s*=", re.IGNORECASE | re.MULTILINE)
+_RABBITMQ_TCP_NONE_RE = re.compile(r"^\s*listeners\.tcp\s*=\s*none\s*$", re.IGNORECASE | re.MULTILINE)
+_RABBITMQ_TCP_OPEN_RE = re.compile(r"^\s*listeners\.tcp\.[A-Za-z0-9_]+\s*=\s*(?!none\b)\S+", re.IGNORECASE)
+_NODE_REJECT_UNAUTH_FALSE_RE = re.compile(
+    r"['\"]?rejectUnauthorized['\"]?\s*:\s*(?:false\b|!1\b|0\b)"
+    r"|['\"]?NODE_TLS_REJECT_UNAUTHORIZED['\"]?\]?\s*[:=]\s*['\"]?0['\"]?(?=\s|$|[,;})\]])"
+    r"|^\s*ENV\s+NODE_TLS_REJECT_UNAUTHORIZED(?:\s*=\s*|\s+)['\"]?0['\"]?(?:\s|$)",
+    re.IGNORECASE,
+)
+_NODE_TLS_LEGACY_METHOD_RE = re.compile(r"\b(?:TLSv1(?:_[12])?_method|SSLv23_method)\b")
+_PYTHON_SSL_VERIFY_OFF_RE = re.compile(
+    r"\bssl\._create_(?:unverified|stdlib)_context\b"
+    r"|\bcheck_hostname\s*=\s*(?:False|0)\b"
+    r"|\bverify_mode\s*=\s*(?:(?:ssl\.)?CERT_NONE\b|0\b)"
+    r"|\bcert_reqs\s*=\s*(?:(?:ssl\.)?CERT_NONE\b|['\"]CERT_NONE['\"]|0\b)"
+    r"|\.\s*verify\s*=\s*False\b"
+    r"|\(\s*[^)\n]*\b(?:verify|ssl)\s*=\s*False\b",
+)
+_PYTHON_TLS_LEGACY_VER_RE = re.compile(r"\bTLSVersion\.(?:TLSv1(?:_[12])?|SSLv3)\b")
 
 
 def audit_config_directory(target_dir: Path, ignore_dirs: Optional[Sequence[str]] = None) -> Dict[str, object]:
@@ -1453,7 +1539,10 @@ def audit_config_directory(target_dir: Path, ignore_dirs: Optional[Sequence[str]
                     for rule_id, sev, std, rx, summary, remediation in compiled_rules:
                         if rule_id == "sec-hardcoded-private-key" or is_sol:
                             continue
-                        if rule_id == "tls-legacy-protocol" and cf_origin_tls12_only_re.match(active_chunk):
+                        if rule_id == "tls-legacy-protocol" and (
+                            cf_origin_tls12_only_re.match(active_chunk)
+                            or _MONGO_DISABLED_PROTOS_RE.match(active_chunk)
+                        ):
                             continue
                         if rule_id == "crypto-weak-hash" and _SSH_MAC_NEGATION_RE.match(active_chunk):
                             continue
@@ -1912,7 +2001,7 @@ def audit_config_directory(target_dir: Path, ignore_dirs: Optional[Sequence[str]
             has_redis_explicit_cleartext_port = False
             first_redis_tls_port_lineno: Optional[int] = None
             is_data_tier_ext = (
-                path.suffix.lower() in {".conf", ".cfg", ".ini", ".properties", ".yaml", ".yml", ".env"}
+                path.suffix.lower() in {".conf", ".cnf", ".cfg", ".ini", ".properties", ".yaml", ".yml", ".toml", ".env"}
                 or name_lower == ".env"
                 or name_lower.startswith(".env.")
             )
@@ -2117,6 +2206,249 @@ def audit_config_directory(target_dir: Path, ignore_dirs: Optional[Sequence[str]
                             matched_token="redis-implicit-cleartext-port",
                         )
                     )
+
+            # REX-006: Top OSS Web / Runtime / Data-Tier TLS 1.3 & Verification checks (PHP, MySQL/MariaDB, MongoDB, RabbitMQ, Node.js, Python)
+            ext_lower = path.suffix.lower()
+            is_mongo_ctx = (
+                "mongo" in name_lower
+                or bool(_MONGO_CTX_RE.search(full_active))
+                or (bool(_MONGO_NET_KEY_RE.search(full_active)) and bool(_MONGO_TLS_KEY_RE.search(full_active)))
+            )
+            is_mysql_ctx = (
+                name_lower in {"my.cnf", "my.ini"}
+                or "mysql" in name_lower
+                or "mariadb" in name_lower
+                or bool(_MYSQL_CTX_RE.search(full_active))
+            )
+            has_rabbit_ssl_listener = bool(_RABBITMQ_SSL_LISTENER_RE.search(full_active))
+            has_rabbit_tcp_none = bool(_RABBITMQ_TCP_NONE_RE.search(full_active))
+            has_rabbit_explicit_tcp = False
+            first_rabbit_ssl_lineno: Optional[int] = None
+
+            for lineno, act in active_lines:
+                if _MONGO_URI_BYPASS_RE.search(act):
+                    findings.append(
+                        AuditFinding(
+                            rule_id="oss-runtime-tls-weak",
+                            severity="HIGH",
+                            standard="RFC 6125 / Plan B REX-006 (MongoDB URI)",
+                            location=f"{rel}:{lineno}",
+                            summary="MongoDB connection URI disables TLS or certificate/hostname verification (`tls=false`/`tlsInsecure=true`/`tlsAllowInvalid*`).",
+                            remediation="Remove TLS bypass query parameters and enforce `tls=true` with verified P-384 CA (`mongodb_p384_tls13.yaml`).",
+                            matched_token="mongodb-uri-tls-bypass",
+                        )
+                    )
+                if ext_lower == ".php":
+                    if _PHP_CURL_VERIFY_OFF_RE.search(act):
+                        findings.append(
+                            AuditFinding(
+                                rule_id="oss-runtime-tls-weak",
+                                severity="HIGH",
+                                standard="RFC 6125 / NSA PP-26-4956 / Plan B REX-006 (PHP cURL)",
+                                location=f"{rel}:{lineno}",
+                                summary="PHP cURL disables TLS certificate or strict hostname verification (`CURLOPT_SSL_VERIFYPEER=false/0` or `CURLOPT_SSL_VERIFYHOST!=2`).",
+                                remediation="Enforce `CURLOPT_SSL_VERIFYPEER => true`, `CURLOPT_SSL_VERIFYHOST => 2`, and `CURL_SSLVERSION_TLSv1_3` (`php_tls13_p384_hardened.php`).",
+                                matched_token="php-curl-verify-disabled",
+                            )
+                        )
+                    if _PHP_PDO_VERIFY_OFF_RE.search(act):
+                        findings.append(
+                            AuditFinding(
+                                rule_id="oss-runtime-tls-weak",
+                                severity="HIGH",
+                                standard="RFC 6125 / Plan B REX-006 (PHP PDO MySQL)",
+                                location=f"{rel}:{lineno}",
+                                summary="PHP PDO MySQL disables server certificate verification (`PDO::MYSQL_ATTR_SSL_VERIFY_SERVER_CERT => false/0`).",
+                                remediation="Enforce `PDO::MYSQL_ATTR_SSL_VERIFY_SERVER_CERT => true` with P-384 CA (`php_tls13_p384_hardened.php` & `mysql_mariadb_p384_tls13.cnf`).",
+                                matched_token="php-pdo-verify-disabled",
+                            )
+                        )
+                    if _PHP_STREAM_VERIFY_OFF_RE.search(act):
+                        findings.append(
+                            AuditFinding(
+                                rule_id="oss-runtime-tls-weak",
+                                severity="HIGH",
+                                standard="RFC 6125 / NSA PP-26-4956 / Plan B REX-006 (PHP Streams)",
+                                location=f"{rel}:{lineno}",
+                                summary="PHP TLS stream context disables peer verification or allows self-signed certificates.",
+                                remediation="Enforce `verify_peer => true`, `verify_peer_name => true`, `allow_self_signed => false`, and `STREAM_CRYPTO_METHOD_TLSv1_3_CLIENT` (`php_tls13_p384_hardened.php`).",
+                                matched_token="php-stream-verify-disabled",
+                            )
+                        )
+                    if _PHP_TLS_LEGACY_RE.search(act):
+                        findings.append(
+                            AuditFinding(
+                                rule_id="oss-runtime-tls-weak",
+                                severity="HIGH",
+                                standard="NSA PP-26-4956 Action 2 / Plan B REX-006 (PHP TLS)",
+                                location=f"{rel}:{lineno}",
+                                summary="PHP configures legacy TLS < 1.3 or ANY/DEFAULT/SSLv23 crypto method constant.",
+                                remediation="Upgrade to `STREAM_CRYPTO_METHOD_TLSv1_3_CLIENT` / `CURL_SSLVERSION_TLSv1_3` (`php_tls13_p384_hardened.php`).",
+                                matched_token="php-tls-legacy-version",
+                            )
+                        )
+                if is_data_tier_ext:
+                    if _MYSQL_CLEARTEXT_TRANSPORT_RE.match(act) or (is_mysql_ctx and _MYSQL_SSL_OFF_RE.match(act)):
+                        findings.append(
+                            AuditFinding(
+                                rule_id="oss-runtime-tls-weak",
+                                severity="HIGH",
+                                standard="NSA PP-26-4956 Action 2 / Plan B REX-006 (MySQL/MariaDB)",
+                                location=f"{rel}:{lineno}",
+                                summary="MySQL/MariaDB allows cleartext transport or disables TLS (`require_secure_transport=OFF`, `skip_ssl`, `ssl=0`, empty `tls_version`, or `ssl-mode=DISABLED/PREFERRED`).",
+                                remediation="Enforce `require_secure_transport = ON`, `tls_version = TLSv1.3`, and `ssl-mode = VERIFY_IDENTITY` (`mysql_mariadb_p384_tls13.cnf`).",
+                                matched_token="mysql-cleartext-transport",
+                            )
+                        )
+                    if is_mongo_ctx and _MONGO_TLS_MODE_WEAK_RE.match(act):
+                        findings.append(
+                            AuditFinding(
+                                rule_id="oss-runtime-tls-weak",
+                                severity="HIGH",
+                                standard="NSA PP-26-4956 Action 2 / Plan B REX-006 (MongoDB)",
+                                location=f"{rel}:{lineno}",
+                                summary="MongoDB `net.tls.mode` / `net.ssl.mode` does not mandate TLS (`disabled`/`allowTLS`/`preferTLS`/`allowSSL`/`preferSSL`).",
+                                remediation="Enforce `mode: requireTLS` and `disabledProtocols: TLS1_0,TLS1_1,TLS1_2` (`mongodb_p384_tls13.yaml`).",
+                                matched_token="mongodb-tls-not-required",
+                            )
+                        )
+                    if _MONGO_DISABLED_PROTOS_RE.match(act):
+                        m_dp = _MONGO_DISABLED_PROTOS_VAL_RE.match(act)
+                        if m_dp:
+                            raw_dp = m_dp.group(1).strip().lower()
+                            dp_set = {tok.strip() for tok in raw_dp.split(",") if tok.strip()}
+                            has_tls12_disabled = "tls1_2" in dp_set or "tlsv1.2" in dp_set
+                            has_tls11_disabled = "tls1_1" in dp_set or "tlsv1.1" in dp_set
+                            has_tls10_disabled = "tls1_0" in dp_set or "tlsv1.0" in dp_set
+                            if raw_dp == "none" or not (has_tls10_disabled and has_tls11_disabled and has_tls12_disabled):
+                                findings.append(
+                                    AuditFinding(
+                                        rule_id="oss-runtime-tls-weak",
+                                        severity="HIGH",
+                                        standard="NSA PP-26-4956 Action 2 / Plan B REX-006 (MongoDB)",
+                                        location=f"{rel}:{lineno}",
+                                        summary="MongoDB `disabledProtocols` leaves TLS <= 1.2 enabled (`none` or missing `TLS1_0,TLS1_1,TLS1_2`).",
+                                        remediation="Enforce `disabledProtocols: TLS1_0,TLS1_1,TLS1_2` (`mongodb_p384_tls13.yaml`).",
+                                        matched_token="mongodb-legacy-tls-enabled",
+                                    )
+                                )
+                    if _MONGO_TLS_VERIFY_BYPASS_RE.match(act):
+                        findings.append(
+                            AuditFinding(
+                                rule_id="oss-runtime-tls-weak",
+                                severity="HIGH",
+                                standard="RFC 6125 / Plan B REX-006 (MongoDB)",
+                                location=f"{rel}:{lineno}",
+                                summary="MongoDB bypasses TLS certificate, hostname, or client-certificate verification.",
+                                remediation="Set `allowInvalidCertificates: false`, `allowInvalidHostnames: false`, `allowConnectionsWithoutCertificates: false` (`mongodb_p384_tls13.yaml`).",
+                                matched_token="mongodb-tls-verify-bypass",
+                            )
+                        )
+                    if has_rabbit_ssl_listener and first_rabbit_ssl_lineno is None and _RABBITMQ_SSL_LISTENER_RE.match(act):
+                        first_rabbit_ssl_lineno = lineno
+                    if _RABBITMQ_TCP_OPEN_RE.match(act):
+                        has_rabbit_explicit_tcp = True
+                        findings.append(
+                            AuditFinding(
+                                rule_id="oss-runtime-tls-weak",
+                                severity="HIGH",
+                                standard="NSA PP-26-4956 Action 2 / Plan B REX-006 (RabbitMQ)",
+                                location=f"{rel}:{lineno}",
+                                summary="RabbitMQ exposes a cleartext AMQP TCP listener (`listeners.tcp.*`).",
+                                remediation="Disable cleartext TCP via `listeners.tcp = none` and enforce `listeners.ssl.default = 5671` (`rabbitmq_p384_tls13.conf`).",
+                                matched_token="rabbitmq-cleartext-listener",
+                            )
+                        )
+                    if _RABBITMQ_VERIFY_NONE_RE.match(act):
+                        findings.append(
+                            AuditFinding(
+                                rule_id="oss-runtime-tls-weak",
+                                severity="HIGH",
+                                standard="RFC 6125 / Plan B REX-006 (RabbitMQ)",
+                                location=f"{rel}:{lineno}",
+                                summary="RabbitMQ disables TLS peer certificate verification (`ssl_options.verify = verify_none`).",
+                                remediation="Enforce `ssl_options.verify = verify_peer` and `ssl_options.versions.1 = tlsv1.3` (`rabbitmq_p384_tls13.conf`).",
+                                matched_token="rabbitmq-tls-verify-none",
+                            )
+                        )
+                    if _RABBITMQ_NO_PEER_CERT_RE.match(act):
+                        findings.append(
+                            AuditFinding(
+                                rule_id="oss-runtime-tls-weak",
+                                severity="HIGH",
+                                standard="NSA PP-26-4956 / Plan B REX-006 (RabbitMQ)",
+                                location=f"{rel}:{lineno}",
+                                summary="RabbitMQ disables mandatory client certificate enforcement (`ssl_options.fail_if_no_peer_cert = false`).",
+                                remediation="Enforce `ssl_options.fail_if_no_peer_cert = true` (`rabbitmq_p384_tls13.conf`).",
+                                matched_token="rabbitmq-mtls-disabled",
+                            )
+                        )
+                if (
+                    ext_lower in {".js", ".jsx", ".mjs", ".cjs", ".ts", ".tsx", ".env", ".yaml", ".yml", ".json", ".conf", ".sh"}
+                    or name_lower in {".env", "dockerfile"}
+                    or name_lower.startswith((".env.", "dockerfile."))
+                ):
+                    if _NODE_REJECT_UNAUTH_FALSE_RE.search(act):
+                        findings.append(
+                            AuditFinding(
+                                rule_id="oss-runtime-tls-weak",
+                                severity="HIGH",
+                                standard="RFC 6125 / NSA PP-26-4956 / Plan B REX-006 (Node.js TLS)",
+                                location=f"{rel}:{lineno}",
+                                summary="Node.js disables TLS certificate validation (`rejectUnauthorized: false/!1/0` or `NODE_TLS_REJECT_UNAUTHORIZED=0`).",
+                                remediation="Enforce `rejectUnauthorized: true`, `minVersion: 'TLSv1.3'`, and remove `NODE_TLS_REJECT_UNAUTHORIZED=0` (`nodejs_tls13_p384_server.mjs`).",
+                                matched_token="nodejs-tls-reject-unauthorized-false",
+                            )
+                        )
+                    if _NODE_TLS_LEGACY_METHOD_RE.search(act):
+                        findings.append(
+                            AuditFinding(
+                                rule_id="oss-runtime-tls-weak",
+                                severity="HIGH",
+                                standard="NSA PP-26-4956 Action 2 / Plan B REX-006 (Node.js TLS)",
+                                location=f"{rel}:{lineno}",
+                                summary="Node.js configures deprecated legacy TLS `secureProtocol` method (`TLSv1*_method` / `SSLv23_method`).",
+                                remediation="Remove `secureProtocol` and enforce `minVersion: 'TLSv1.3'`, `maxVersion: 'TLSv1.3'` (`nodejs_tls13_p384_server.mjs`).",
+                                matched_token="nodejs-tls-legacy-method",
+                            )
+                        )
+                if ext_lower == ".py":
+                    if not re.match(r"^\s*(?:async\s+)?def\b", act) and _PYTHON_SSL_VERIFY_OFF_RE.search(act):
+                        findings.append(
+                            AuditFinding(
+                                rule_id="oss-runtime-tls-weak",
+                                severity="HIGH",
+                                standard="RFC 6125 / NSA PP-26-4956 / Plan B REX-006 (Python SSL/Gunicorn)",
+                                location=f"{rel}:{lineno}",
+                                summary="Python HTTP/SSL disables certificate or hostname verification (`verify=False`, `ssl=False`, `_create_unverified_context`, `check_hostname=False`, or `CERT_NONE`).",
+                                remediation="Use `ssl.create_default_context()` with `minimum_version = ssl.TLSVersion.TLSv1_3`, `check_hostname = True`, and `CERT_REQUIRED` (`gunicorn_uvicorn_tls13_p384.py`).",
+                                matched_token="python-ssl-verify-disabled",
+                            )
+                        )
+                    if _PYTHON_TLS_LEGACY_VER_RE.search(act):
+                        findings.append(
+                            AuditFinding(
+                                rule_id="oss-runtime-tls-weak",
+                                severity="HIGH",
+                                standard="NSA PP-26-4956 Action 2 / Plan B REX-006 (Python SSL)",
+                                location=f"{rel}:{lineno}",
+                                summary="Python configures legacy `ssl.TLSVersion` below TLS 1.3 (`TLSv1`, `TLSv1_1`, `TLSv1_2`, `SSLv3`).",
+                                remediation="Enforce `ssl.TLSVersion.TLSv1_3` (`gunicorn_uvicorn_tls13_p384.py`).",
+                                matched_token="python-tls-legacy-version",
+                            )
+                        )
+            if is_data_tier_ext and has_rabbit_ssl_listener and not has_rabbit_tcp_none and not has_rabbit_explicit_tcp:
+                findings.append(
+                    AuditFinding(
+                        rule_id="oss-runtime-tls-weak",
+                        severity="HIGH",
+                        standard="NSA PP-26-4956 Action 2 / Plan B REX-006 (RabbitMQ)",
+                        location=f"{rel}:{first_rabbit_ssl_lineno or 1}",
+                        summary="RabbitMQ configures `listeners.ssl.*` without explicit `listeners.tcp = none`, leaving cleartext AMQP port 5672 open by default.",
+                        remediation="Add explicit `listeners.tcp = none` alongside `listeners.ssl.default = 5671` (`rabbitmq_p384_tls13.conf`).",
+                        matched_token="rabbitmq-implicit-cleartext-listener",
+                    )
+                )
 
     # REX-002: Apply audited `.cryptoshieldignore` & inline suppressions (NEVER suppressing secret/key-leak rules!)
     active_findings: List[AuditFinding] = []
