@@ -1,5 +1,10 @@
 # Dual Implementation Plan: SocrateAI Portfolio Synergy (Plan A) & Industry Quick-Win Patch Kit (Plan B)
 
+> **Corrections from the December 2026 independent validation ([report](independent_validation_2026-12.md)).** These take precedence over the text below:
+> - P-384 is not a mitigation against a structural ECDLP advance; keep it for CNSA 1.0 compliance only. Interim WebPKI/CA hedge: RSA-3072/4096. Target authentication: ML-DSA / SLH-DSA (LMS/XMSS for firmware). Confidentiality: hybrid ML-KEM plus RFC 8784 PPK / WireGuard PSK. `secp384r1:X448` gains nothing against an ECDLP-wide break.
+> - NIST IR 8547 (November 2024 initial public draft): 112-bit RSA/ECC deprecated after 2030; RSA/ECC at 128 bits and above disallowed after 2035. A version dated 27 Oct 2026 is unverifiable from public sources at time of review. CNSA 2.0 lists ML-DSA-87 and LMS/XMSS (for firmware), not SLH-DSA.
+> - `ePrint`/`arXiv` items are `PREPRINT`; "RFC 10024", "NSA PP-26-4956", Chrome 164, the Alpöge & Claude RH/GRH claim and the CIRG lattice claim are `EXTERNAL_CLAIM_UNVERIFIED` (unverifiable from public sources at time of review). `r/3` figures are `HYPOTHETICAL` and no longer affect any risk tier; risk scores quoted here predate the tier recalculation.
+
 *Prepared: December 8, 2026 — Grounded in live literature review, GitHub open-source ecosystem audit, and local workspace + `xaviercallens` public portfolio scan.*
 
 > [!IMPORTANT]
@@ -24,7 +29,7 @@ flowchart LR
         B1["P0.1 WebPKI/TLS: P-384 / LE E5-E6 (CBOMkit + cert-manager + step-ca + Caddy)"]
         B2["P0.2 BN254 ZK: Delay Guard -> EIP-2537 BLS12-381 / STARK (OpenZeppelin + gnark + SP1/Plonky3)"]
         B3["P1.1 VPN/IKE: 256b PSK/PPK (WireGuard + Rosenpass + strongSwan RFC 8784)"]
-        B4["P1.2 SSH/JWT/Sign: P-384 / HS384 / Dual-Sign (ssh-audit + step-ssh + jose + Cosign)"]
+        B4["P1.2 SSH/JWT/Sign: ES384 / PS384 / ML-DSA / Dual-Sign (ssh-audit + step-ssh + jose + Cosign)"]
         B5["P1.3 secp256k1 Custody: Hash-Hidden Keys + Vaults (P2WPKH/BIP-360 + Safe EIP-7702/ERC-4337)"]
     end
 
@@ -50,7 +55,7 @@ Instead of rebuilding solved tooling, both plans build directly on active, produ
 | Domain | Peer-Reviewed / Standards Anchors (2025–2026) | Existing GitHub / OSS Repositories to Leverage Directly |
 | :--- | :--- | :--- |
 | **Lean 4 Crypto & Formal Verification** | Botrel (`ePrint 2026/2831`, Lean 4 STNFS), Chevignard et al. (`ePrint 2026/280`, EUROCRYPT 2026), Alpöge & Claude (Nov 2026 Lean 4 / Mathlib kernel checks `con-leche`/`con-ron`) | `leanprover-community/mathlib4` (`WeierstrassCurve`, `LegendreSymbol`), `Verified-zkEVM/ArkLib`, `Verified-zkEVM/clean`, `CompPoly`, `VCVio`, `zksecurity/compelliptic-lean4-35` (Daira Hopwood) |
-| **WebPKI / TLS / Chrome 164 (Mar 15, 2027)** | Google Chrome 164 `P-256` CA distrust policy, NSA `PP-26-4956` (Dec 2, 2026), IETF `RFC 10024` (Aug 2026), NIST `IR 8547` (Oct 27, 2026) | `cbomkit/cbomkit` (`cbomkit-theia`, `cbomkit-action`, PQCA CycloneDX CBOM), `cert-manager/cert-manager`, `smallstep/certificates` (`step-ca`), `caddyserver/caddy` (`caddy-kms`), `certbot/certbot` (Let's Encrypt `E5`/`E6` `P-384`), `cloudflare/circl` |
+| **WebPKI / TLS / Chrome 164 (Mar 15, 2027)** | Google Chrome 164 `P-256` CA distrust policy, NSA `PP-26-4956` (Dec 2, 2026), IETF `RFC 10024` (Aug 2026), NIST `IR 8547` (ipd Nov 2024; an "Oct 27, 2026" version is unverifiable from public sources at time of review) | `cbomkit/cbomkit` (`cbomkit-theia`, `cbomkit-action`, PQCA CycloneDX CBOM), `cert-manager/cert-manager`, `smallstep/certificates` (`step-ca`), `caddyserver/caddy` (`caddy-kms`), `certbot/certbot` (Let's Encrypt `E5`/`E6` `P-384`), `cloudflare/circl` |
 | **BN254 / ZK Migration (`EIP-2537` & STARKs)** | Botrel *Twisted Towers* (`ePrint 2026/2831`: `BN254` $2^{95.4}$, `BLS12-381` $2^{120.4}$), Ethereum Pectra **`EIP-2537`** (live May 7, 2025) | `Consensys/gnark` & `gnark-crypto`, `iden3/snarkjs`, `succinctlabs/sp1`, `Plonky3/Plonky3`, `OpenZeppelin/openzeppelin-contracts` (`TimelockController`, `Pausable`) |
 | **VPN / WireGuard / IPsec PSK & PPK** | IETF **`RFC 8784`** (IKEv2 PPK), WireGuard Noise `BLAKE2s` PSK mixing, NSA `PP-26-4956` Action 2 (remove IKE groups 22–24) | `rosenpass/rosenpass` (formally verified Rust WireGuard PSK injector), `strongswan/strongswan`, `libreswan/libreswan`, `WireGuard/wireguard-tools` |
 | **SSH, JWT & Software Supply Chain** | NSA `PP-26-4956` Action 1 & 4, RFC 7518 (`ES384`/`PS384`/`HS384`), Sigstore keyless OIDC transparency | `jtesta/ssh-audit`, `smallstep/cli` (`step ssh`), `panva/jose`, `lestrrat-go/jwx`, `sigstore/cosign` (Fulcio + Rekor) |
@@ -99,7 +104,7 @@ Each P0/P1 workstream below maps directly to your priority matrix, pairs **exist
   1. **Discovery (Day 1):** Run `cbomkit-theia` + `PYTHONPATH=src python3 -m socrate_crypto audit-pki --pem <chain.pem> --dir <repo>` across every ingress/CDN/load balancer to locate all `P-256` intermediate/root CAs and `RSA-2048` roots.
   2. **Public ACME Cutover (Days 2–3):** Switch `certbot` (`--key-type ecdsa --elliptic-curve secp384r1`), `cert-manager` (`privateKey.algorithm: ECDSA, size: 384`), or `Caddy` to Let's Encrypt `E5`/`E6` (`P-384`) or a `P-384`/`RSA-3072+` commercial CA chain.
   3. **Internal CA Cutover (Days 3–4):** Bootstrap a `P-384` intermediate via `step-ca` (`step ca init --key-type EC --curve P-384`) and roll out trust bundles.
-  4. **TLS Edge Hardening (Day 5):** Enforce `TLSv1.3` + `secp384r1:X448` + `TLS_AES_256_GCM_SHA384` on nginx/HAProxy/Envoy (optionally prepend `X25519MLKEM768` as a 1-line HNDL bonus where OpenSSL 3.5+/BoringSSL is already deployed).
+  4. **TLS Edge Hardening (Day 5):** Enforce `TLSv1.3` + `TLS_AES_256_GCM_SHA384` on nginx/HAProxy/Envoy with `X25519MLKEM768` first where supported (`secp384r1:X448` alone is not hardening against an ECDLP-wide break; original text: optionally prepend `X25519MLKEM768` as a 1-line HNDL bonus where OpenSSL 3.5+/BoringSSL is already deployed).
 - **Acceptance Gate:** `socrate_crypto audit-pki --pem` returns `chrome_164_mar2027_compliant: true` and `nsa_pp26_4956_interim_compliant: true` across 100% of external and internal endpoints.
 
 ### Workstream B2 [P0] — `BN254` (`alt_bn128`) zk-SNARKs & Privacy Pools *(Risk 89.3)*
@@ -124,7 +129,7 @@ Each P0/P1 workstream below maps directly to your priority matrix, pairs **exist
 - **Existing OSS Leveraged:** `jtesta/ssh-audit`, `smallstep/cli` (`step ssh`), `panva/jose` / `lestrrat-go/jwx`, `sigstore/cosign` (Fulcio + Rekor).
 - **Implementation Steps:**
   1. **SSH Fleet (Days 1–2):** Deploy `sshd_config` (`ecdh-sha2-nistp384`, `diffie-hellman-group16-sha512`, `ecdsa-sha2-nistp384`, `rsa-sha2-512` 4096-bit; optionally `sntrup761x25519-sha512` on OpenSSH 9.0+), migrate static keys to 1–8h **`step ssh`** certificates, and validate with `ssh-audit` (configured with CNSA 1.0 `P-384` policy).
-  2. **JWT / OAuth / OIDC (Days 2–4):** Rotate public JWS keys from `ES256`/`RS256(2048)` to **`ES384`** (`P-384`) or **`PS384`** (`RSA-3072`) via dual-JWKS rollover in `jose`/`jwx`; move internal microservice tokens to symmetric **`HS384`/`HS512`**; cut TTLs to **5–15 min**.
+  2. **JWT / OAuth / OIDC (Days 2–4):** Rotate public JWS keys from `ES256`/`RS256(2048)` to **`ES384`** (`P-384`) or **`PS384`** (`RSA-3072`) via dual-JWKS rollover in `jose`/`jwx`; use symmetric **`HS384`/`HS512`** only where the single issuer is also the single verifier, otherwise `ES384` → `PS384` → `ML-DSA` for internal microservice tokens; cut TTLs to **5–15 min**.
   3. **Release / Artifact Signing (Days 4–7):** Enable keyless ephemeral OIDC signing via **`sigstore/cosign`** (Rekor transparency log) + add a secondary **`P-384` / `RSA-4096`** detached signature for long-lived offline verification.
   4. **Silicon Caveat (`P-256` FIDO2 / Secure Enclave):** Apply compensating controls (short sessions + step-up MFA + `P-384`/hybrid TLS transport binding).
 - **Acceptance Gate:** Zero static `RSA-2048` or `nistp256` SSH host keys; JWT issuer publishes `ES384`/`PS384` JWKS with TTL $\le 15$ min; CI artifacts carry dual signatures + Rekor inclusion proof.
@@ -144,6 +149,6 @@ Each P0/P1 workstream below maps directly to your priority matrix, pairs **exist
 | Week | Plan B (Industry Quick-Win Patch Kit — Shipped in `socrate_crypto`) | Plan A (SocrateAI Portfolio Synergy — Moats) |
 | :---: | :--- | :--- |
 | **Week 1** | Build `socrate_crypto patch-kit` generator + execute **B1** (WebPKI `P-384` / LE `E5`/`E6` + `CBOMkit`), **B2 Phase 1** (`BN254` timelock guards), **B3** (WireGuard PSK / `Rosenpass` + `RFC 8784` PPK), **B5 Day 1** (`secp256k1` sweep). | **A1.1:** Ship 0-sorry `ChevignardLegendre.lean` over `ZMod p`. **A3.1:** Wire `GWAYA` + `socrate_crypto` fail-closed CI gate. |
-| **Week 2** | Execute **B4** (`sshd_config` `P-384` + `ssh-audit`, JWT `ES384`/`HS384`, `Cosign` dual-signing); validate all internal CAs with `step-ca`. | **A1.2:** Ship `SemaevS3.lean` + `CMjZero.lean`. **A2.1:** Implement `RunuX` `ebpf_firewall` / `laya_firewall` `PP-26-4956` Action 6 inspector. |
+| **Week 2** | Execute **B4** (`sshd_config` `P-384` + `ssh-audit`, JWT `ES384` (`HS384` only for single issuer = single verifier), `Cosign` dual-signing); validate all internal CAs with `step-ca`. | **A1.2:** Ship `SemaevS3.lean` + `CMjZero.lean`. **A2.1:** Implement `RunuX` `ebpf_firewall` / `laya_firewall` `PP-26-4956` Action 6 inspector. |
 | **Weeks 3–4** | Execute **B2 Phase 2** (`gnark`/`snarkjs` `EIP-2537` `BLS12-381` or `SP1`/`Plonky3` STARK verifier) & **B5 Phase 2** (`Safe`/`EIP-7702` commit-reveal vaults). | **A1.3:** Ship `GolayLeechReconciliation.lean` ($E_8$/$\Lambda_{24}$). **A2.2:** Implement `RunuX` `esp4`/`esp6` `RFC 8784` PPK mixing + `Specs.lean`. **A3.2–3:** Mini-CIRG audit harness + `AMCP` scanner. |
 | **Weeks 5–6** | Full dress-rehearsal compliance sign-off (well ahead of **Mar 15, 2027 Chrome 164**); publish reproducible Industry Quick-Win Patch Kit templates & CycloneDX CBOM verifier. | **A2.3:** Integrate `TNN-UniversModel` V-JEPA side-channel/TLS anomaly model into `RunuX` `ai_detector` + `HiveMind` benchmarks. |

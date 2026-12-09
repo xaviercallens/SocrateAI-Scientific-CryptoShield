@@ -1,8 +1,11 @@
 # Release Notes — `v0.3.0-wave3` (RunuX Zero-Unsafe Rust Firewall, RFC 8784 PPK & Constructive $E_8$/Golay Lean 4)
 
+> **Note (December 2026 independent validation):** the reviews recorded here are internal reviews by the authors' AI agents (`.agents/agents/`); no external audit had been performed. "APPROVED" means the internal agents found no open issue, not an external sign-off. See [`independent_validation_2026-12.md`](independent_validation_2026-12.md) for the first external review and its findings.
+
+
 **Release Date:** December 8, 2026  
 **Tag:** `v0.3.0-wave3`  
-**Red-Team Sign-Off:** **`APPROVED`** (3-loop independent audit by `wave3-redteam-auditor`; 27/27 findings closed across Loops 1–2; 0 CRITICAL / 0 HIGH / 0 MEDIUM / 0 LOW remaining)
+**Red-Team Sign-Off:** **`APPROVED`** (3-loop internal AI-agent audit by `wave3-redteam-auditor`; 27/27 findings closed across Loops 1–2; 0 CRITICAL / 0 HIGH / 0 MEDIUM / 0 LOW remaining)
 
 ---
 

@@ -1,7 +1,10 @@
 # Wave 3 Red-Team Attack Loops Report (`v0.3.0-wave3`)
 
+> **Note (December 2026 independent validation):** the reviews recorded here are internal reviews by the authors' AI agents (`.agents/agents/`); no external audit had been performed. "APPROVED" means the internal agents found no open issue, not an external sign-off. See [`independent_validation_2026-12.md`](independent_validation_2026-12.md) for the first external review and its findings.
+
+
 **Date:** December 8, 2026  
-**Independent Auditor:** `wave3-redteam-auditor` (Trail of Bits constant-time/zeroize/Lean-axiom + defensive attack-simulation protocol)  
+**Internal Auditor (authors' AI agent):** `wave3-redteam-auditor` (Trail of Bits constant-time/zeroize/Lean-axiom + defensive attack-simulation protocol)  
 **Target Scope:** `lean/GolayLeechReconciliation.lean`, `src/socrate_crypto/runux_policy.py`, `src/socrate_crypto/lattice_reconciliation.py`, `src/socrate_crypto/attack_sim.py`, `patches/wave3/runux_kernel/`, `deploy/`, `tests/test_socrate_crypto.py`  
 **Final Verdict:** **`APPROVED` (0 CRITICAL, 0 HIGH, 0 MEDIUM, 0 LOW residual findings)**
 
@@ -14,7 +17,7 @@
 
 ---
 
-## Severity Convergence Across 3 Independent Loops
+## Severity Convergence Across 3 Internal Loops
 
 | Severity | Loop 1 | Loop 2 | Loop 3 (Final) | Status |
 | :--- | :---: | :---: | :---: | :--- |

@@ -7,18 +7,20 @@
 [![Lean 4.36.0](https://img.shields.io/badge/Lean_4.36.0_(pinned)-5_Constructive_Proofs_(0_sorry)-brightgreen.svg)](#5-five-constructive-lean-4360-formal-proofs-0-sorryax-0-classicalchoice)
 [![Rust Zero-Unsafe](https://img.shields.io/badge/Rust-no__std_%7C_0_unsafe-orange.svg)](#6-live-real-world-validation-local-host--low-cost-gcp-e2-micro-spot-vm)
 [![Leak-Shield Gate](https://img.shields.io/badge/10--Scenario_Leak_Gate-10%2F10_(checked_in_CI)-success.svg)](#3b-10-scenario-adversarial-leak-resilience-shield-v160-leak-shield)
-[![Release](https://img.shields.io/badge/Release-v2.0.2-blueviolet.svg)](RELEASE_NOTES_v2.0.2.md)
+[![Release](https://img.shields.io/badge/Release-v2.1.0-blueviolet.svg)](RELEASE_NOTES_v2.1.0.md)
 
 > **What the CI badge covers:** every push/PR re-runs the Lean 4 proof check (toolchain pinned in [`lean-toolchain`](lean-toolchain)), the Python/Lean/Rust test suite, `cargo test`, the local firewall validation, the 10-scenario leak gate, the signed threat-feed check and the Mini-CIRG gate ([workflow](.github/workflows/cryptoshield-ci.yml)). Figures labelled *one-off measurement* below (e.g. the GCP Spot VM results) were recorded once and are **not** re-measured by CI.
 [![Red-Alert Review](https://img.shields.io/badge/Community-Call_to_Reproduce_%26_Red--Alert_Review-red.svg)](#8-call-to-community-reproduce-improve--red-alert-team-review)
+
+> **Review status.** Until December 2026 every "red-team", "3-loop" or "4-loop" sign-off in this repository was an **internal review by the authors' AI agents** (see [`.agents/agents/`](.agents/agents/)); **no external audit had been performed**. The first external review is the December 2026 independent validation: [`reports/independent_validation_2026-12.md`](reports/independent_validation_2026-12.md), which lists every finding, its severity, and the change that addresses it.
 
 ---
 
 ## Why CryptoShield? (Protect Small Companies & Open-Source Projects *Today*)
 
 Small businesses (PMEs/startups) and open-source maintainers rarely have a dedicated cryptography team, yet face immediate real-world deadlines and threats:
-- **Hard Deadlines:** Google Chrome 164 permanently distrusts `P-256` WebPKI CA chains on **March 15, 2027**; **NSA PP-26-4956** bans `TLS < 1.3` and IKEv2 Groups 22–24 immediately.
-- **Evolving AI & Math Discoveries:** Peer-reviewed advances (`ePrint 2026/280` 1,193 logical qubits on P-256, `arXiv:2603.28846` 480k physical qubits on `secp256k1`, `ePrint 2026/2831` `95.4`-bit classical STNFS on `BN254`) continuously shift cryptographic risk.
+- **Deadlines cited by this project:** a Google Chrome 164 distrust of `P-256` WebPKI CA chains on **March 15, 2027**, and an **NSA PP-26-4956** advisory banning `TLS < 1.3` and IKEv2 Groups 22–24. Both are *unverifiable from public sources at time of review* (`EXTERNAL_CLAIM_UNVERIFIED`); the published NIST IR 8547 initial public draft (Nov 2024) deprecates 112-bit RSA/ECC after 2030 and disallows RSA/ECC at 128 bits and above after 2035.
+- **Evolving AI & Math Discoveries:** preprint figures (`ePrint 2026/280` 1,193 logical qubits on P-256, `arXiv:2603.28846` 480k physical qubits on `secp256k1`, `ePrint 2026/2831` `95.4`-bit classical STNFS on `BN254`; all `PREPRINT`, *unverifiable from public sources at time of review*) would shift cryptographic risk if confirmed.
 - **Leaks & Wire Attacks:** Hardcoded private keys, JWT `alg: none`, `ssh-rsa`, `AES-ECB`, TLS downgrade sprays, and pipelined multi-record smuggling hit small teams first.
 
 **SocrateAI CryptoShield** drops in front of any existing application **without rewriting your app or terminating TLS** (`1.12 MB` RSS in a one-off measurement on a GCP `e2-micro` VM), gives you a **zero-dependency bilingual (FR/EN) Web Dashboard** to see alerts and fix risks in minutes, and stays **continuously updatable** through cryptographically verified **Threat-Intelligence Feeds** as new leaks, AI discoveries, and attacks emerge.
@@ -33,11 +35,38 @@ flowchart LR
     CI["GitHub Actions Mini-CIRG + 10-Scenario Leak Gate<br/>SARIF 2.1.0 + CycloneDX 1.6 CBOM + Order-2 Dudect"] --> REPO
 ```
 
-> **Epistemic & Scientific Contract (Zero Hype, Full Transparency)**  
-> Every risk score, formal proof, dashboard badge, and threat-feed advisory strictly separates three evidentiary tiers:
-> - **`VERIFIED_MATH` / `PEER_REVIEWED`** — Machine-checked constructive Lean 4.36.0 proofs (`0 sorryAx`, `0 Classical.choice`, `0` custom axioms), bit-for-bit 1997–1998 NIST/X9.62 `drand48` seed verification, and peer-reviewed bounds (`IACR ePrint 2026/280`, `arXiv:2603.28846`, `IACR ePrint 2026/2831`, `ePrint 2016/1123` Dudect).
-> - **`OFFICIAL_POLICY`** — Published government, browser, and IETF/NIST mandates (`NSA PP-26-4956`, `CNSA 2.0`, `NIST IR 8547`, `FIPS 203/204/205`, `SP 800-208`, `RFC 8446`, `RFC 8784`, `RFC 10024`, Chrome 164 Mar 15, 2027 `P-256` CA distrust).
-> - **`HYPOTHETICAL_STRESS_TEST`** — Isolated sensitivity models (such as cube-root $O(2^{r/3})$ stress curves), explicitly tagged and never presented as proven cryptanalytic breaks.
+> **Epistemic Contract (per-output tags, `src/socrate_crypto/epistemic.py`)**  
+> Every output of the mathematical models carries one of these tags:
+> - **`VERIFIED_MATH`** — recomputed or machine-checked here: curve parameters, algebraic identities in Lean 4.36.0 (`0 sorryAx`, `0 Classical.choice`, `0` custom axioms), and the bit-for-bit `drand48` regeneration of the 1997–1998 NIST/X9.62 seeds.
+> - **`PUBLISHED_VALUE`** — numbers copied from peer-reviewed publications (e.g. Häner et al. 2020, Semaev 2004).
+> - **`OFFICIAL_POLICY`** — standards with a cited primary source (`FIPS 203/204/205`, `SP 800-208`, `CNSA 2.0`, the Nov 2024 `NIST IR 8547` initial public draft, `RFC 8446/8784/9370/7748`). A CI test requires `source_url` + `retrieved_utc`, or `source_status: "unverifiable_offline"`, for each such source.
+> - **`PREPRINT`** — IACR ePrint / arXiv figures (`ePrint 2026/280`, `ePrint 2026/2831`, `arXiv:2603.28846`, `arXiv:2505.15917`, `ePrint 2016/1123`).
+> - **`EXTRAPOLATED`** — this repository's own fits or scalings of those anchors to other curves.
+> - **`HYPOTHETICAL`** — sensitivity knobs and unanchored constants, such as the cube-root $O(2^{r/3})$ stress term (no classical $O(r^{1/3})$ ECDLP algorithm is known). It is shown in its own column and never changes a risk tier.
+> - **`EXTERNAL_CLAIM_UNVERIFIED`** — claims that are *unverifiable from public sources at time of review* and are kept, labelled, rather than deleted: `ePrint 2026/280`, `ePrint 2026/2831`, `arXiv:2603.28846` (also tagged `PREPRINT`), "`RFC 10024`" (its codepoints 0x11EB/0x11EC/0x11ED match the IANA registry regardless), "`NSA PP-26-4956`", the Chrome 164 date, the "Alpöge & Claude RH/GRH" proof claim, and the CIRG quasi-polynomial lattice claim.
+>
+> Risk scores and tiers are a `MODEL_OUTPUT (hand-weighted)`.
+
+---
+
+## What this tool does and does not protect against if elliptic-curve cryptography weakens
+
+This section summarises the strategic conclusion of the [December 2026 independent validation](reports/independent_validation_2026-12.md).
+
+**Order of exposure** if the elliptic-curve discrete logarithm problem (ECDLP) weakens, whether through a classical structural advance or a quantum computer:
+1. **Recorded ECDHE traffic** (harvest now, decrypt later). This is irreversible, so key exchange comes first.
+2. **Long-lived ECDSA/EdDSA keys with known public keys**: CAs, code signing, JWKS, SSH CAs, exposed `secp256k1` keys.
+3. **Short-lived leaf keys.**
+
+**P-384 is not a mitigation against a structural ECDLP advance.** It is the same problem with a larger parameter: it helps against generic-size attacks only, and is broken by Shor like every other curve. Keep it where CNSA 1.0 compliance requires it, not as a hedge. Diversify away from ECC instead:
+
+| Goal | Recommended | Why |
+| :--- | :--- | :--- |
+| **Confidentiality** | Hybrid **ML-KEM**: TLS `X25519MLKEM768` / `SecP384r1MLKEM1024`, SSH `mlkem768x25519-sha256`, IKEv2 RFC 9370. Add an independent symmetric layer: **RFC 8784 PPK** for IKEv2 and **WireGuard PSK** | The ML-KEM share protects recorded traffic even if ECDH falls; a PSK/PPK also survives a lattice break |
+| **WebPKI authentication (interim)** | **RSA-3072/4096** | The only drop-in WebPKI hedge against a classical-only ECDLP break that clients accept today |
+| **Authentication (target)** | **ML-DSA** or **SLH-DSA**, with **LMS/XMSS** (SP 800-208) for firmware, where clients allow | Not based on any discrete-logarithm problem |
+
+**Where CryptoShield genuinely shortens time-to-rotate:** inventory (`industry-plan --dir`, `match-standards`, `cbom`), the fail-closed CI gate with SARIF output, detection of `P-256` and `RSA-2048` CAs (`audit-pki --pem`), policy kept as data, and the Plan B patch templates (once validation findings P1/P2 are fixed). **What it does not do:** it does not make any ECC key safer, it cannot protect traffic that was already recorded, and the inline firewall is suitable only in monitor mode (planned in this release series) until validation findings W1–W5 are fixed: they cover browsers and common OpenSSL clients being dropped and IKEv2 rekeys failing.
 
 ---
 
@@ -165,32 +194,37 @@ Following an adversarial Red-Team audit of all 10 major real-world cryptographic
 
 ## 4. Release Wave Architecture (`v1.0.0` → `v2.0.0`)
 
-| Wave / Release | Tag | Core Deliverables | Independent Red-Team & Live Proof |
+> In the last column, "internal review" means review by the authors' AI agents; no external audit had been performed before the December 2026 independent validation ([report](reports/independent_validation_2026-12.md)).
+
+| Wave / Release | Tag | Core Deliverables | Internal Review (authors' AI agents) & Live Proof |
 | :--- | :---: | :--- | :--- |
-| **Wave 1** | `v0.1.0-wave1` | `ChevignardLegendre.lean`, 15-curve risk engine, 10/10 NIST `drand48` seed verification, Plan B Emergency Patch Kit (`patches/wave1/`), CycloneDX 1.6 CBOM, Attacks 1–4 | 3-Loop **APPROVED** (23 findings closed) |
-| **Wave 2** | `v0.2.0-wave2` | `SemaevS3Root.lean` + `CMjZero.lean`, `BN254` → `EIP-2537` BLS12-381 / STARK verifier kit & 25-bucket rolling `BN254TimelockGuard.sol`, `secp256k1` custody scanner & standalone `CommitRevealCustodyVault.sol`, Attacks 5–6 | 3-Loop **APPROVED** (19 findings closed) |
-| **Wave 3 (+ Live GCP)** | `v0.3.0-wave3` / `v0.3.1-gcp-live` | `GolayLeechReconciliation.lean` ($G_{24}$ `[24,12,8]` + $E_8$/$\Lambda_{24}$), zero-unsafe `#![no_std]` RunuX Rust crate (`pp26_4956_ebpf_guard`, `esp_rfc8784_ppk` w/ `AtomicU8` `SeqCst` Drop zeroize & `ct_eq`), `runux-crypto-fw` daemon, live GCP `e2-micro` Spot VM deployment & 19-scenario WAN attack suite, Attacks 7–8 | 3-Loop **APPROVED** (27 findings closed) + **Live GCP Spot VM `19/19 PASS`**, `1.12 MB` RSS, `systemd-analyze security: 1.2 OK`, `ecdsa-with-SHA384` |
-| **Wave 4** | `v0.4.0-wave4` | `MiniCirgGateSoundness.lean` (14 constructive theorems), **Mini-CIRG** (`GWAYA` fail-closed CI gate + OASIS SARIF 2.1.0, `AutoevolveAI` 5 negative controls, `AMCP` fleet scanner, Dudect Welch's $t$-test & telemetry anomaly engine), Open-Source SDK, Attacks 9–10 | 3-Loop **APPROVED** (25 findings closed) + full Python/Rust/Lean/GCP CI |
-| **Wave 5 (`v1.0.0`)** | `v1.0.0` | Unified 8-pillar Compliance Dress Rehearsal (`cli.py dress-rehearsal` + SHA-256 sealed evidence ledger), Global Executive Whitepaper (`deliverables/v1.0.0/*.{md,docx,pdf}`), Global Press & Disclosure Kit, and SHA-256 Fast-Restart Backup/Restore | 3-Loop **APPROVED** (5 findings closed) + 8/8 Dress Rehearsal **PASS** |
-| **Plan B Industry** | `v1.1.0-industry-plan-b` | Universal Enterprise & OSS Patch Kit (`patches/industry_plan_b/`: Caddy, HAProxy, Envoy, Apache, K8s ConfigMap + cert-manager, `gnark` BLS12-381, STARK adapter, Libreswan RFC 8784 PPK, WireGuard PSK rotator, Python & Node.js ES384/HS384 JWT guards, `step-ssh` P-384 CA, Cosign dual-sign), read-only dry-run diff planner (`cli.py industry-plan`), and live TLS/CA endpoint auditor (`cli.py audit-endpoint`) | 3-Loop **APPROVED** (17 findings closed) + live Node.js & TLS tests |
-| **Standard Matcher** | `v1.2.0-standard-matcher` | Deterministic 42-profile Standard Cryptographic Algorithm Matcher & Plan B Migration Matrix (`cli.py match-standards`: OIDs, TLS/IKE/JWS/SSH tokens, native CycloneDX 1.6 CBOM mapping, worst-case precedence, [`reports/plan_b_standard_algorithm_matching_matrix.md`](reports/plan_b_standard_algorithm_matching_matrix.md)) | 3-Loop **APPROVED** (13 findings closed) |
-| **Turnkey Shield GUI & Threat Feed** | **`v1.3.0-shield-gui`** | Zero-dependency FR/EN Web GUI (`cli.py shield-gui`, strict CSP, zero `innerHTML`, DNS-rebinding Host allowlist, CSRF/Bearer auth, Slowloris semaphore), sealed updatable Threat-Intel Feed (`cli.py threat-feed`, `feeds/cryptoshield_threat_feed_v1.json`, SHA-256 + optional HMAC-SHA384 + strict anti-rollback + pinned-IP TLS 1.3 SSRF protection), 1-click `deploy/shield_quickstart.sh`, and 2-container `sdk/docker/docker-compose.shield-gui.yml` with shared live JSONL telemetry | 3-Loop **APPROVED** (19 findings closed) + `49/49` tests & zero-`numpy` stdlib verified |
-| **CrowdShield & JEPA-Sec / GWAYA AI** | **`v1.4.0-crowd-shield-jepa`** | Open-source CrowdStrike-style zero-PII GitHub threat sharing + Byzantine quorum feed aggregator (`cli.py crowd-report`, `.github/workflows/crowd-intel-merge.yml`), live pure-Python `JEPA-Sec Micro` latent anomaly engine + poisoning-resistant bounded EMA adapter (`cli.py jepa-sec`, `models/jepa_sec_micro_open_weights_v1.json`), 4-profile open-weights `GWAYA`/`JEPA-Sec` catalog, and Web GUI Tab 4 integration | 3-Loop **APPROVED** (21 findings closed) + `51/51` tests & zero-`numpy` stdlib verified |
-| **Plan B Emergency Waves B1 & B2** | **`v1.5.0` / `v1.5.1`** | Emergency CloudFront/OpenSSL 3.5 WebPKI & multi-language `BN254` → `EIP-2537` / STARK patching (`circom_to_bls12_381_or_stark.sh`), local + live GCP Spot VM benchmark harness (`scripts/benchmark_wave_spot_vm.py`), and cryptographer validation PDF pipeline | 3-Loop **APPROVED** + sealed SHA-256 benchmark artifacts & live Spot VM metrics |
-| **10-Scenario Leak-Resilience & Closed-Loop Shield** | **`v1.6.0-leak-shield`** | Default-ON `--require-hybrid-pqc`, bounded multi-record PQC TLS `0x16` reassembly (`<= 32 KiB`), `QUIC`/`ECH`/`0x002A` blocks, **43-profile** matcher (+ RFC 8452 `AES-256-GCM-SIV` KAT), FIPS 186-5 Hedged ECDSA + $E(\mathbb{F}_{65539})$ public-key self-verify, Order-2/Cropped Dudect + Rust `ct_eq_padded`/`copy_to_fixed`/`AtomicUsize`, `ZeroizingSecretBuf` + `prctl(PR_SET_DUMPABLE, 0)`, extension-agnostic binary/non-PEM `gwaya-gate`, pinned domain-separated ECDSA-P384 threat feed, **9-pillar** dress rehearsal, and `cli.py leak-audit --strict` | **4-Loop Independent Red-Team `APPROVED`** (`0 CRIT / 0 HIGH / 0 MED`, 21 findings locked) + **`64/64` tests**, `10/10` Rust, `5/5` Lean 4, `11/11` live firewall probes |
-| **v2.0.0 Turnkey Docker & Cloud First-Level Shield** | **`v2.0.0`** | Hardened Docker Compose (`--require-hybrid-pqc`, `--quic-block-listen`, `8443/udp`, `ulimits: core=0`), 3-minute multi-cloud launcher (`deploy/cloud_quickstart.sh` for Docker/GCP/AWS/K8s), `pyproject.toml` `2.0.0`, formal [`SECURITY.md`](SECURITY.md), [`CONTRIBUTING.md`](CONTRIBUTING.md), and [`RELEASE_NOTES_v2.0.0.md`](RELEASE_NOTES_v2.0.0.md) with open Call to Reproduce & Red-Alert Team Review | **Independent Red-Team `APPROVED`** + **`65/65` tests**, `10/10` Rust, `5/5` Lean 4, `10/10` leak-audit, `9/9` dress rehearsal, `19/19` live GCP Spot VM |
+| **Wave 1** | `v0.1.0-wave1` | `ChevignardLegendre.lean`, 15-curve risk engine, 10/10 NIST `drand48` seed verification, Plan B Emergency Patch Kit (`patches/wave1/`), CycloneDX 1.6 CBOM, Attacks 1–4 | Internal 3-loop review by the authors' AI agents (23 findings closed) |
+| **Wave 2** | `v0.2.0-wave2` | `SemaevS3Root.lean` + `CMjZero.lean`, `BN254` → `EIP-2537` BLS12-381 / STARK verifier kit & 25-bucket rolling `BN254TimelockGuard.sol`, `secp256k1` custody scanner & standalone `CommitRevealCustodyVault.sol`, Attacks 5–6 | Internal 3-loop review by the authors' AI agents (19 findings closed) |
+| **Wave 3 (+ Live GCP)** | `v0.3.0-wave3` / `v0.3.1-gcp-live` | `GolayLeechReconciliation.lean` ($G_{24}$ `[24,12,8]` + $E_8$/$\Lambda_{24}$), zero-unsafe `#![no_std]` RunuX Rust crate (`pp26_4956_ebpf_guard`, `esp_rfc8784_ppk` w/ `AtomicU8` `SeqCst` Drop zeroize & `ct_eq`), `runux-crypto-fw` daemon, live GCP `e2-micro` Spot VM deployment & 19-scenario WAN attack suite, Attacks 7–8 | Internal 3-loop review by the authors' AI agents (27 findings closed) + **Live GCP Spot VM `19/19 PASS`**, `1.12 MB` RSS, `systemd-analyze security: 1.2 OK`, `ecdsa-with-SHA384` |
+| **Wave 4** | `v0.4.0-wave4` | `MiniCirgGateSoundness.lean` (14 constructive theorems), **Mini-CIRG** (`GWAYA` fail-closed CI gate + OASIS SARIF 2.1.0, `AutoevolveAI` 5 negative controls, `AMCP` fleet scanner, Dudect Welch's $t$-test & telemetry anomaly engine), Open-Source SDK, Attacks 9–10 | Internal 3-loop review by the authors' AI agents (25 findings closed) + full Python/Rust/Lean/GCP CI |
+| **Wave 5 (`v1.0.0`)** | `v1.0.0` | Unified 8-pillar Compliance Dress Rehearsal (`cli.py dress-rehearsal` + SHA-256 sealed evidence ledger), Global Executive Whitepaper (`deliverables/v1.0.0/*.{md,docx,pdf}`), Global Press & Disclosure Kit, and SHA-256 Fast-Restart Backup/Restore | Internal 3-loop review by the authors' AI agents (5 findings closed) + 8/8 Dress Rehearsal **PASS** |
+| **Plan B Industry** | `v1.1.0-industry-plan-b` | Universal Enterprise & OSS Patch Kit (`patches/industry_plan_b/`: Caddy, HAProxy, Envoy, Apache, K8s ConfigMap + cert-manager, `gnark` BLS12-381, STARK adapter, Libreswan RFC 8784 PPK, WireGuard PSK rotator, Python & Node.js ES384/HS384 JWT guards, `step-ssh` P-384 CA, Cosign dual-sign), read-only dry-run diff planner (`cli.py industry-plan`), and live TLS/CA endpoint auditor (`cli.py audit-endpoint`) | Internal 3-loop review by the authors' AI agents (17 findings closed) + live Node.js & TLS tests |
+| **Standard Matcher** | `v1.2.0-standard-matcher` | Deterministic 42-profile Standard Cryptographic Algorithm Matcher & Plan B Migration Matrix (`cli.py match-standards`: OIDs, TLS/IKE/JWS/SSH tokens, native CycloneDX 1.6 CBOM mapping, worst-case precedence, [`reports/plan_b_standard_algorithm_matching_matrix.md`](reports/plan_b_standard_algorithm_matching_matrix.md)) | Internal 3-loop review by the authors' AI agents (13 findings closed) |
+| **Turnkey Shield GUI & Threat Feed** | **`v1.3.0-shield-gui`** | Zero-dependency FR/EN Web GUI (`cli.py shield-gui`, strict CSP, zero `innerHTML`, DNS-rebinding Host allowlist, CSRF/Bearer auth, Slowloris semaphore), sealed updatable Threat-Intel Feed (`cli.py threat-feed`, `feeds/cryptoshield_threat_feed_v1.json`, SHA-256 + optional HMAC-SHA384 + strict anti-rollback + pinned-IP TLS 1.3 SSRF protection), 1-click `deploy/shield_quickstart.sh`, and 2-container `sdk/docker/docker-compose.shield-gui.yml` with shared live JSONL telemetry | Internal 3-loop review by the authors' AI agents (19 findings closed) + `49/49` tests & zero-`numpy` stdlib verified |
+| **CrowdShield & JEPA-Sec / GWAYA AI** | **`v1.4.0-crowd-shield-jepa`** | Open-source CrowdStrike-style zero-PII GitHub threat sharing + Byzantine quorum feed aggregator (`cli.py crowd-report`, `.github/workflows/crowd-intel-merge.yml`), live pure-Python `JEPA-Sec Micro` latent anomaly engine + poisoning-resistant bounded EMA adapter (`cli.py jepa-sec`, `models/jepa_sec_micro_open_weights_v1.json`), 4-profile open-weights `GWAYA`/`JEPA-Sec` catalog, and Web GUI Tab 4 integration | Internal 3-loop review by the authors' AI agents (21 findings closed) + `51/51` tests & zero-`numpy` stdlib verified |
+| **Plan B Emergency Waves B1 & B2** | **`v1.5.0` / `v1.5.1`** | Emergency CloudFront/OpenSSL 3.5 WebPKI & multi-language `BN254` → `EIP-2537` / STARK patching (`circom_to_bls12_381_or_stark.sh`), local + live GCP Spot VM benchmark harness (`scripts/benchmark_wave_spot_vm.py`), and cryptographer validation PDF pipeline | Internal 3-loop review by the authors' AI agents + sealed SHA-256 benchmark artifacts & one-off Spot VM metrics |
+| **10-Scenario Leak-Resilience & Closed-Loop Shield** | **`v1.6.0-leak-shield`** | Default-ON `--require-hybrid-pqc`, bounded multi-record PQC TLS `0x16` reassembly (`<= 32 KiB`), `QUIC`/`ECH`/`0x002A` blocks, **43-profile** matcher (+ RFC 8452 `AES-256-GCM-SIV` KAT), FIPS 186-5 Hedged ECDSA + $E(\mathbb{F}_{65539})$ public-key self-verify, Order-2/Cropped Dudect + Rust `ct_eq_padded`/`copy_to_fixed`/`AtomicUsize`, `ZeroizingSecretBuf` + `prctl(PR_SET_DUMPABLE, 0)`, extension-agnostic binary/non-PEM `gwaya-gate`, pinned domain-separated ECDSA-P384 threat feed, **9-pillar** dress rehearsal, and `cli.py leak-audit --strict` | Internal 4-loop review by the authors' AI agents (21 findings locked; no external audit) + **`64/64` tests**, `10/10` Rust, `5/5` Lean 4, `11/11` live firewall probes |
+| **v2.0.0 Turnkey Docker & Cloud First-Level Shield** | **`v2.0.0`** | Hardened Docker Compose (`--require-hybrid-pqc`, `--quic-block-listen`, `8443/udp`, `ulimits: core=0`), 3-minute multi-cloud launcher (`deploy/cloud_quickstart.sh` for Docker/GCP/AWS/K8s), `pyproject.toml` `2.0.0`, formal [`SECURITY.md`](SECURITY.md), [`CONTRIBUTING.md`](CONTRIBUTING.md), and [`RELEASE_NOTES_v2.0.0.md`](RELEASE_NOTES_v2.0.0.md) with open Call to Reproduce & Red-Alert Team Review | Internal review by the authors' AI agents (no external audit) + **`65/65` tests**, `10/10` Rust, `5/5` Lean 4, `10/10` leak-audit, `9/9` dress rehearsal, `19/19` live GCP Spot VM (one-off run with `require_hybrid_pqc=false`, `strict_client_groups=false`, not the v2 defaults) |
 
 ---
 
 ## 5. Five Constructive Lean 4.36.0 Formal Proofs (`0 sorryAx`, `0 Classical.choice`)
 
-Every file kernel-checks cleanly under **Lean `v4.36.0`** with zero warnings and zero classical axioms (`56` constructive theorems total). The toolchain is pinned in [`lean-toolchain`](lean-toolchain); CI installs exactly that version and re-checks all five files on every push and pull request:
+Every file kernel-checks cleanly under **Lean `v4.36.0`** with zero warnings and zero classical axioms (`56` constructive theorems total).
+
+> **Scope of the proofs.** The Lean files machine-check algebraic identities and CI-gate logic. They do not establish or bound the hardness of any cryptographic problem.
+ The toolchain is pinned in [`lean-toolchain`](lean-toolchain); CI installs exactly that version and re-checks all five files on every push and pull request:
 
 | File | Theorems | Cryptographic Role |
 | :--- | :---: | :--- |
-| [`lean/ChevignardLegendre.lean`](lean/ChevignardLegendre.lean) | 6 | Jacobian Legendre compression invariance (`ePrint 2026/280`), $S_3$ symmetry, PSK security floor |
+| [`lean/ChevignardLegendre.lean`](lean/ChevignardLegendre.lean) | 6 | The identity $X^k \equiv x^k$ for Jacobian $X = xZ^2$ (the algebra behind Legendre output compression; not a verification of `ePrint 2026/280`), $S_3$ symmetry, an arithmetic PSK floor lemma |
 | [`lean/SemaevS3Root.lean`](lean/SemaevS3Root.lean) | 6 | Exact algebraic root property of Semaev's summation polynomial $S_3$ on short Weierstrass curves |
-| [`lean/CMjZero.lean`](lean/CMjZero.lean) | 17 | Paired GLV endomorphism eigenvalues $\lambda^2 + \lambda + 1 \equiv 0 \pmod{n}$ for real `secp256k1`, `BN254`, and `BLS12-381` |
+| [`lean/CMjZero.lean`](lean/CMjZero.lean) | 17 | GLV cube-root identities $\beta^2 + \beta + 1 \equiv 0 \pmod{p}$ and $\lambda^2 + \lambda + 1 \equiv 0 \pmod{n}$ for real `secp256k1`, `BN254`, and `BLS12-381`. That each $(\beta, \lambda)$ pair matches ($\varphi(G) = \lambda G$) was checked numerically, not proved in Lean |
 | [`lean/GolayLeechReconciliation.lean`](lean/GolayLeechReconciliation.lean) | 13 | Exhaustive 4096-codeword weight enumerator `(1,759,2576,759,1,0)`, $d_{\min} = 8$ ($t=3$), Leech Construction A floor, and $E_8$ norm divisibility |
 | [`lean/MiniCirgGateSoundness.lean`](lean/MiniCirgGateSoundness.lean) | 14 | Fail-closed `GWAYA` release gate soundness, `AutoevolveAI` negative-control absorption, monotone `AMCP` fleet homomorphism, and Dudect $|t| > 4.5$ symmetry |
 
@@ -208,7 +242,9 @@ for f in lean/*.lean; do lean "$f"; done
 
 `runux-crypto-fw` (`582 KB` zero-unsafe x86_64 ELF) was validated live over real TCP/UDP networks both locally (`bash deploy/local_validate_firewall.sh`) and on a low-cost **GCP `e2-micro` Spot VM** (`us-central1-a`, ~\$2–\$3/mo, `1.12 MB` RSS, `systemd-analyze security: 1.2 OK :-)`):
 
-- **19/19 Live Cloud Integration & Attack Scenarios PASSED** ([`reports/gcp_live_validation_report.md`](reports/gcp_live_validation_report.md)):
+> **Configuration caveat.** The 19/19 run validated the firewall with `require_hybrid_pqc=false` and `strict_client_groups=false` (see [`reports/gcp_live_attack_suite_results.json`](reports/gcp_live_attack_suite_results.json)), **not the v2 defaults** (`require_hybrid_pqc=true`). It does not show how the default configuration behaves on that VM.
+
+- **19/19 Live Cloud Integration & Attack Scenarios PASSED** (one-off run, non-default configuration above; [`reports/gcp_live_validation_report.md`](reports/gcp_live_validation_report.md)):
   - Real OpenSSL 3.0 `P-256` & `X25519` handshakes **DROPPED** at edge even when backend accepts them; `P-384` & **HelloRetryRequest + RFC 8446 §D.4 dummy CCS (`P-521:P-384` → `P-384`)** **ALLOWED** end-to-end (`TLS_AES_256_GCM_SHA384`, `ecdsa-with-SHA384`).
   - Duplicate TLS extension, GREASE+SSL3, TLS 1.3 cipher confusion, direction confusion, **pipelined multi-record smuggling**, Slowloris drip (killed at `6.03s`), and **25× concurrent attack burst** all defeated with `active_conns=0`.
   - IKEv2 NSA Action 2 Group 22/25, missing/malformed `USE_PPK`, cleartext pre-`SK` `IKE_AUTH`, `more_p=0` proposal smuggling all **DROPPED** while 10× concurrent `ECP-384 + USE_PPK` & sole-`SK` `IKE_AUTH` relays echoed `10/10`.
@@ -270,7 +306,7 @@ PYTHONPATH=src python3 -m socrate_crypto.cli attack-sim
 **We earn confidence through radical reproducibility and adversarial peer review — not trust-me claims.**  
 We invite open-source maintainers, enterprise security engineers, academic cryptographers, and **Red-Alert Teams** to:
 
-1. **Reproduce every single claim in 2–5 minutes** — run `lean` on all 5 proofs (`0 sorry`), `cargo test` (`10/10`), `leak-audit --strict` (`10/10`), `unittest` (`65/65`), `local_validate_firewall.sh`, and `dress-rehearsal --include-live-local` (`9/9`). Step-by-step instructions: **[`CONTRIBUTING.md`](CONTRIBUTING.md)**.
+1. **Reproduce every single claim in 2–5 minutes** — run `lean` on all 5 proofs (`0 sorry`), `cargo test` (`10/10`), `leak-audit --strict` (`10/10`), `unittest` (full suite), `local_validate_firewall.sh`, and `dress-rehearsal --include-live-local` (`9/9`). Step-by-step instructions: **[`CONTRIBUTING.md`](CONTRIBUTING.md)**.
 2. **Attack CryptoShield `v2.0.0` like a Red-Alert Team** — try to smuggle TLS/IKEv2/QUIC/ECH frames past `runux-crypto-fw`, evade our non-PEM/ASN.1 binary key scanner, forge a threat-feed update, or break a Plan B dry-run rewrite. See our threat model, honest hardware/L7 boundaries, and disclosure process in **[`SECURITY.md`](SECURITY.md)**.
 3. **Improve & Share Back** — submit PRs for new Plan B templates, algorithm profiles, Lean 4 proofs, or opt-in zero-PII CrowdShield reports. Full changelog & validation scorecard: **[`RELEASE_NOTES_v2.0.0.md`](RELEASE_NOTES_v2.0.0.md)**.
 

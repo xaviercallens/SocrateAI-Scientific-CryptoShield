@@ -1,7 +1,10 @@
 # Release Notes — `v0.2.0-wave2` (Wave 2: Constructive Semaev/CM Lean 4 Proofs, `BN254` $\to$ `EIP-2537`/STARK Migration & `secp256k1` Custody Hardening)
 
+> **Note (December 2026 independent validation):** the reviews recorded here are internal reviews by the authors' AI agents (`.agents/agents/`); no external audit had been performed. "APPROVED" means the internal agents found no open issue, not an external sign-off. See [`independent_validation_2026-12.md`](independent_validation_2026-12.md) for the first external review and its findings.
+
+
 *Release Date: December 8, 2026 (Ahead of Schedule — 5-Day Production Roadmap targeting Monday Dec 14 `v1.0.0`)*  
-*Verification Gate: **`APPROVED`** across 3 closed independent red-team loops (`19/19` total findings resolved), `26/26` automated tests passing (`-W error::SyntaxWarning`), `29` constructive 0-`sorry` Lean 4.36.0 theorems across 3 files, `4/4` strict-portable skills passing.*
+*Verification Gate: **`APPROVED`** across 3 closed internal AI-agent red-team loops (`19/19` total findings resolved), `26/26` automated tests passing (`-W error::SyntaxWarning`), `29` constructive 0-`sorry` Lean 4.36.0 theorems across 3 files, `4/4` strict-portable skills passing.*
 
 ---
 
