@@ -387,6 +387,11 @@ PermitRootLogin no
                 "none",
             ],
             "internal_service_jws_algorithms": ["HS384", "HS512"],
+            "internal_service_hmac_restriction": (
+                "HS384/HS512 only when the single issuer is also the single verifier (one service, one shared key); "
+                "for any token verified by another service use ES384, then PS384, then ML-DSA"
+            ),
+            "cross_service_jws_algorithms_preference": ["ES384", "PS384", "ML-DSA"],
             "access_token_max_ttl_seconds": 600,
             "refresh_token_rotation": True,
             "jwks_rotation_days": 14,

@@ -245,15 +245,15 @@ class TestQuantumModels(unittest.TestCase):
 class TestClassicalAndSemaevModels(unittest.TestCase):
     """Verify STNFS Twisted Towers, Pollard-rho automorphisms, Semaev S_3, and Grobner scaling."""
 
-    def test_botrel_stnfs_ledgers_and_subgroup_trap(self) -> None:
+    def test_botrel_stnfs_ledgers_and_hypothetical_r_over_3(self) -> None:
         bn = evaluate_classical_security(get_curve("BN254"))
         bls = evaluate_classical_security(get_curve("BLS12-381"))
         p384 = evaluate_classical_security(get_curve("P-384"))
 
         self.assertEqual(bn.stnfs_scalar_log2, 95.4)
         self.assertEqual(bls.stnfs_scalar_log2, 120.4)
-        # BLS12-381 subgroup trap: 255/3 == 85.0 bits, whereas P-384 has 384/3 == 128.0 bits
-        self.assertAlmostEqual(bls.hypothetical_cube_root_bits, 85.0, places=1)
+        # HYPOTHETICAL r/3 knob on the exact log2(r): BLS12-381 log2(r)/3 ~ 84.95, P-384 384/3 == 128.0
+        self.assertAlmostEqual(bls.hypothetical_cube_root_bits, 84.95, places=2)
         self.assertAlmostEqual(p384.hypothetical_cube_root_bits, 128.0, places=1)
 
     def test_automorphism_speedups(self) -> None:
@@ -274,7 +274,8 @@ class TestClassicalAndSemaevModels(unittest.TestCase):
             semaev_s3_eval(29, 3, 11, 0, 7, 251),
         )
         gb_prime = grobner_basis_pdp_scaling(256, m_arity=3, extension_degree_d=1)
-        gb_bin = grobner_basis_pdp_scaling(233, m_arity=3, extension_degree_d=8)
+        # d must divide the extension degree; 233 is prime, so the descent is to F_2 (d = 233).
+        gb_bin = grobner_basis_pdp_scaling(233, m_arity=3, extension_degree_d=233)
         self.assertLess(gb_bin["estimated_total_log2"], gb_prime["estimated_total_log2"])
 
 
@@ -285,7 +286,8 @@ class TestRiskEngine(unittest.TestCase):
         ranked = rank_all_curves()
         self.assertEqual(len(ranked), len(CURVE_CATALOG))
         self.assertEqual(ranked[0].curve_name, "BN254")
-        self.assertEqual(ranked[0].risk_tier, "CRITICAL")
+        # Tiers exclude the HYPOTHETICAL r/3 term (validation finding M4): BN254 is HIGH, not CRITICAL.
+        self.assertEqual(ranked[0].risk_tier, "HIGH")
         self.assertEqual(ranked[-1].curve_name, "P-521")
         self.assertEqual(ranked[-1].risk_tier, "INTERIM_STOPGAP")
 
@@ -296,7 +298,7 @@ class TestRiskEngine(unittest.TestCase):
         self.assertGreater(by_name["K-233"].composite_risk_score, by_name["B-233"].composite_risk_score)
 
         md = to_markdown_table(ranked)
-        self.assertIn("HYPOTHETICAL_STRESS_TEST", md)
+        self.assertIn("HYPOTHETICAL", md)
         self.assertIn("BN254", md)
 
 
@@ -3554,12 +3556,12 @@ class TestV2ReleaseDockerCloudAndTrustDocs(unittest.TestCase):
     """Verify v2.0.0 release metadata, hardened Docker/Cloud quickstart, and Red-Alert community docs."""
 
     def test_v2_release_packaging_docker_hardening_and_cloud_quickstart(self) -> None:
-        # 1. Canonical MIT LICENSE + pyproject.toml at 2.0.2 + Rust crates MIT + community trust docs
+        # 1. Canonical MIT LICENSE + pyproject.toml at 2.1.0 + Rust crates MIT + community trust docs
         lic_txt = (ROOT / "LICENSE").read_text(encoding="utf-8")
         self.assertIn("MIT License", lic_txt)
         self.assertIn("Permission is hereby granted, free of charge", lic_txt)
         pyproject_txt = (ROOT / "pyproject.toml").read_text(encoding="utf-8")
-        self.assertIn('version = "2.0.2"', pyproject_txt)
+        self.assertIn('version = "2.1.0"', pyproject_txt)
         # numpy is an optional extra, never a hard runtime dependency
         self.assertIn('sim = ["numpy>=1.24"]', pyproject_txt)
         self.assertIn("dependencies = []", pyproject_txt)

@@ -1,8 +1,11 @@
 # Release Notes — `v0.4.0-wave4` (Mini-CIRG Fail-Closed CI Gate, Constructive Lean 4 Soundness & Open-Source Embeddable CryptoShield SDK)
 
+> **Note (December 2026 independent validation):** the reviews recorded here are internal reviews by the authors' AI agents (`.agents/agents/`); no external audit had been performed. "APPROVED" means the internal agents found no open issue, not an external sign-off. See [`independent_validation_2026-12.md`](independent_validation_2026-12.md) for the first external review and its findings.
+
+
 **Release Date:** December 8, 2026  
 **Tag:** `v0.4.0-wave4`  
-**Red-Team Sign-Off:** **`APPROVED`** (3-loop independent audit; 25/25 findings closed across Loops 1–2; 0 CRITICAL / 0 HIGH / 0 MEDIUM / 0 LOW remaining)
+**Red-Team Sign-Off:** **`APPROVED`** (3-loop internal AI-agent audit; 25/25 findings closed across Loops 1–2; 0 CRITICAL / 0 HIGH / 0 MEDIUM / 0 LOW remaining)
 
 ---
 
@@ -35,5 +38,5 @@
 - **10/10** defensive attack simulations (`attack-sim`)
 - **6/6** Rust zero-unsafe `#![no_std]` & daemon unit tests + `sdk/rust_embed_example` PASS
 - **5/5** constructive Lean 4.36.0 proofs (`0` warnings, `0` `sorryAx`, `0` `Classical.choice`, `0` custom axioms)
-- **19/19** live GCP `e2-micro` Spot VM WAN integration & adversarial attack scenarios (`1.12 MB` RSS, `systemd 1.2 OK`)
+- **19/19** live GCP `e2-micro` Spot VM WAN integration & adversarial attack scenarios (`1.12 MB` RSS, `systemd 1.2 OK`) (one-off run with `require_hybrid_pqc=false` and `strict_client_groups=false`, not the later v2 defaults)
 - **`SKILLS_LINT: PASS`** (`skills=4, selftests=4, errors=0, warnings=0`)

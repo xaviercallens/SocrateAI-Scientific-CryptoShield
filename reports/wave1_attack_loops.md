@@ -1,7 +1,10 @@
-# Wave 1 (`v0.1.0-wave1`) — 3-Loop Independent Red-Team Attack & Fix Audit Log
+# Wave 1 (`v0.1.0-wave1`) — 3-Loop Internal AI-Agent Red-Team Attack & Fix Audit Log
+
+> **Note (December 2026 independent validation):** the reviews recorded here are internal reviews by the authors' AI agents (`.agents/agents/`); no external audit had been performed. "APPROVED" means the internal agents found no open issue, not an external sign-off. See [`independent_validation_2026-12.md`](independent_validation_2026-12.md) for the first external review and its findings.
+
 
 *Date: December 8, 2026*  
-*Independent Auditor Agent: `wave1-redteam-auditor` (zero-context read-only adversarial agent)*  
+*Internal Auditor Agent (authors' AI agent): `wave1-redteam-auditor` (zero-context read-only adversarial agent)*  
 *Final Gate Verdict: **`APPROVED` (`0 CRITICAL`, `0 HIGH`, `0 MEDIUM`, `2 LOW` non-blocking Wave 2 polish)**
 
 ---

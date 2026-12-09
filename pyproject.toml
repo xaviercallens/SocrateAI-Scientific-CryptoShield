@@ -4,7 +4,7 @@ build-backend = "setuptools.build_meta"
 
 [project]
 name = "socrate-crypto"
-version = "2.0.2"
+version = "2.1.0"
 description = "SocrateAI Scientific CryptoShield: Turnkey Hybrid-PQC Edge Firewall, 10-Scenario Leak-Resilience Gate, 43-Profile Standard Matcher, Signed Threat Feed, Bilingual Web GUI, and Constructive Lean 4 Proofs."
 readme = "README.md"
 license = { file = "LICENSE" }

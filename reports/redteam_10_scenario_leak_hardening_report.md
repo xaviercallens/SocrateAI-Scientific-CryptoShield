@@ -1,8 +1,11 @@
 # SocrateAI-Scientific-CryptoShield (`v1.6.0-leak-shield`) — 10-Scenario Adversarial Cryptographic Leak-Resilience & 4-Loop Red-Team Report
 
+> **Note (December 2026 independent validation):** the reviews recorded here are internal reviews by the authors' AI agents (`.agents/agents/`); no external audit had been performed. "APPROVED" means the internal agents found no open issue, not an external sign-off. See [`independent_validation_2026-12.md`](independent_validation_2026-12.md) for the first external review and its findings.
+
+
 > **Release Tag:** `v1.6.0-leak-shield`  
 > **Branch Audited:** `wave/v1.6.0-leak-shield-loops`  
-> **Independent Red-Team Sign-Off:** **`APPROVED` (`0 CRITICAL / 0 HIGH / 0 MEDIUM`)** across 4 adversarial closed-loop cycles (`21` confirmed findings remediated and locked by permanent regression tests).  
+> **Internal AI-Agent Red-Team Sign-Off:** **`APPROVED` (`0 CRITICAL / 0 HIGH / 0 MEDIUM`)** across 4 adversarial closed-loop cycles (`21` confirmed findings remediated and locked by permanent regression tests).  
 > **Epistemic Hygiene:** Strictly separates `VERIFIED_MATH` / `PEER_REVIEWED`, `OFFICIAL_POLICY`, `COMMUNITY_TELEMETRY`, and `HYPOTHETICAL_STRESS_TEST`. Explicitly discloses hardware/micro-architectural and L7 application defense-in-depth boundaries — zero security theater.
 
 ---
@@ -34,16 +37,16 @@ Every recurring automation loop and CI pipeline in CryptoShield now enforces the
 
 ---
 
-## 3. 4-Loop Independent Adversarial Red-Team Sign-Off Ledger
+## 3. 4-Loop Internal AI-Agent Red-Team Sign-Off Ledger
 
 Each loop executed a zero-context read-only `crypto-redteam-attacker` (`Model: pro`) attacking the working branch diff, followed by full remediation and permanent regression locking in `tests/test_socrate_crypto.py`:
 
-| Loop | Independent Reviewer Verdict | Severity Breakdown (`CRIT / HIGH / MED / LOW`) | Confirmed Findings Remediated & Locked |
+| Loop | Internal Reviewer (AI agent) Verdict | Severity Breakdown (`CRIT / HIGH / MED / LOW`) | Confirmed Findings Remediated & Locked |
 | :---: | :---: | :---: | :--- |
 | **Loop 1** | `CHANGES_REQUIRED` | `1 / 2 / 3 / 2` | Closed PEM-banner blinding (`CRITICAL`), extension-rename/PBES2 DER bypass (`HIGH`), context-poisoning/P-521/URL-safe/>65 KiB/BIP-39 bypasses (`HIGH`), domain-separated `feed_signer_key_id` signature binding (`MEDIUM`), Python↔Rust multi-record & QUIC 7-byte parity (`MEDIUM`), genuine RFC 8452 KAT + $E(\mathbb{F}_{65539})$ public-key-only ECDSA + behavioral S1/S9 (`MEDIUM`), Linux `prctl(PR_SET_DUMPABLE, 0)` + zero-`str` GUI auth token (`LOW`), RFC 6066 §3 IP-literal SNI & Rust `AtomicUsize` length scrubbing (`LOW`). Locked by `test_v160_loop1_redteam_regressions`. |
 | **Loop 2** | `CHANGES_REQUIRED` | `0 / 2 / 2 / 3` | Closed fake `BEGIN CERTIFICATE` wrapping P-384 private keys (`HIGH`), trailing `# public_key` comment poisoning & explicit private-key suffixes (`HIGH`), remote HTTPS `require_signed=True` default & on-disk anti-downgrade (`MEDIUM`), uppercase/multiline JSON BIP-39 & URL-safe/32-char wrapped DER (`MEDIUM`), >65 KiB comment FP + `crowd-report` `ZeroizingSecretBuf` + trailing `/` symlink strip (`LOW`). Verified ReDoS linear `O(N)`. Locked by `test_v160_loop2_redteam_regressions`. |
 | **Loop 3** | `CHANGES_REQUIRED` | `0 / 0 / 3 / 3` | Closed C-style `/* public_key */` + adjacent `PUBLIC_KEY=` context poisoning (`MEDIUM`), BIP-39 `"will"` stopword overlap (`MEDIUM`, `0` overlaps across 1,710 anchors), 24-char wrapped DER inside fake cert banners (`MEDIUM`), >65 KiB inline `#` comment FP + multi-slash symlink loop + in-memory `ShieldState` anti-downgrade & `43 Profiles` UI sync (`LOW`). Locked by `test_v160_loop3_redteam_regressions`. |
-| **Loop 4** | **`APPROVED`** | **`0 / 0 / 0 / 3`** | All 6 Loop 3 fixes independently re-verified (`0` FPs across clean X.509 certs & patch kits). Full verification gate green: `64/64` Python unittests, `10/10` Rust tests, `5/5` Lean 4.36.0 zero-sorry proofs, `10/10` `leak-audit --strict`, `11/11` live firewall network probes, `0` host-path leaks, `0` committed secrets. *(3 minor non-blocking `LOW` backlog hygiene notes recorded.)* |
+| **Loop 4** | **`APPROVED`** | **`0 / 0 / 0 / 3`** | All 6 Loop 3 fixes re-verified by the internal agents (`0` FPs across clean X.509 certs & patch kits). Full verification gate green: `64/64` Python unittests, `10/10` Rust tests, `5/5` Lean 4.36.0 zero-sorry proofs, `10/10` `leak-audit --strict`, `11/11` live firewall network probes, `0` host-path leaks, `0` committed secrets. *(3 minor non-blocking `LOW` backlog hygiene notes recorded.)* |
 
 ---
 

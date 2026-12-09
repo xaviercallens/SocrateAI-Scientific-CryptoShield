@@ -1,37 +1,54 @@
 """Classical cryptanalysis, STNFS pairing cost models, and Semaev summation polynomials.
 
-Implements:
-1. Generic Pollard's rho + automorphism/GLV/Frobenius speedup calculations (PEER_REVIEWED).
-2. Gautam Botrel's Special Tower Number Field Sieve (STNFS) "Twisted Towers" cost model
-   for pairing-friendly curves (ePrint 2026/2831, PEER_REVIEWED).
-3. Executable Semaev summation polynomial S_3(x1, x2, x3) verification on real toy prime
-   curves E(F_p), toy Point Decomposition Problem (PDP) relation harvesting, and
-   Macaulay / Grobner-basis (F4/F5) complexity scaling contrasting prime fields vs.
-   binary/extension fields under Weil descent (VERIFIED_MATH / PEER_REVIEWED).
-4. Hypothetical cube-root classical ECDLP stress-test O(2^(r_bits/3)) (explicitly tagged
-   HYPOTHETICAL_STRESS_TEST — NOT a proven break) + economic compute envelopes.
+Every output carries a per-field epistemic tag (see ``socrate_crypto.epistemic``):
+1. Generic Pollard rho with the automorphism/GLV/Frobenius speedup, computed from the exact
+   log2(r) of the prime subgroup order (PUBLISHED_VALUE formula, VERIFIED_MATH inputs).
+2. STNFS costs for BN254 and BLS12-381 copied from Botrel, IACR ePrint 2026/2831 (PREPRINT,
+   unverifiable from public sources at time of review). Other k=12 curves use this
+   repository's two-point L[1/3] fit (EXTRAPOLATED).
+3. Executable Semaev S_3 identity on toy prime curves (VERIFIED_MATH) and a Macaulay /
+   Groebner (F4/F5) cost sketch for the PDP. The d_reg formulas and the
+   "fb_encoding_barrier" term are this repository's own model (HYPOTHETICAL).
+4. A cube-root O(2^(r_bits/3)) classical ECDLP sensitivity knob (HYPOTHETICAL). No classical
+   O(r^(1/3)) ECDLP algorithm is known (Bernstein-Lange 2012 reach r^(1/3) online only after
+   r^(2/3) precomputation). It is reported separately and never feeds a risk tier.
+   The USD envelopes attached to it use illustrative, unsourced ops-per-dollar constants.
 """
 
 from __future__ import annotations
 
 import math
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from typing import Dict, List, Optional, Tuple
 
 from .curves import CurveSpec
+from .epistemic import (
+    EXTERNAL_CLAIM_UNVERIFIED,
+    EXTRAPOLATED,
+    HYPOTHETICAL,
+    PREPRINT,
+    PUBLISHED_VALUE,
+    VERIFIED_MATH,
+)
 
 
-# Published complete-run 64-bit ARM scalar instruction costs from Gautam Botrel (ePrint 2026/2831)
+# PREPRINT: complete-run 64-bit ARM scalar instruction costs attributed to Botrel (ePrint 2026/2831,
+# unverifiable from public sources at time of review).
 BOTREL_2026_STNFS_SCALAR_LOG2: Dict[str, float] = {
     "BN254": 95.4,
     "BLS12-381": 120.4,
 }
 
-# December 2026 Ethereum Foundation / Vitalik Buterin effective security warning notes
+# EXTERNAL_CLAIM_UNVERIFIED: "effective security" warning ranges attributed to Dec 2026 community
+# notes. No paper was located; the ranges are reported for context only and never feed a score.
 PAIRING_EFFECTIVE_SECURITY_WARNING: Dict[str, Tuple[float, float]] = {
-    "BN254": (60.0, 78.0),  # Warned range under aggressive normalization / structural weakness
+    "BN254": (60.0, 78.0),
     "BLS12-381": (108.0, 120.4),
 }
+
+#: Illustrative (unsourced) ops-per-USD exponents for the HYPOTHETICAL cost envelope.
+ILLUSTRATIVE_ASIC_OPS_PER_USD_LOG2 = 55.0
+ILLUSTRATIVE_GPU_OPS_PER_USD_LOG2 = 43.0
 
 
 @dataclass(frozen=True)
@@ -44,17 +61,23 @@ class ClassicalSecurityProfile:
     stnfs_scalar_log2: Optional[float]
     stnfs_effective_warning_range: Optional[Tuple[float, float]]
     binary_weil_descent_risk: str  # NONE | MODERATE | ELEVATED
+    # Minimum of Pollard rho and the STNFS figure. Kept under its historical name; the STNFS
+    # input is a PREPRINT or EXTRAPOLATED value, see field_tags.
     best_peer_reviewed_classical_bits: float
     hypothetical_cube_root_bits: float
     hypothetical_asic_cost_usd_range: Tuple[float, float]
     epistemic_notes: str
+    field_tags: Dict[str, str] = field(default_factory=dict)
+    sources: Tuple[str, ...] = ()
 
 
 def _stnfs_l_notation_scalar_log2(field_bits: int, embedding_degree: int) -> float:
-    """Calibrated STNFS L_{p^k}[1/3, c] scalar instruction estimate for k=12 (6,2) towers.
+    """EXTRAPOLATED STNFS L_{p^k}[1/3, c] scalar instruction estimate for k=12 (6,2) towers.
 
-    Exact match at BN254 (p=254 -> 95.4) and BLS12-381 (p=381 -> 120.4); interpolates
-    smoothly for larger k=12 pairing curves such as BLS12-461 using the L[1/3, c] law:
+    A two-point linear fit through the PREPRINT values at BN254 (p=254 -> 95.4) and
+    BLS12-381 (p=381 -> 120.4), applied to other k=12 curves such as BLS12-461. The fit has
+    no published anchor beyond those two points and its implied L[1/3] constant differs from
+    the theoretical STNFS constant, so the result is a rough extrapolation:
         log2(cost) = c_cal * (ln Q)^(1/3) * (ln ln Q)^(2/3) / ln(2) + offset
     """
     ln_q = embedding_degree * field_bits * math.log(2.0)
@@ -73,34 +96,41 @@ def _stnfs_l_notation_scalar_log2(field_bits: int, embedding_degree: int) -> flo
 
 
 def _estimate_compute_cost_usd_range(work_bits: float) -> Tuple[float, float]:
-    """Order-of-magnitude economic cost envelope (USD) for 2^work_bits classical group ops.
+    """HYPOTHETICAL order-of-magnitude cost envelope (USD) for 2^work_bits group operations.
 
-    Lower bound: specialized ASIC / massive parallelism (~2^55 ops per USD amortized).
-    Upper bound: rented datacenter GPU clusters (~2^43 ops per USD).
-    Capped at 1e30 USD to avoid overflow on high-margin curves.
+    The ops-per-USD constants are illustrative and unsourced (2^55 for an ASIC-style
+    lower bound, 2^43 for rented GPUs). Capped at 1e30 USD.
     """
-    low_exp = work_bits - 55.0
-    high_exp = work_bits - 43.0
+    low_exp = work_bits - ILLUSTRATIVE_ASIC_OPS_PER_USD_LOG2
+    high_exp = work_bits - ILLUSTRATIVE_GPU_OPS_PER_USD_LOG2
     low = 1e30 if low_exp > 100 else round(2.0 ** low_exp, 2)
     high = 1e30 if high_exp > 100 else round(2.0 ** high_exp, 2)
     return (low, high)
 
 
 def evaluate_classical_security(curve: CurveSpec) -> ClassicalSecurityProfile:
-    """Compute classical security profile across peer-reviewed and hypothetical models."""
-    # Expected Pollard's rho operations: sqrt(pi * r / 2) / endomorphism_speedup
-    rho_base = 0.5 * curve.subgroup_bits + 0.5 * math.log2(math.pi / 2.0)
+    """Compute the classical security profile, tagging each output by provenance."""
+    # Expected Pollard rho operations: sqrt(pi * r / 2) / endomorphism_speedup, using the exact
+    # log2(r) (ceil(log2 r) would overstate by up to 1 bit in r, i.e. 0.5 bit of rho).
+    rho_base = 0.5 * curve.subgroup_order_log2 + 0.5 * math.log2(math.pi / 2.0)
     auto_loss = math.log2(curve.endomorphism_speedup)
     rho_effective = round(rho_base - auto_loss, 2)
 
     stnfs_bits: Optional[float] = None
     stnfs_warn: Optional[Tuple[float, float]] = None
+    stnfs_tag: Optional[str] = None
+    sources = ["POLLARD1978", "BERNSTEIN-LANGE2012"]
     if curve.embedding_degree is not None:
+        sources.append("ePrint2026/2831")
         if curve.name in BOTREL_2026_STNFS_SCALAR_LOG2:
             stnfs_bits = BOTREL_2026_STNFS_SCALAR_LOG2[curve.name]
+            stnfs_tag = PREPRINT
         else:
             stnfs_bits = _stnfs_l_notation_scalar_log2(curve.field_bits, curve.embedding_degree)
+            stnfs_tag = EXTRAPOLATED
         stnfs_warn = PAIRING_EFFECTIVE_SECURITY_WARNING.get(curve.name)
+        if stnfs_warn is not None:
+            sources.append("PAIRING-WARNING-2026")
 
     if curve.field_type == "binary_extension":
         weil_risk = "ELEVATED"
@@ -109,21 +139,35 @@ def evaluate_classical_security(curve: CurveSpec) -> ClassicalSecurityProfile:
     else:
         weil_risk = "NONE"
 
-    # Best peer-reviewed classical ceiling
+    # Best known classical attack cost: min(Pollard rho, STNFS)
     candidates = [rho_effective]
     if stnfs_bits is not None:
         candidates.append(stnfs_bits)
     best_peer = round(min(candidates), 2)
+    best_tag = stnfs_tag if (stnfs_bits is not None and stnfs_bits <= rho_effective) else PUBLISHED_VALUE
 
-    # Hypothetical O(2^(r_bits / 3)) classical stress-test (UNVERIFIED speculation)
-    # Note: applies to prime subgroup order r, exposing BLS12-381 (r=255 bits)!
-    cube_root = round(curve.subgroup_bits / 3.0, 2)
+    # HYPOTHETICAL O(2^(log2(r) / 3)) sensitivity knob. No such classical algorithm is known.
+    cube_root = round(curve.subgroup_order_log2 / 3.0, 2)
     cost_range = _estimate_compute_cost_usd_range(cube_root)
 
     notes = (
-        "PEER_REVIEWED Pollard-rho & STNFS; cube_root_bits is a HYPOTHETICAL_STRESS_TEST "
-        "(unverified Dec 2026 O(2^(n/3)) sensitivity model)."
+        "Pollard rho uses the published sqrt(pi*r/2) formula on the exact r (VERIFIED_MATH inputs); "
+        "STNFS figures are PREPRINT (ePrint 2026/2831) or EXTRAPOLATED; hypothetical_cube_root_bits is "
+        "HYPOTHETICAL (no classical O(r^(1/3)) ECDLP algorithm is known) and never feeds a risk tier; "
+        "stnfs_effective_warning_range is EXTERNAL_CLAIM_UNVERIFIED."
     )
+    field_tags = {
+        "pollard_rho_bits": PUBLISHED_VALUE,
+        "automorphism_loss_bits": VERIFIED_MATH,
+        "binary_weil_descent_risk": HYPOTHETICAL,
+        "best_peer_reviewed_classical_bits": best_tag,
+        "hypothetical_cube_root_bits": HYPOTHETICAL,
+        "hypothetical_asic_cost_usd_range": HYPOTHETICAL,
+    }
+    if stnfs_tag is not None:
+        field_tags["stnfs_scalar_log2"] = stnfs_tag
+    if stnfs_warn is not None:
+        field_tags["stnfs_effective_warning_range"] = EXTERNAL_CLAIM_UNVERIFIED
     return ClassicalSecurityProfile(
         curve_name=curve.name,
         pollard_rho_bits=rho_effective,
@@ -135,6 +179,8 @@ def evaluate_classical_security(curve: CurveSpec) -> ClassicalSecurityProfile:
         hypothetical_cube_root_bits=cube_root,
         hypothetical_asic_cost_usd_range=cost_range,
         epistemic_notes=notes,
+        field_tags=field_tags,
+        sources=tuple(sources),
     )
 
 
@@ -282,7 +328,8 @@ def simulate_semaev_s3_toy_curve(
                 break
 
     return {
-        "epistemic_tag": "VERIFIED_MATH",
+        "epistemic_tag": VERIFIED_MATH,
+        "sources": ["SEMAEV2004"],
         "toy_curve": f"y^2 = x^3 + {a}x + {b} over F_{p}",
         "curve_order_incl_infinity": len(points) + 1,
         "factor_base_size": len(fb_xs),
@@ -301,13 +348,25 @@ def grobner_basis_pdp_scaling(
     extension_degree_d: int = 1,
     omega: float = 2.373,
 ) -> Dict[str, object]:
-    """Estimate Macaulay / Grobner-basis (F4/F5) complexity for Semaev S_{m+1} PDP.
+    """HYPOTHETICAL Macaulay / Groebner-basis (F4/F5) cost sketch for the Semaev S_{m+1} PDP.
 
-    Compares prime-field ECDLP (extension_degree_d = 1, where Semaev's polynomial has
-    degree 2^(m-1) in each variable and no Weil descent split) against extension-field
-    Weil descent over F_{q^d} (where restricting coordinates to a subfield / subspace of
-    dimension ~ n/m creates d*m equations of lower degree).
+    Compares prime-field ECDLP (extension_degree_d = 1, no Weil descent split) against
+    Weil descent from F_{2^n} = F_{q^d} down to F_q with q = 2^(n/d), where ``field_bits``
+    is the extension degree n. The descent path requires ``d | n``: for prime n (e.g. 233)
+    the only proper choice is d = n (descent to F_2, the vector-subspace factor bases of
+    Diem / Petit-Quisquater). The d_reg formulas and the prime-field
+    "fb_encoding_barrier" are this repository's own heuristics, not published bounds,
+    so every cost output is tagged HYPOTHETICAL.
     """
+    if field_bits < 2 or m_arity < 2:
+        raise ValueError("field_bits and m_arity must be >= 2")
+    if extension_degree_d < 1:
+        raise ValueError("extension_degree_d must be >= 1")
+    if extension_degree_d > 1 and field_bits % extension_degree_d != 0:
+        raise ValueError(
+            f"extension_degree_d={extension_degree_d} must divide the extension degree {field_bits} "
+            f"(F_(2^{field_bits}) has no subfield F_q with [F_(2^{field_bits}) : F_q] = {extension_degree_d})"
+        )
     # Degree of S_{m+1} in each variable is 2^(m-1); total degree scales with m * 2^(m-1).
     # For prime fields (d=1), univariate/bivariate elimination stays exponential (~O(2^(n/2)) or worse)
     # because the factor base must have size ~ 2^(n/m) to achieve 1/m! decomposition probability.
@@ -345,16 +404,31 @@ def grobner_basis_pdp_scaling(
             relations_needed_log2 + trials_per_relation_log2 + grobner_per_trial_log2,
             linear_algebra_log2,
         )
-        regime = f"EXTENSION_FIELD_WEIL_DESCENT (d={extension_degree_d}, subfield linear encoding exists)"
+        regime = (
+            f"EXTENSION_FIELD_WEIL_DESCENT (d={extension_degree_d}, descent to F_(2^{field_bits // extension_degree_d}))"
+        )
 
-    return {
-        "epistemic_tag": "PEER_REVIEWED",
+    result: Dict[str, object] = {
+        "epistemic_tag": HYPOTHETICAL,
+        "sources": ["SEMAEV2004"],
         "field_bits": field_bits,
         "m_arity": m_arity,
         "extension_degree_d": extension_degree_d,
+        "subfield_degree": field_bits // extension_degree_d if extension_degree_d > 1 else None,
+        "d_reg": d_reg,
         "factor_base_log2": round(factor_base_log2, 2),
         "grobner_per_trial_log2": round(grobner_per_trial_log2, 2),
         "linear_algebra_log2": round(linear_algebra_log2, 2),
         "estimated_total_log2": round(total_log2, 2),
         "regime": regime,
+        "field_tags": {
+            "d_reg": HYPOTHETICAL,
+            "grobner_per_trial_log2": HYPOTHETICAL,
+            "linear_algebra_log2": HYPOTHETICAL,
+            "estimated_total_log2": HYPOTHETICAL,
+        },
     }
+    if extension_degree_d == 1:
+        result["fb_encoding_barrier_log2"] = round(fb_encoding_barrier_log2, 2)
+        result["field_tags"]["fb_encoding_barrier_log2"] = HYPOTHETICAL  # type: ignore[index]
+    return result

@@ -1,5 +1,8 @@
 # Release Notes — Wave 1 (`v0.1.0-wave1`, Tuesday December 8, 2026)
 
+> **Note (December 2026 independent validation):** the reviews recorded here are internal reviews by the authors' AI agents (`.agents/agents/`); no external audit had been performed. "APPROVED" means the internal agents found no open issue, not an external sign-off. See [`independent_validation_2026-12.md`](independent_validation_2026-12.md) for the first external review and its findings.
+
+
 *5-Day Countdown to Global Industry Communication (Monday, December 14, 2026 — `v1.0.0`)*
 
 ## Highlights of `v0.1.0-wave1`
@@ -16,7 +19,7 @@
 5. **Executable Defensive Attack Simulations (`src/socrate_crypto/attack_sim.py`):**
    - Reproduces 4 real attacks on toy fields / self-generated fixtures and proves each Wave 1 patch defeats its attack (ECDSA nonce reuse vs. RFC 6979; invalid-curve CRT on prime-order $E(\mathbb{F}_{307})$ vs. SP 800-56A `q*Q == O`; total ECC compromise vs. 256-bit PSK/PPK mixing; hidden `P-256` intermediate CA trap vs. `P-384` chain).
 6. **Upgraded Antigravity Skills, Workflows & Red-Team Verification (`.agents/`):**
-   - Added Trail of Bits-inspired `crypto-redteam-verifier` skill, `crypto-redteam-attacker` independent subagent, and `five-day-release-redteam-loop` workflow.
+   - Added Trail of Bits-inspired `crypto-redteam-verifier` skill, `crypto-redteam-attacker` review subagent (internal), and `five-day-release-redteam-loop` workflow.
    - Completed **3 full adversarial red-team loops** (`Loop 1: 16 findings -> Loop 2: 7 findings -> Loop 3: 0 CRITICAL / 0 HIGH / 0 MEDIUM — APPROVED`), logged in [wave1_attack_loops.md](./wave1_attack_loops.md).
 
 ## Verification Proof

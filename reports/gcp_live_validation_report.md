@@ -1,17 +1,22 @@
 # Live Cloud Platform Validation & Multi-Agent Attack Report — GCP `e2-micro` Spot VM
 
+> **Note (December 2026 independent validation):** the reviews recorded here are internal reviews by the authors' AI agents (`.agents/agents/`); no external audit had been performed. "APPROVED" means the internal agents found no open issue, not an external sign-off. See [`independent_validation_2026-12.md`](independent_validation_2026-12.md) for the first external review and its findings.
+
 **Date:** December 8, 2026  
 **Target Instance:** `runux-crypto-fw-vm` (`e2-micro`, `SPOT` / `preemptible=true`, `us-central1-a`, `10GB pd-standard`, Debian 12)  
-**External IP:** `35.239.115.37` | **Internal IP:** `10.128.15.196`  
+**External IP:** `<VM public IP, redacted>` | **Internal IP:** `<VM internal IP, redacted>`  
 **Ingress Firewall Rule:** `allow-runux-crypto-fw-validation` (strict single-IP `/32`, `tcp:8443,udp:8500,tcp:8080`, `logConfig.enable=true`)  
 **Binary Deployed:** `runux-crypto-fw` (`582 KB` zero-unsafe Rust release ELF, `#![no_std]` library core, zero TLS termination)  
 **Live Result:** **`19/19 PASSED` (`all_passed=True`) — 0 CRITICAL, 0 HIGH, 0 MEDIUM, 0 LOW residual findings**
+
+> **Configuration caveat (validation finding C3).** This run validated the firewall with `require_hybrid_pqc=false` and `strict_client_groups=false` (recorded in [`gcp_live_attack_suite_results.json`](gcp_live_attack_suite_results.json)), **not the v2 defaults** (`require_hybrid_pqc=true`). Every "19/19" figure below refers to that non-default configuration. It is a one-off measurement and is not re-run by CI. The VM addresses were redacted from this Markdown report in December 2026 (the JSON evidence file is left unchanged as recorded).
 
 ---
 
 ## 1. Epistemic Summary
 - **`VERIFIED_OBSERVATION`:** Live WAN traffic tests across the public internet (Europe → GCP `us-central1-a`), `systemd-analyze security`, `/proc/<pid>/fd` zero-termination verification, and `journalctl` JSON drop logs.
-- **`OFFICIAL_POLICY`:** NSA Advisory PP-26-4956 Actions 2, 3, 6; CNSA 2.0 (`ecdsa-with-SHA384` + `P-384` interim stopgap + `TLS_AES_256_GCM_SHA384`); Google Chrome 164 (Mar 15, 2027 P-256 CA cutoff); IETF RFC 8446 (§4.1.4 HRR, §D.4 Middlebox Compatibility CCS), RFC 7296 (`SK=46`), RFC 8784 (PPK).
+- **`OFFICIAL_POLICY`:** CNSA 2.0 (`TLS_AES_256_GCM_SHA384`; `P-384`/`ecdsa-with-SHA384` belong to CNSA 1.0 and are not a mitigation against a structural ECDLP advance); IETF RFC 8446 (§4.1.4 HRR, §D.4 Middlebox Compatibility CCS), RFC 7296 (`SK=46`), RFC 8784 (PPK).
+- **`EXTERNAL_CLAIM_UNVERIFIED`** (unverifiable from public sources at time of review): NSA Advisory PP-26-4956 Actions 2, 3, 6; Google Chrome 164 (Mar 15, 2027 P-256 CA cutoff).
 
 ---
 
@@ -30,7 +35,7 @@
 
 ## 3. Dual-Agent Live Cloud Findings & Closure (`crypto-redteam-attacker` + `cybersecurity-ecc-defender`)
 
-Two independent agents attacked and audited the live GCP Spot VM (`35.239.115.37`) in parallel:
+Two of the authors' AI agents attacked and audited the live GCP Spot VM (`<VM public IP, redacted>`) in parallel:
 
 | Finding ID | Agent | Severity | Live Observation | Remediation & Live Re-Verification |
 | :--- | :--- | :---: | :--- | :--- |
@@ -43,11 +48,11 @@ Two independent agents attacked and audited the live GCP Spot VM (`35.239.115.37
 
 ---
 
-## 4. Final Live Cloud Suite Results (`deploy/gcp_firewall/live_attack_suite.py` → `35.239.115.37`)
+## 4. Final Live Cloud Suite Results (`deploy/gcp_firewall/live_attack_suite.py` → `<VM public IP, redacted>`)
 
 Full structured JSON output saved to [`reports/gcp_live_attack_suite_results.json`](gcp_live_attack_suite_results.json):
 
-- **19/19 Scenarios PASSED (`all_passed=True`):**
+- **19/19 Scenarios PASSED (`all_passed=True`), with `require_hybrid_pqc=false` and `strict_client_groups=false` (not the v2 defaults):**
   1. `healthz_200` (`integration`) — `HTTP 200`
   2. `metrics_baseline` (`integration`) — `HTTP 200`
   3. `health_unknown_route_and_bad_http_ver_404` (`attack`, `LIVE-RT-L1`) — `GET /secret` & `JUNK_NO_HTTP` → `404 Not Found`

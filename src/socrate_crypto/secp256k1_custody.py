@@ -1,6 +1,6 @@
 """Wave 2 — secp256k1 Exposed-Public-Key Custody Scanner & Commit-Reveal Vault Generator (Hardened).
 
-Addresses Google Quantum AI / Stanford / Ethereum Foundation (arXiv:2603.28846, PEER_REVIEWED:
+Addresses Google Quantum AI / Stanford / Ethereum Foundation (arXiv:2603.28846, PREPRINT, unverifiable from public sources at time of review:
 <500k physical qubits in minutes for secp256k1) and classical GLV/AI-math risk WITHOUT requiring
 a Bitcoin or Ethereum L1 hardfork.
 
@@ -424,7 +424,7 @@ def audit_secp256k1_custody_manifest(manifest: Dict[str, Any]) -> Dict[str, Any]
 
     return {
         "epistemic_basis": {
-            "quantum_threshold": "PEER_REVIEWED (Google QAI / Stanford / EF arXiv:2603.28846: <500k phys. Q in minutes)",
+            "quantum_threshold": "PREPRINT (Google QAI / Stanford / EF arXiv:2603.28846: <500k phys. Q in minutes)",
             "glv_structure": "VERIFIED_MATH (lean/CMjZero.lean: 6-fold secp256k1 GLV orbit)",
             "policy_tracking": "OFFICIAL_POLICY (Bitcoin BIP-360 / Ethereum EIP-7702)",
         },
@@ -771,7 +771,7 @@ def build_secp256k1_custody_policy() -> Dict[str, Any]:
     return {
         "schema": "socrateai.secp256k1_custody_policy/v2",
         "epistemic_basis": {
-            "quantum_margin": "PEER_REVIEWED (arXiv:2603.28846: <500k physical superconducting qubits in minutes)",
+            "quantum_margin": "PREPRINT (arXiv:2603.28846: <500k physical superconducting qubits in minutes)",
             "classical_glv": "VERIFIED_MATH (lean/CMjZero.lean: 6-fold GLV orbit verified on real secp256k1 p, n)",
         },
         "bitcoin_rules": {

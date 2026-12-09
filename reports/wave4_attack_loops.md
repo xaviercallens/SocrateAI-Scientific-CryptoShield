@@ -1,13 +1,16 @@
 # Wave 4 Red-Team Attack Loops Report (`v0.4.0-wave4`)
 
+> **Note (December 2026 independent validation):** the reviews recorded here are internal reviews by the authors' AI agents (`.agents/agents/`); no external audit had been performed. "APPROVED" means the internal agents found no open issue, not an external sign-off. See [`independent_validation_2026-12.md`](independent_validation_2026-12.md) for the first external review and its findings.
+
+
 **Date:** December 8, 2026  
-**Independent Auditor:** `Wave 4 Red-Team Auditor` (`crypto-redteam-attacker`, Trail of Bits constant-time/zeroize/Lean-axiom + adversarial boundary testing)  
+**Internal Auditor (authors' AI agent):** `Wave 4 Red-Team Auditor` (`crypto-redteam-attacker`, Trail of Bits constant-time/zeroize/Lean-axiom + adversarial boundary testing)  
 **Scope:** `lean/MiniCirgGateSoundness.lean`, `src/socrate_crypto/mini_cirg.py`, `src/socrate_crypto/attack_sim.py` (Attacks 9–10), `src/socrate_crypto/cli.py`, `src/socrate_crypto/{tls_pki_auditor,bn254_migration,runux_policy}.py`, `.github/workflows/cryptoshield-ci.yml`, `sdk/**`, `examples/community_quickstart_demo.py`, `tests/test_socrate_crypto.py`  
 **Final Verdict:** **`APPROVED` (0 CRITICAL, 0 HIGH, 0 MEDIUM, 0 LOW residual findings)**
 
 ---
 
-## Severity Convergence Across 3 Independent Loops
+## Severity Convergence Across 3 Internal Loops
 
 | Severity | Loop 1 | Loop 2 | Loop 3 (Final) | Status |
 | :--- | :---: | :---: | :---: | :--- |

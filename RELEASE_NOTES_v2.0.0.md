@@ -22,7 +22,7 @@
    - ZK/Pairings (`BN254` `95.4b` STNFS exit): `BN254TimelockGuard.sol`, `EIP2537BLS12381Verifier.sol`, `gnark` BLS12-381, `StarkBridgeSettlementAdapter.sol`, and `circom_to_bls12_381_or_stark.sh` (plus `bn256`/`ark_bn254`/`py_ecc.optimized_bn128`/`snarkjs`/`.circom` static detection).
    - Enterprise VPN/SSH/JWT/Custody: StrongSwan & Libreswan RFC 8784 mandatory PPK, coordinated WireGuard 256-bit PSK rotator, Python/Node.js fail-closed JWT guards, `step-ssh` P-384 CA, Cosign fail-closed dual-sign, and zero-hardfork `secp256k1` custody planner.
 4. **Live Empirical Verification & Cryptographic Validation PDFs:**
-   - Live GCP `e2-micro` Spot VM (`runux-crypto-fw-vm`, `us-central1-a`): **`19/19` WAN adversarial & integration scenarios PASS**, **`1.18–1.20 MB` RSS**, `systemd-analyze security: 1.2 OK`, `100%` block rate on `P-256`, `X25519`, IKEv2 Group 22, and `30×` concurrent mixed attack bursts with `0` connection leaks.
+   - Live GCP `e2-micro` Spot VM (`runux-crypto-fw-vm`, `us-central1-a`): **`19/19` WAN adversarial & integration scenarios PASS** (one-off run with `require_hybrid_pqc=false` and `strict_client_groups=false`, not the v2 defaults), **`1.18–1.20 MB` RSS**, `systemd-analyze security: 1.2 OK`, `100%` block rate on `P-256`, `X25519`, IKEv2 Group 22, and `30×` concurrent mixed attack bursts with `0` connection leaks.
    - SHA-256-sealed professional cryptographic PDFs in `deliverables/plan_b_waves/` (`Wave_B1_Emergency_Crypto_Patch_Report.pdf`, `Wave_B2_Emergency_BN254_ZK_Patch_Report.pdf`) and `deliverables/v1.0.0/`.
 5. **Open-Source Trust & Call for Red-Alert Team Review (`SECURITY.md`, `CONTRIBUTING.md`):**
    - Full reproduction commands, honest hardware/L7 architectural threat boundaries, and explicit invitation for independent cryptographers and Red-Alert teams to audit, break, and harden every layer.
@@ -59,8 +59,8 @@ bash deploy/cloud_quickstart.sh --target k8s
 | **Constructive Lean 4.36.0 Proofs** | **`5/5` (`0 sorry`, `0 Classical.choice`)** | `for f in lean/*.lean; do lean "$f"; done` |
 | **10-Scenario Leak-Resilience Gate** | **`10/10 PASS`** | `PYTHONPATH=src python3 -m socrate_crypto.cli leak-audit --strict` |
 | **9-Pillar Release Dress Rehearsal** | **`9/9 PASS`** | `PYTHONPATH=src python3 -m socrate_crypto.cli dress-rehearsal --include-live-local` |
-| **Live GCP `e2-micro` Spot VM WAN Suite** | **`19/19 PASS` (`1.20 MB` RSS)** | `python3 scripts/benchmark_wave_spot_vm.py --spot-vm-ip <YOUR_VM_IP>` |
-| **Independent Red-Team Sign-Off** | **`APPROVED`** | `crypto-redteam-attacker` (0 CRITICAL / 0 HIGH / 0 MEDIUM) |
+| **Live GCP `e2-micro` Spot VM WAN Suite** | **`19/19 PASS` (`1.20 MB` RSS)**; one-off run with `require_hybrid_pqc=false`, `strict_client_groups=false`, not the v2 defaults | `python3 scripts/benchmark_wave_spot_vm.py --spot-vm-ip <YOUR_VM_IP>` |
+| **Internal review by the authors' AI agents** | Internal sign-off; **no external audit has been performed** for this release | `crypto-redteam-attacker` agent (`.agents/agents/`). The first external review is [`reports/independent_validation_2026-12.md`](reports/independent_validation_2026-12.md) |
 
 ---
 

@@ -1,0 +1,296 @@
+"""Per-output epistemic tags and the source registry behind them.
+
+Every numeric output of the mathematical models (``classical_models``, ``quantum_models``,
+``risk_engine``, ``ai_math_risk``, ``nist_seeds``) carries one of the tags below, so a reader
+can tell a checked identity from a published number, a preprint figure, an extrapolation of
+this repository, or a sensitivity knob.
+
+Tags
+----
+- ``VERIFIED_MATH``: recomputed or machine-checked here (an algebraic identity, a curve
+  parameter, a bit-for-bit seed regeneration). It does not say anything about the hardness
+  of a cryptographic problem.
+- ``PUBLISHED_VALUE``: a number taken from a peer-reviewed publication, copied as published.
+- ``OFFICIAL_POLICY``: a standard or government/browser policy with a cited primary source.
+- ``PREPRINT``: a number from an IACR ePrint or arXiv preprint (not peer reviewed as such).
+- ``EXTRAPOLATED``: this repository's own fit or scaling of published or preprint anchors
+  to other parameters. The source paper does not state the value.
+- ``HYPOTHETICAL``: a sensitivity knob, unanchored constant or invented model (for example
+  the cube-root ``r/3`` stress term). Not evidence of any attack.
+- ``EXTERNAL_CLAIM_UNVERIFIED``: a claim attributed to an outside party that could not be
+  checked from public sources at the time of review.
+- ``MODEL_OUTPUT``: a hand-weighted composite of the above (risk scores and tiers).
+
+Source registry rule (enforced by ``tests/test_validation_math_sources.py``): every
+registry entry tagged ``PUBLISHED_VALUE`` or ``OFFICIAL_POLICY`` must carry either both
+``source_url`` and ``retrieved_utc``, or ``source_status == "unverifiable_offline"``.
+URLs are only listed where their form is certain; nothing here was fetched during the
+review, so no entry claims a ``retrieved_utc``.
+"""
+
+from __future__ import annotations
+
+from typing import Dict, FrozenSet, Iterable, List
+
+VERIFIED_MATH = "VERIFIED_MATH"
+PUBLISHED_VALUE = "PUBLISHED_VALUE"
+OFFICIAL_POLICY = "OFFICIAL_POLICY"
+PREPRINT = "PREPRINT"
+EXTRAPOLATED = "EXTRAPOLATED"
+HYPOTHETICAL = "HYPOTHETICAL"
+EXTERNAL_CLAIM_UNVERIFIED = "EXTERNAL_CLAIM_UNVERIFIED"
+MODEL_OUTPUT = "MODEL_OUTPUT"
+
+#: Label used for the hand-weighted composite scores and tiers.
+MODEL_OUTPUT_HAND_WEIGHTED = "MODEL_OUTPUT (hand-weighted)"
+
+EPISTEMIC_TAGS: FrozenSet[str] = frozenset(
+    {
+        VERIFIED_MATH,
+        PUBLISHED_VALUE,
+        OFFICIAL_POLICY,
+        PREPRINT,
+        EXTRAPOLATED,
+        HYPOTHETICAL,
+        EXTERNAL_CLAIM_UNVERIFIED,
+        MODEL_OUTPUT,
+    }
+)
+
+#: Tags that must be backed by a primary source entry.
+SOURCED_TAGS: FrozenSet[str] = frozenset({PUBLISHED_VALUE, OFFICIAL_POLICY})
+
+UNVERIFIABLE_OFFLINE = "unverifiable_offline"
+
+#: Wording used for items that could not be checked (claims finding C2).
+UNVERIFIABLE_LABEL = "unverifiable from public sources at time of review"
+
+# ---------------------------------------------------------------------------
+# Source registry. Keys are referenced by the ``sources`` lists of model outputs.
+# ---------------------------------------------------------------------------
+SOURCE_REGISTRY: Dict[str, Dict[str, str]] = {
+    # --- Standards and policy (OFFICIAL_POLICY) ---
+    "RFC8446": {
+        "tag": OFFICIAL_POLICY,
+        "citation": "RFC 8446, The Transport Layer Security (TLS) Protocol Version 1.3",
+        "source_url": "https://www.rfc-editor.org/rfc/rfc8446",
+        "source_status": UNVERIFIABLE_OFFLINE,
+    },
+    "RFC7748": {
+        "tag": OFFICIAL_POLICY,
+        "citation": "RFC 7748, Elliptic Curves for Security (X25519, X448)",
+        "source_url": "https://www.rfc-editor.org/rfc/rfc7748",
+        "source_status": UNVERIFIABLE_OFFLINE,
+    },
+    "RFC8784": {
+        "tag": OFFICIAL_POLICY,
+        "citation": "RFC 8784, Mixing Preshared Keys in IKEv2 for Post-quantum Security",
+        "source_url": "https://www.rfc-editor.org/rfc/rfc8784",
+        "source_status": UNVERIFIABLE_OFFLINE,
+    },
+    "RFC9370": {
+        "tag": OFFICIAL_POLICY,
+        "citation": "RFC 9370, Multiple Key Exchanges in IKEv2",
+        "source_url": "https://www.rfc-editor.org/rfc/rfc9370",
+        "source_status": UNVERIFIABLE_OFFLINE,
+    },
+    "FIPS203": {
+        "tag": OFFICIAL_POLICY,
+        "citation": "NIST FIPS 203, Module-Lattice-Based Key-Encapsulation Mechanism Standard (ML-KEM)",
+        "source_url": "https://csrc.nist.gov/pubs/fips/203/final",
+        "source_status": UNVERIFIABLE_OFFLINE,
+    },
+    "FIPS204": {
+        "tag": OFFICIAL_POLICY,
+        "citation": "NIST FIPS 204, Module-Lattice-Based Digital Signature Standard (ML-DSA)",
+        "source_url": "https://csrc.nist.gov/pubs/fips/204/final",
+        "source_status": UNVERIFIABLE_OFFLINE,
+    },
+    "FIPS205": {
+        "tag": OFFICIAL_POLICY,
+        "citation": "NIST FIPS 205, Stateless Hash-Based Digital Signature Standard (SLH-DSA)",
+        "source_url": "https://csrc.nist.gov/pubs/fips/205/final",
+        "source_status": UNVERIFIABLE_OFFLINE,
+    },
+    "SP800-208": {
+        "tag": OFFICIAL_POLICY,
+        "citation": "NIST SP 800-208, Recommendation for Stateful Hash-Based Signature Schemes (LMS, XMSS)",
+        "source_status": UNVERIFIABLE_OFFLINE,
+    },
+    "SP800-186": {
+        "tag": OFFICIAL_POLICY,
+        "citation": "NIST SP 800-186, Recommendations for Discrete Logarithm-based Cryptography: Elliptic Curve Domain Parameters",
+        "source_status": UNVERIFIABLE_OFFLINE,
+    },
+    "NIST-IR-8547-IPD-2024": {
+        "tag": OFFICIAL_POLICY,
+        "citation": (
+            "NIST IR 8547 initial public draft (November 2024), Transition to Post-Quantum Cryptography "
+            "Standards: 112-bit RSA/ECC deprecated after 2030; RSA/ECC at 128 bits and above disallowed after 2035"
+        ),
+        "source_status": UNVERIFIABLE_OFFLINE,
+    },
+    "CNSA2.0": {
+        "tag": OFFICIAL_POLICY,
+        "citation": (
+            "NSA CNSA 2.0 algorithm suite: ML-KEM-1024, ML-DSA-87, AES-256, SHA-384/512; "
+            "LMS/XMSS (SP 800-208) for software and firmware signing. SLH-DSA is not in the CNSA 2.0 list"
+        ),
+        "source_status": UNVERIFIABLE_OFFLINE,
+    },
+    "NIST-HQC-2025": {
+        "tag": OFFICIAL_POLICY,
+        "citation": "NIST selection of HQC for standardisation (March 2025)",
+        "source_status": UNVERIFIABLE_OFFLINE,
+    },
+    # --- Peer-reviewed publications (PUBLISHED_VALUE) ---
+    "HANER2020": {
+        "tag": PUBLISHED_VALUE,
+        "citation": "Haner, Jaques, Naehrig, Roetteler, Soeken, Improved Quantum Circuits for Elliptic Curve Discrete Logarithms (PQCrypto 2020)",
+        "source_status": UNVERIFIABLE_OFFLINE,
+    },
+    "SEMAEV2004": {
+        "tag": PUBLISHED_VALUE,
+        "citation": "Semaev, Summation polynomials and the discrete logarithm problem on elliptic curves (2004)",
+        "source_status": UNVERIFIABLE_OFFLINE,
+    },
+    "POLLARD1978": {
+        "tag": PUBLISHED_VALUE,
+        "citation": "Pollard rho for discrete logarithms; expected sqrt(pi*r/2) group operations, divided by the automorphism-group speedup",
+        "source_status": UNVERIFIABLE_OFFLINE,
+    },
+    "BERNSTEIN-LANGE2012": {
+        "tag": PUBLISHED_VALUE,
+        "citation": (
+            "Bernstein and Lange, Computing small discrete logarithms faster (2012): r^(1/3) online cost only "
+            "after r^(2/3) precomputation. No classical O(r^(1/3)) ECDLP algorithm is known"
+        ),
+        "source_status": UNVERIFIABLE_OFFLINE,
+    },
+    "REGEV2023": {
+        "tag": PUBLISHED_VALUE,
+        "citation": "Regev, An Efficient Quantum Factoring Algorithm (2023). Gives no ECDLP depth-reduction constant",
+        "source_status": UNVERIFIABLE_OFFLINE,
+    },
+    "EKERA-GARTNER2024": {
+        "tag": PUBLISHED_VALUE,
+        "citation": "Ekera and Gartner, extension of Regev's algorithm to discrete logarithms (2024)",
+        "source_status": UNVERIFIABLE_OFFLINE,
+    },
+    "X9.62-SEED-SHA1": {
+        "tag": OFFICIAL_POLICY,
+        "citation": "ANSI X9.62 / FIPS 186-4 Appendix D: verifiably random curve generation from a 160-bit SHA-1 seed (b^2 c = -27 mod p)",
+        "source_status": UNVERIFIABLE_OFFLINE,
+    },
+    # --- Preprints (PREPRINT) ---
+    "ePrint2026/280": {
+        "tag": PREPRINT,
+        "citation": "Chevignard, Fouque, Schrottenloher, IACR ePrint 2026/280 (logical-qubit counts for P-224/256/384/521)",
+        "source_status": UNVERIFIABLE_OFFLINE,
+        "note": UNVERIFIABLE_LABEL,
+    },
+    "ePrint2026/2831": {
+        "tag": PREPRINT,
+        "citation": "Botrel, IACR ePrint 2026/2831 (STNFS cost: BN254 2^95.4, BLS12-381 2^120.4 scalar operations)",
+        "source_status": UNVERIFIABLE_OFFLINE,
+        "note": UNVERIFIABLE_LABEL,
+    },
+    "arXiv:2603.28846": {
+        "tag": PREPRINT,
+        "citation": "Google Quantum AI / Stanford / Ethereum Foundation, arXiv:2603.28846 (secp256k1 resource estimate)",
+        "source_status": UNVERIFIABLE_OFFLINE,
+        "note": UNVERIFIABLE_LABEL,
+    },
+    "arXiv:2505.15917": {
+        "tag": PREPRINT,
+        "citation": "Gidney, How to factor 2048 bit RSA integers with less than a million noisy qubits, arXiv:2505.15917 (2025)",
+        "source_url": "https://arxiv.org/abs/2505.15917",
+        "source_status": UNVERIFIABLE_OFFLINE,
+    },
+    "ePrint2016/1123": {
+        "tag": PREPRINT,
+        "citation": "Reparaz, Balasch, Verbauwhede, Dude, is my code constant time? IACR ePrint 2016/1123 (dudect)",
+        "source_url": "https://eprint.iacr.org/2016/1123",
+        "source_status": UNVERIFIABLE_OFFLINE,
+    },
+    # --- External claims that could not be checked (EXTERNAL_CLAIM_UNVERIFIED) ---
+    "NSA-PP-26-4956": {
+        "tag": EXTERNAL_CLAIM_UNVERIFIED,
+        "citation": "NSA advisory PP-26-4956 (dated 2 Dec 2026 in this repository)",
+        "note": UNVERIFIABLE_LABEL,
+    },
+    "CHROME-164-P256-CA": {
+        "tag": EXTERNAL_CLAIM_UNVERIFIED,
+        "citation": "Chrome 164 distrust of P-256 CA keys on 15 Mar 2027",
+        "note": UNVERIFIABLE_LABEL,
+    },
+    "RFC10024": {
+        "tag": EXTERNAL_CLAIM_UNVERIFIED,
+        "citation": "'RFC 10024' hybrid TLS groups (the codepoints 0x11EB/0x11EC/0x11ED match the IANA registry regardless)",
+        "note": UNVERIFIABLE_LABEL,
+    },
+    "NIST-IR-8547-2026": {
+        "tag": EXTERNAL_CLAIM_UNVERIFIED,
+        "citation": "A later NIST IR 8547 version dated 27 Oct 2026 in this repository",
+        "note": UNVERIFIABLE_LABEL,
+    },
+    "ALPOGE-CLAUDE-RH-GRH": {
+        "tag": EXTERNAL_CLAIM_UNVERIFIED,
+        "citation": "Claimed Lean-verified proof of RH/GRH by Alpoge and Claude (Nov 2026)",
+        "note": UNVERIFIABLE_LABEL,
+    },
+    "CIRG-2026-LATTICE": {
+        "tag": EXTERNAL_CLAIM_UNVERIFIED,
+        "citation": "Claimed CIRG assessment (30 Nov 2026) of a quantum quasi-polynomial structured-lattice algorithm",
+        "note": UNVERIFIABLE_LABEL,
+    },
+    "AI-ECC-DISCLOSURES-2026": {
+        "tag": EXTERNAL_CLAIM_UNVERIFIED,
+        "citation": "Claimed confidential Oct-Nov 2026 AI-assisted classical ECC discoveries",
+        "note": UNVERIFIABLE_LABEL,
+    },
+    "PAIRING-WARNING-2026": {
+        "tag": EXTERNAL_CLAIM_UNVERIFIED,
+        "citation": "Claimed Dec 2026 effective-security warning for BN254 (~60-78 bits); no paper located",
+        "note": UNVERIFIABLE_LABEL,
+    },
+    "SEED-DISCOVERY-ATTRIBUTION": {
+        "tag": EXTERNAL_CLAIM_UNVERIFIED,
+        "citation": "Attribution of the Oct 2026 drand48 seed discovery to a named third-party team and bounty",
+        "note": UNVERIFIABLE_LABEL + "; the repository holds no primary source",
+    },
+}
+
+
+def validate_tag(tag: str) -> str:
+    """Return ``tag`` if it is a known epistemic tag, else raise ``ValueError``."""
+    base = tag.split(" ", 1)[0]
+    if base not in EPISTEMIC_TAGS:
+        raise ValueError(f"Unknown epistemic tag: {tag!r}")
+    return tag
+
+
+def unknown_sources(source_ids: Iterable[str]) -> List[str]:
+    """Return the source ids that are not in :data:`SOURCE_REGISTRY`."""
+    return [s for s in source_ids if s not in SOURCE_REGISTRY]
+
+
+def source_entry_problems(source_id: str, entry: Dict[str, str]) -> List[str]:
+    """List the provenance problems of one registry entry (empty list means compliant)."""
+    problems: List[str] = []
+    tag = entry.get("tag", "")
+    if tag not in EPISTEMIC_TAGS:
+        problems.append(f"{source_id}: unknown tag {tag!r}")
+    if not entry.get("citation"):
+        problems.append(f"{source_id}: missing citation")
+    url = entry.get("source_url")
+    if url is not None and not url.startswith("https://"):
+        problems.append(f"{source_id}: source_url must be https")
+    if tag in SOURCED_TAGS:
+        has_retrieval = bool(url) and bool(entry.get("retrieved_utc"))
+        offline = entry.get("source_status") == UNVERIFIABLE_OFFLINE
+        if not (has_retrieval or offline):
+            problems.append(
+                f"{source_id}: {tag} needs source_url + retrieved_utc or source_status={UNVERIFIABLE_OFFLINE!r}"
+            )
+    return problems

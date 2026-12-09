@@ -19,9 +19,10 @@
   4. Order-3 automorphism: phi^3(x, y) ≡ (x, y) (mod p).
   5. Exact bit-for-bit verification of the real production cyclotomic &
      cube-root identities (beta mod p, lambda mod n) for secp256k1, BN254,
-     and BLS12-381.
+     and BLS12-381. The matching phi(G) = lambda*G is not proved here.
 
-  Epistemic Tier: VERIFIED_MATH
+  Epistemic Tier: VERIFIED_MATH (algebraic identities only; these theorems do not
+  establish or bound the hardness of any cryptographic problem)
   ==========================================================================
 -/
 
@@ -186,8 +187,12 @@ theorem cm_j0_glv_order_three (p beta x : Int)
   rw [hassoc, Int.mul_emod, hbeta, ← Int.mul_emod, Int.one_mul]
 
 /-! ### Exact Production Cryptographic Curve Parameters (254–381 bit primes)
-    All three (beta, lambda) pairs satisfy phi(G) = (beta*Gx, Gy) = lambda*G
-    on the standard generator G (secp256k1 G, BN254 G=(1,2), BLS12-381 H1). -/
+    What this file proves for each curve: beta is a nontrivial cube root of unity
+    mod p and lambda is a nontrivial cube root of unity mod n (cyclotomic identities).
+    It does NOT prove that the pair is matched, i.e. that phi(G) = (beta*Gx, Gy)
+    equals lambda*G on the standard generator (secp256k1 G, BN254 G=(1,2),
+    BLS12-381 H1). That pairing was checked numerically outside Lean (Python
+    scalar multiplication) during an independent validation; it is not a Lean theorem. -/
 
 -- 1. secp256k1 (Bitcoin / Ethereum, B = 7)
 def secp256k1_p : Int := 0xfffffffffffffffffffffffffffffffffffffffffffffffffffffffefffffc2f
