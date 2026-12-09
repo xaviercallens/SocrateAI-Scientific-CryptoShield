@@ -420,6 +420,26 @@ def run_local_benchmarks(iterations: int = 200) -> Dict[str, Any]:
         **_summarize_ms(rex4_times_ms),
     }
 
+    # 3G. REX-005 `socrate-crypto doctor` Environment Preflight Benchmark
+    from socrate_crypto.doctor import run_environment_doctor
+
+    rex5_times_ms: List[float] = []
+    last_rex5_summary: Dict[str, Any] = {}
+    for _ in range(3):
+        t0 = time.perf_counter_ns()
+        d_rep = run_environment_doctor(repo_root=ROOT, tcp_ports=(), udp_ports=())
+        rex5_times_ms.append((time.perf_counter_ns() - t0) / 1_000_000.0)
+        last_rex5_summary = {
+            "overall_status": d_rep["overall_status"],
+            "ready_for_local_shield": d_rep["ready_for_local_shield"],
+            "total_checks": d_rep["summary"]["total_checks"],
+            "required_fail_count": d_rep["summary"]["required_fail_count"],
+        }
+    results["rex005_doctor_preflight"] = {
+        **last_rex5_summary,
+        **_summarize_ms(rex5_times_ms),
+    }
+
     # 4. Rust `#![no_std]` `runux-crypto-fw` cargo test timing & exact count
     cargo_toml = ROOT / "patches" / "wave3" / "runux_kernel" / "Cargo.toml"
     cargo_bin = shutil.which("cargo") or (
@@ -864,6 +884,15 @@ def main(argv: Optional[List[str]] = None) -> int:
     r4_res = lb.get("rex004_data_tier_tls13_audit")
     if not isinstance(r4_res, dict) or int(r4_res.get("total_findings", 0)) < 12 or int(r4_res.get("dry_run_patch_diffs_count", 0)) < 3:
         print("ERROR: REX-004 Data-Tier TLS 1.3 local benchmark gate failed!", file=sys.stderr)
+        return 1
+    r5_res = lb.get("rex005_doctor_preflight")
+    if (
+        not isinstance(r5_res, dict)
+        or not r5_res.get("ready_for_local_shield")
+        or int(r5_res.get("total_checks", 0)) < 9
+        or int(r5_res.get("required_fail_count", 1)) != 0
+    ):
+        print("ERROR: REX-005 doctor preflight local benchmark gate failed!", file=sys.stderr)
         return 1
     rust_res = lb.get("rust_runux_crypto_fw_tests")
     if rust_res is not None and rust_res.get("passed") is False:

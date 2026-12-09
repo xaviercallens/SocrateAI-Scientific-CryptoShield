@@ -2,7 +2,7 @@
   "schema_version": "1.0.0",
   "epistemic_tag": "COMMUNITY_TELEMETRY",
   "cadence": "HOURLY_CONTINUOUS_IMPROVEMENT_LOOP",
-  "updated_utc": "2026-12-09T19:22:20Z",
+  "updated_utc": "2026-12-09T20:06:50Z",
   "items": [
     {
       "rex_id": "REX-001",
@@ -77,7 +77,7 @@
       "epistemic_tag": "COMMUNITY_TELEMETRY",
       "category": "DOC_CLARITY",
       "severity": "HIGH",
-      "status": "OPEN",
+      "status": "RESOLVED",
       "title": "One-command socrate-crypto doctor environment preflight for first-time OSS adopters",
       "summary": "First-time open-source users want a single 'socrate-crypto doctor' command checking Python version, OpenSSL ML-KEM support, Docker, Rust, and local port availability with actionable remediation hints.",
       "environment": "Linux / macOS / WSL2 / Docker",
@@ -85,9 +85,9 @@
       "reports_count": 2,
       "priority_score": 43,
       "created_utc": "2026-12-09T16:55:00Z",
-      "updated_utc": "2026-12-09T18:12:13Z",
-      "resolved_in_tag": "",
-      "resolution_note": ""
+      "updated_utc": "2026-12-09T20:06:50Z",
+      "resolved_in_tag": "v2.6.0-rex005-doctor-preflight",
+      "resolution_note": "Shipped zero-dependency, read-only, zero-PII socrate-crypto doctor CLI preflight (src/socrate_crypto/doctor.py) and cached GET /api/doctor Shield GUI endpoint checking Python >=3.11, SSL TLS 1.3, OpenSSL ML-KEM/RFC 10024, Docker/Compose, Rust, local TCP/UDP ports, pinned ECDSA-P384 threat feed, Plan B kit/REX backlog, and optional Lean 4."
     },
     {
       "rex_id": "REX-006",
@@ -107,5 +107,5 @@
       "resolution_note": ""
     }
   ],
-  "integrity_sha256": "4707a1482aa930d131b3b080621bd196ad0054cb154d7bdfd9c135361a08a705"
+  "integrity_sha256": "781e987057680b1d658a975d528797490b6ba72bf665e46cbff6d798142ac59f"
 }

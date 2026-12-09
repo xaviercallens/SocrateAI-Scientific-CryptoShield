@@ -37,6 +37,14 @@ from .crowd_intel import (
     build_sanitized_attack_report,
     submit_report_to_github_issue,
 )
+from .doctor import (
+    DEFAULT_TCP_PORTS,
+    DEFAULT_UDP_PORTS,
+    format_doctor_text,
+    parse_port_csv,
+    run_environment_doctor,
+    sanitize_doctor_text,
+)
 from .industry_plan_b import (
     audit_live_tls_endpoint,
     generate_industry_plan_b_kit,
@@ -438,6 +446,26 @@ def main(argv: Optional[List[str]] = None) -> int:
     p_rex.add_argument("--release-tag", default="", help="Release tag closing the REX item (optional).")
     p_rex.add_argument("--export-default", type=Path, help="Write the seeded default SHA-256-sealed REX backlog JSON to a file.")
     p_rex.add_argument("--json", action="store_true", help="Output machine-readable JSON.")
+
+    p_doc = sub.add_parser(
+        "doctor",
+        help="One-Command Environment Preflight (REX-005): Check Python, OpenSSL ML-KEM, Docker, Rust, local ports, signed threat feed & Plan B kit.",
+    )
+    p_doc.add_argument("--repo-root", type=Path, default=Path("."), help="Repository root path to inspect (default: current directory).")
+    p_doc.add_argument("--feed", type=Path, help="Optional threat-feed JSON path to verify (pinned ECDSA-P384).")
+    p_doc.add_argument("--backlog", type=Path, help="Optional REX backlog JSON path to verify (SHA-256).")
+    p_doc.add_argument(
+        "--ports",
+        default=",".join(str(p) for p in DEFAULT_TCP_PORTS),
+        help="Comma-separated local loopback TCP ports to probe (default: 8484,8443; pass '' to skip).",
+    )
+    p_doc.add_argument(
+        "--udp-ports",
+        default=",".join(str(p) for p in DEFAULT_UDP_PORTS),
+        help="Comma-separated local loopback UDP ports to probe (default: 8500; pass '' to skip).",
+    )
+    p_doc.add_argument("--strict", action="store_true", help="Fail closed (exit 1) unless overall_status == READY (zero WARN/FAIL).")
+    p_doc.add_argument("--json", action="store_true", help="Output machine-readable JSON.")
 
     args = parser.parse_args(argv)
 
@@ -904,6 +932,31 @@ def main(argv: Optional[List[str]] = None) -> int:
         except (OSError, ValueError, UnicodeDecodeError, json.JSONDecodeError) as exc:
             print(json.dumps({"rex": "SocrateAI-User-REX", "error": str(exc)}, indent=2))
             return 2
+
+    if args.command == "doctor":
+        try:
+            tcp_ports = parse_port_csv(args.ports, label="--ports")
+            udp_ports = parse_port_csv(args.udp_ports, label="--udp-ports")
+            report = run_environment_doctor(
+                repo_root=args.repo_root,
+                feed_path=args.feed,
+                backlog_path=args.backlog,
+                tcp_ports=tcp_ports,
+                udp_ports=udp_ports,
+            )
+        except (OSError, ValueError) as exc:
+            print(
+                json.dumps({"tool": "SocrateAI-CryptoShield-Doctor", "error": sanitize_doctor_text(str(exc))}, indent=2),
+                file=sys.stderr,
+            )
+            return 2
+        if args.json:
+            print(json.dumps(report, indent=2))
+        else:
+            print(format_doctor_text(report))
+        if args.strict:
+            return 0 if report["overall_status"] == "READY" else 1
+        return 0 if report["ready_for_local_shield"] else 1
 
     return 2
 

@@ -58,6 +58,7 @@ from .threat_feed import (
     strict_json_loads,
     verify_threat_feed,
 )
+from .doctor import run_environment_doctor
 from .user_rex import (
     load_rex_backlog,
     reject_symlink_components,
@@ -116,11 +117,12 @@ class ShieldState:
         self._auth_buf: Optional[ZeroizingSecretBuf] = None
         self._lock = threading.Lock()
         self._scan_lock = threading.Lock()
+        self._doctor_lock = threading.Lock()
         self.scan_dir = scan_dir.resolve() if scan_dir is not None else None
-        if telemetry_log is not None and telemetry_log.is_symlink():
-            raise ValueError(f"Refusing symlink telemetry_log: {telemetry_log.name}")
-        if feed_path is not None and feed_path.is_symlink():
-            raise ValueError(f"Refusing symlink feed_path: {feed_path.name}")
+        if telemetry_log is not None:
+            reject_symlink_components(telemetry_log)
+        if feed_path is not None:
+            reject_symlink_components(feed_path)
         if rex_path is not None:
             reject_symlink_components(rex_path)
         self.telemetry_log = telemetry_log
@@ -142,6 +144,8 @@ class ShieldState:
         else:
             self._auth_buf = None
         self._cached_scan: Optional[Dict[str, Any]] = None
+        self._cached_doctor: Optional[Dict[str, Any]] = None
+        self._cached_doctor_ts: float = 0.0
         self._jepa_engine = JepaSecTinyEngine()
         # C1: Per-instance high-entropy anonymous reporter seed (never shared globally across shields)
         import secrets as _secrets
@@ -271,6 +275,25 @@ class ShieldState:
     def get_rex_triage(self) -> Dict[str, Any]:
         with self._lock:
             return triage_rex_backlog(self._rex_backlog)
+
+    def get_doctor_status(self) -> Dict[str, Any]:
+        import copy as _copy
+        import time as _time
+        with self._doctor_lock:
+            now = _time.monotonic()
+            if self._cached_doctor is not None and (now - self._cached_doctor_ts) < 30.0:
+                return _copy.deepcopy(self._cached_doctor)
+            eff_feed = self.feed_path if (self.feed_path is not None and self.feed_path.exists()) else None
+            eff_rex = self.rex_path if (self.rex_path is not None and self.rex_path.exists()) else None
+            report = run_environment_doctor(
+                feed_path=eff_feed,
+                backlog_path=eff_rex,
+                tcp_ports=(),
+                udp_ports=(),
+            )
+            self._cached_doctor = report
+            self._cached_doctor_ts = _time.monotonic()
+            return _copy.deepcopy(report)
 
     def submit_rex_feedback(self, body: Dict[str, Any]) -> Dict[str, Any]:
         allowed_fields = {"category", "severity", "title", "summary", "environment", "target_workstream"}
@@ -1448,6 +1471,15 @@ def create_shield_http_server(
                     return
                 if path == "/api/rex":
                     self._send_json(HTTPStatus.OK, state.get_rex_triage())
+                    return
+                if path == "/api/doctor":
+                    try:
+                        self._send_json(HTTPStatus.OK, state.get_doctor_status())
+                    except (ValueError, OSError, RuntimeError):
+                        self._send_json(
+                            HTTPStatus.INTERNAL_SERVER_ERROR,
+                            {"error": "Environment preflight check unavailable"},
+                        )
                     return
                 if path == "/api/standards":
                     qs = urllib.parse.parse_qs(parsed.query)
