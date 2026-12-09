@@ -733,7 +733,14 @@ def _verify_lean_dir_zero_sorry(lean_dir: Path) -> Dict[str, Any]:
         proc = subprocess.run([lean_bin, str(lf)], capture_output=True, text=True)
         out = proc.stdout + proc.stderr
         if proc.returncode != 0 or "sorryAx" in out or "Classical.choice" in out or "warning:" in out:
-            return {"passed": False, "reason": f"Lean check failed on {lf.name}", "files_checked": len(lean_files)}
+            diag = [ln for ln in out.splitlines() if "error" in ln or "warning:" in ln or "sorryAx" in ln or "Classical.choice" in ln]
+            return {
+                "passed": False,
+                "reason": f"Lean check failed on {lf.name}",
+                "files_checked": len(lean_files),
+                "lean_returncode": proc.returncode,
+                "lean_diagnostics": "\n".join(diag[:20])[:4000] or out[-4000:],
+            }
         for m in _LEAN_AXIOMS_LINE_RE.finditer(out):
             used = {tok.strip() for tok in m.group(1).split(",") if tok.strip()}
             disallowed = sorted(used - _LEAN_ALLOWED_AXIOMS)
