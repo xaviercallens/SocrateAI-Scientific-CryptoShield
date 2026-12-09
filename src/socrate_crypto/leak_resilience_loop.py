@@ -19,7 +19,9 @@ import tempfile
 from pathlib import Path
 from typing import Any, Dict, List, Tuple
 
+from ._aes_ref import aes_encrypt_block
 from ._optional import require_numpy
+from .hnp_lattice import HNPSample, lll_reduce_exact, recover_key_hnp, rfc6979_nonce
 
 
 # ---------------------------------------------------------------------------
@@ -94,15 +96,17 @@ def _polyval(h_bytes: bytes, blocks: List[bytes]) -> bytes:
 
 
 def _aes256_ecb_block(key32: bytes, block16: bytes) -> bytes:
-    """Single-block AES-256-ECB primitive via system OpenSSL (no external Python crypto deps)."""
-    proc = subprocess.run(
-        ["openssl", "enc", "-aes-256-ecb", "-nopad", "-K", key32.hex()],
-        input=block16,
-        capture_output=True,
-        check=True,
-        timeout=5,
-    )
-    return proc.stdout
+    """Single-block AES-256 encryption, in-process (pure Python, verification/test use only).
+
+    Previously this spawned ``openssl enc -K <hex key>``, which put the key in the process
+    argument list (readable by other local users via ``ps``).  ``cryptography`` is not a project
+    dependency, so the in-process path is a pure-Python FIPS 197 reference (see ``_aes_ref``):
+    correct but not constant-time, which is acceptable only because every caller here encrypts
+    public known-answer-test data or self-generated demo keys.
+    """
+    if len(key32) != 32:
+        raise ValueError("AES-256 key must be 32 bytes")
+    return aes_encrypt_block(key32, block16)
 
 
 def aes256_gcm_siv_encrypt(key32: bytes, nonce12: bytes, aad: bytes, plaintext: bytes) -> bytes:
@@ -174,47 +178,38 @@ def _toy_ec_mul(scalar: int, pt: Tuple[int, int], a_coef: int, p_mod: int) -> Tu
 
 
 # ---------------------------------------------------------------------------
-# Pure-NumPy LLL Lattice Basis Reduction (Toy HNP Partial-Nonce Recovery)
+# LLL Lattice Basis Reduction (exact integers; see hnp_lattice for the full HNP API)
 # ---------------------------------------------------------------------------
-def _lll_reduce(basis: Any, delta: float = 0.75) -> Any:
-    """Classic Lenstra-Lenstra-Lovasz (LLL) reduction for small integer/rational toy lattices."""
-    np = require_numpy("socrate_crypto.leak_resilience_loop (leak-resilience audit)")
+def _lll_reduce(basis: Any, delta: float = 0.75) -> List[List[int]]:
+    """Exact-integer LLL (compatibility wrapper around ``hnp_lattice.lll_reduce_exact``).
 
-    b = np.array(basis, dtype=np.float64, copy=True)
-    n = b.shape[0]
+    The former float64 implementation lost precision beyond ~2^26 entries and recovered 0/3
+    secp256k1 instances even with 128 leaked bits.  Inputs must be integers; scale rational
+    lattices first.  ``delta`` is accepted for compatibility and must be 0.75.
+    """
+    if abs(delta - 0.75) > 1e-12:
+        raise ValueError("only delta = 0.75 is supported by the exact wrapper")
+    rows = [[int(v) for v in row] for row in (basis.tolist() if hasattr(basis, "tolist") else basis)]
+    return lll_reduce_exact(rows)
 
-    def _gram_schmidt(mat: Any) -> Tuple[Any, Any, Any]:
-        ortho = np.zeros_like(mat)
-        mu = np.zeros((n, n), dtype=np.float64)
-        norms = np.zeros(n, dtype=np.float64)
-        for i in range(n):
-            v = mat[i].copy()
-            for j in range(i):
-                if norms[j] > 1e-18:
-                    mu[i, j] = float(np.dot(mat[i], ortho[j]) / norms[j])
-                    v -= mu[i, j] * ortho[j]
-            ortho[i] = v
-            norms[i] = float(np.dot(v, v))
-        return ortho, mu, norms
 
-    ortho, mu, norms = _gram_schmidt(b)
-    k = 1
-    max_iters = 2000
-    iters = 0
-    while k < n and iters < max_iters:
-        iters += 1
-        for j in range(k - 1, -1, -1):
-            if abs(mu[k, j]) > 0.5:
-                q_int = round(mu[k, j])
-                b[k] -= q_int * b[j]
-                ortho, mu, norms = _gram_schmidt(b)
-        if norms[k] >= (delta - mu[k, k - 1] ** 2) * norms[k - 1]:
-            k += 1
-        else:
-            b[[k, k - 1]] = b[[k - 1, k]]
-            ortho, mu, norms = _gram_schmidt(b)
-            k = max(k - 1, 1)
-    return b
+def gcm_forbidden_attack_single_block(c1: int, t1: int, c2: int, t2: int, len_block: int = 128) -> Tuple[int, int]:
+    """Joux forbidden attack, restricted scope: recover ``(H, E_K(J0))`` from two GCM messages.
+
+    SCOPE (documented limitation): both messages must be exactly one 16-byte ciphertext block,
+    share the same nonce, and carry NO associated data, so that ``T1 ^ T2 = (C1 ^ C2) * H^2``
+    and ``H`` follows from a Frobenius square root.  Multi-block messages, AAD or unequal
+    lengths give a higher-degree polynomial in ``H`` that needs root finding over GF(2^128)
+    (e.g. Cantor-Zassenhaus); that general solver is not implemented here.
+    ``len_block`` is the GHASH length block (``len(A) || len(C)`` in bits; 128 for one block).
+    """
+    if len_block != 128:
+        raise ValueError("single-block scope: len(A)=0 and len(C)=128 bits only")
+    if c1 == c2:
+        raise ValueError("ciphertext blocks must differ")
+    h_sq = _gf128_mul(t1 ^ t2, _gf128_inv(c1 ^ c2))
+    h = _gf128_sqrt(h_sq)
+    return h, t1 ^ _ghash_one_block(h, c1, len_block)
 
 
 # ---------------------------------------------------------------------------
@@ -316,7 +311,12 @@ def verify_s2_post_sh_cert_quic_ech(repo_root: Path) -> Dict[str, Any]:
 
 
 def verify_s3_partial_nonce_hnp_and_fault_hedged_ecdsa() -> Dict[str, Any]:
-    """S3: Toy HNP 4-bit partial-nonce lattice recovery & single-fault deterministic RFC 6979 vs Hedged ECDSA."""
+    """S3: HNP partial-nonce lattice recovery & single-fault deterministic RFC 6979 vs hedged ECDSA.
+
+    The 17-bit instance is a toy-parameter demonstration; the secp256k1 instance leaks 128 nonce
+    bits per signature (large leak).  Neither shows that small (1-4 bit) leaks at 256-bit are
+    recoverable with this LLL-only solver; see ``hnp_lattice`` for the limits.
+    """
     from .standard_matcher import match_standard_algorithm
 
     # 1. Exact Toy Hidden Number Problem (HNP) with 4-bit MSB nonce leak (k_i < B = q // 16)
@@ -334,30 +334,17 @@ def verify_s3_partial_nonce_hnp_and_fault_hedged_ecdsa() -> Dict[str, Any]:
         u_i = (k_i - t * d_secret) % q
         u_vals.append(u_i)
 
-    # Construct Kannan/Boneh-Venkatesan HNP embedding lattice (dim = m + 2 = 8)
-    np = require_numpy("socrate_crypto.leak_resilience_loop (leak-resilience audit)")
+    # Exact-integer Kannan/Boneh-Venkatesan embedding + LLL (hnp_lattice); candidate checked
+    # against every relation (toy instance has no curve, so no d*G == Q check here).
+    toy_samples = [HNPSample(t=t, u=u) for t, u in zip(t_vals, u_vals)]
+    hnp_recovered = recover_key_hnp(q, toy_samples, bound_b, backend="exact") == d_secret
 
-    m = len(t_vals)
-    dim = m + 2
-    lat = np.zeros((dim, dim), dtype=np.float64)
-    for i in range(m):
-        lat[i, i] = float(q)
-    for i in range(m):
-        lat[m, i] = float(t_vals[i])
-        lat[m + 1, i] = float(u_vals[i])
-    lat[m, m] = float(bound_b) / float(q)
-    lat[m + 1, m + 1] = float(bound_b)
+    # 1b. Real-size instance: secp256k1, 128 leaked nonce MSBs x 3 signatures, fresh key,
+    #     recovery confirmed by d*G == Q (exact LLL, ~0.05 s).
+    from .hnp_lattice import simulate_msb_leak_recovery
 
-    reduced = _lll_reduce(lat)
-    hnp_recovered = False
-    for row in reduced:
-        # Candidate secret appears in column m scaled by bound_b / q
-        if abs(abs(row[m + 1]) - bound_b) < 1e-3:
-            sign = 1.0 if row[m + 1] > 0 else -1.0
-            cand = int(round((sign * row[m]) * q / bound_b)) % q
-            if cand == d_secret or (q - cand) % q == d_secret:
-                hnp_recovered = True
-                break
+    real_size = simulate_msb_leak_recovery("secp256k1", leaked_bits=128, num_signatures=3, backend="exact")
+    real_size_recovered = bool(real_size["recovered"]) and bool(real_size["verified_by_public_key"])
 
     # 2. Single-fault attack on pure deterministic RFC 6979 over real prime-order toy curve
     #    E(F_65539): y^2 = x^3 + 2x + 7, prime order q_ec = 65731, generator G = (2, 35708)
@@ -366,7 +353,10 @@ def verify_s3_partial_nonce_hnp_and_fault_hedged_ecdsa() -> Dict[str, Any]:
     q_pub = _toy_ec_mul(d_ec, g_ec, a_ec, p_ec)
     assert q_pub is not None
     z = 42424
-    k_det = (int.from_bytes(hmac.new(d_ec.to_bytes(4, "big"), z.to_bytes(4, "big"), hashlib.sha256).digest(), "big") % (q_ec - 1)) + 1
+    # Genuine RFC 6979 (Section 3.2) nonce over the toy group order, h1 = SHA-256(message);
+    # z is the toy message representative used in the signature equation.
+    h1 = hashlib.sha256(z.to_bytes(4, "big")).digest()
+    k_det = rfc6979_nonce(d_ec, q_ec, h1, "sha256")
     r_pt = _toy_ec_mul(k_det, g_ec, a_ec, p_ec)
     assert r_pt is not None
     r_good = r_pt[0] % q_ec
@@ -383,9 +373,9 @@ def verify_s3_partial_nonce_hnp_and_fault_hedged_ecdsa() -> Dict[str, Any]:
     # 3. Defense: FIPS 186-5 Hedged ECDSA (RFC 6979 + fresh 256-bit CSPRNG extra entropy)
     #    + Genuine PUBLIC-KEY-ONLY post-sign ECDSA self-verification (touches zero secrets!)
     def _hedged_nonce(priv: int, msg_z: int) -> int:
+        # RFC 6979 Section 3.6 additional data k' = fresh randomness ("hedged" signing).
         aux = secrets.token_bytes(32)
-        dig = hmac.new(priv.to_bytes(4, "big") + aux, msg_z.to_bytes(4, "big"), hashlib.sha384).digest()
-        return (int.from_bytes(dig, "big") % (q_ec - 1)) + 1
+        return rfc6979_nonce(priv, q_ec, hashlib.sha256(msg_z.to_bytes(4, "big")).digest(), "sha256", extra=aux)
 
     def _ecdsa_verify_public_only(pub_pt: Tuple[int, int], msg_z: int, r_val: int, s_val: int) -> bool:
         if not (1 <= r_val < q_ec and 1 <= s_val < q_ec):
@@ -410,7 +400,7 @@ def verify_s3_partial_nonce_hnp_and_fault_hedged_ecdsa() -> Dict[str, Any]:
     guidance_blob = json.dumps(p384_match).lower()
     standards_mandate_hedged = "hedged" in guidance_blob or "186-5" in guidance_blob
 
-    passed = hnp_recovered and single_fault_recovered and hedged_distinct_nonces and post_sign_verify_caught_fault and standards_mandate_hedged
+    passed = hnp_recovered and real_size_recovered and single_fault_recovered and hedged_distinct_nonces and post_sign_verify_caught_fault and standards_mandate_hedged
     return {
         "scenario": "S3_Partial_Nonce_HNP_And_Deterministic_Fault",
         "epistemic_tag": "VERIFIED_MATH",
@@ -418,6 +408,8 @@ def verify_s3_partial_nonce_hnp_and_fault_hedged_ecdsa() -> Dict[str, Any]:
         "passed": passed,
         "checks": {
             "toy_hnp_4bit_msb_leak_recovered_key_via_lll": hnp_recovered,
+            "secp256k1_hnp_128bit_x3_recovered_and_dG_eq_Q": real_size_recovered,
+            "secp256k1_hnp_seconds": real_size["seconds"],
             "single_fault_on_pure_rfc6979_recovered_key": single_fault_recovered,
             "fips186_5_hedged_ecdsa_distinct_nonces": hedged_distinct_nonces,
             "post_sign_self_verify_catches_fault": post_sign_verify_caught_fault,
@@ -441,12 +433,11 @@ def verify_s4_aes_gcm_forbidden_attack_and_stateful_wots(repo_root: Path) -> Dic
     t2 = _ghash_one_block(h_secret, c2, len_blk) ^ e_j0
 
     # T1 ^ T2 = (C1 ^ C2) * H^2 in GF(2^128) => H = sqrt((T1 ^ T2) * (C1 ^ C2)^(-1))
-    h_sq = _gf128_mul(t1 ^ t2, _gf128_inv(c1 ^ c2))
-    h_recovered = _gf128_sqrt(h_sq)
+    # (scope: one block, equal length, no AAD -- see gcm_forbidden_attack_single_block)
+    h_recovered, ej0_recovered = gcm_forbidden_attack_single_block(c1, t1, c2, t2, len_blk)
     ghash_key_recovered = (h_recovered == h_secret)
 
-    # Attacker recovers E_K(J0) and universally forges valid tag on attacker ciphertext c_forged
-    ej0_recovered = t1 ^ _ghash_one_block(h_recovered, c1, len_blk)
+    # Attacker universally forges a valid tag on attacker ciphertext c_forged (same scope)
     c_forged = int.from_bytes(b"FORGED_ADMIN_CMD", "big")
     t_forged = _ghash_one_block(h_recovered, c_forged, len_blk) ^ ej0_recovered
     t_expected = _ghash_one_block(h_secret, c_forged, len_blk) ^ e_j0
