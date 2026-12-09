@@ -1,12 +1,19 @@
 """Plan B [P1.2] — Zero-Dependency Fail-Closed JWT Policy & HMAC Guard (Python 3.11+).
 
-Enforces strict Plan B B4 policy with zero algorithm-confusion surface:
-  - `verify_hmac_jwt(...)`: strictly ALLOWS ONLY `HS384` (>=48B key) and `HS512` (>=64B key),
-    verifying canonical Base64URL encoding and constant-time HMAC (`hmac.compare_digest`).
-  - `validate_asymmetric_jwt_policy_precheck(...)`: strictly ALLOWS ONLY `ES384` and `PS384`
-    for pre-verification policy enforcement before passing to a verified asymmetric JWS library.
-  - Strictly REJECTS `none`, legacy 256-bit algorithms, non-canonical Base64URL, `crit` headers,
-    future `iat`/`nbf`, expired `exp`, and TTL > 900s (15 min).
+Enforces Plan B B4 policy with zero algorithm-confusion surface:
+  - `validate_asymmetric_jwt_policy_precheck(...)`: for every token that crosses a service boundary.
+    The accepted algorithm set is configurable and STAGED so a migration never causes an outage:
+      * stage "migrate" (default): target algorithms plus the legacy ES256/RS256/PS256/EdDSA set, which is
+        still accepted but reported (`legacy_alg=True`) so you can measure what remains;
+      * stage "target": ES384 / PS384 / ES512 / PS512 (+ ML-DSA names if your JOSE library implements them);
+      * stage "pqc-only": ML-DSA only.
+    Select with `stage=...`, an explicit `allowed_algs=...`, or the PLANB_JWT_STAGE environment variable.
+    Recommended order for cross-service tokens: ES384 -> PS384 (RSA >= 3072) -> ML-DSA.
+  - `verify_hmac_jwt(...)`: HS384 (>=48B key) / HS512 (>=64B key) ONLY for tokens where a single issuer is
+    also the single verifier. Any service holding the shared secret can mint tokens, so never use it across
+    services. Verifies canonical Base64URL and constant-time HMAC (`hmac.compare_digest`).
+  - Always REJECTS `none`, HS* in the asymmetric path, asymmetric algs in the HMAC path, non-canonical
+    Base64URL, `crit` headers, future `iat`/`nbf`, expired `exp`, and TTL > 900s (15 min).
 """
 
 from __future__ import annotations
@@ -15,12 +22,26 @@ import base64
 import hashlib
 import hmac
 import json
+import os
 import re
 import time
-from typing import Any, Dict, FrozenSet, Optional, Tuple
+from typing import Any, Dict, FrozenSet, Iterable, Optional, Tuple
 
 ALLOWED_HMAC_ALGS: FrozenSet[str] = frozenset({"HS384", "HS512"})
-ALLOWED_ASYMMETRIC_ALGS: FrozenSet[str] = frozenset({"ES384", "PS384"})
+TARGET_ASYMMETRIC_ALGS: FrozenSet[str] = frozenset({"ES384", "PS384", "ES512", "PS512"})
+# ML-DSA JOSE algorithm names follow the IETF JOSE/COSE ML-DSA draft; accept them only if the signature
+# library you hand the token to actually implements them.
+PQC_ASYMMETRIC_ALGS: FrozenSet[str] = frozenset({"ML-DSA-44", "ML-DSA-65", "ML-DSA-87"})
+LEGACY_ASYMMETRIC_ALGS: FrozenSet[str] = frozenset({"ES256", "RS256", "PS256", "EdDSA"})
+KNOWN_ASYMMETRIC_ALGS: FrozenSet[str] = TARGET_ASYMMETRIC_ALGS | PQC_ASYMMETRIC_ALGS | LEGACY_ASYMMETRIC_ALGS
+ASYMMETRIC_STAGES: Dict[str, FrozenSet[str]] = {
+    "migrate": KNOWN_ASYMMETRIC_ALGS,
+    "target": TARGET_ASYMMETRIC_ALGS | PQC_ASYMMETRIC_ALGS,
+    "pqc-only": PQC_ASYMMETRIC_ALGS,
+}
+DEFAULT_STAGE = "migrate"
+# Backward-compatible name: the end-state classical set.
+ALLOWED_ASYMMETRIC_ALGS: FrozenSet[str] = TARGET_ASYMMETRIC_ALGS
 MAX_TTL_SECONDS = 900
 CLOCK_SKEW_SECONDS = 60
 _B64URL_RE = re.compile(r"^[A-Za-z0-9_-]+$")
@@ -101,7 +122,7 @@ def verify_hmac_jwt(
     hmac_secret: bytes,
     now_ts: Optional[int] = None,
 ) -> Dict[str, Any]:
-    """Fail-closed verifier for symmetric HS384 (>=48B key) / HS512 (>=64B key) JWTs ONLY."""
+    """Fail-closed verifier for HS384 (>=48B key) / HS512 (>=64B key) JWTs, single issuer = single verifier ONLY."""
     if not isinstance(hmac_secret, (bytes, bytearray)):
         raise ValueError("hmac_secret must be bytes or bytearray")
     alg, header, claims, parts = _validate_structure_and_claims(
@@ -120,20 +141,42 @@ def verify_hmac_jwt(
     return {"alg": alg, "header": header, "claims": claims, "verified_hmac": True}
 
 
+def resolve_asymmetric_allowlist(
+    stage: Optional[str] = None,
+    allowed_algs: Optional[Iterable[str]] = None,
+) -> Tuple[str, FrozenSet[str]]:
+    """Return `(stage, allowed set)`; explicit `allowed_algs` wins, then `stage`, then PLANB_JWT_STAGE, then default."""
+    if allowed_algs is not None:
+        algs = frozenset(allowed_algs)
+        unknown = algs - KNOWN_ASYMMETRIC_ALGS
+        if not algs or unknown:
+            raise ValueError(f"allowed_algs must be a non-empty subset of {sorted(KNOWN_ASYMMETRIC_ALGS)}; got {sorted(unknown) or 'empty'}")
+        return "custom", algs
+    chosen = stage if stage is not None else os.environ.get("PLANB_JWT_STAGE", DEFAULT_STAGE)
+    if chosen not in ASYMMETRIC_STAGES:
+        raise ValueError(f"Unknown JWT migration stage {chosen!r}; expected one of {sorted(ASYMMETRIC_STAGES)}")
+    return chosen, ASYMMETRIC_STAGES[chosen]
+
+
 def validate_asymmetric_jwt_policy_precheck(
     token: str,
     expected_iss: str,
     expected_aud: str,
     now_ts: Optional[int] = None,
+    stage: Optional[str] = None,
+    allowed_algs: Optional[Iterable[str]] = None,
 ) -> Dict[str, Any]:
-    """Pre-verification Plan B policy check for ES384/PS384 tokens (caller MUST still verify signature!)."""
+    """Pre-verification Plan B policy check for asymmetric tokens (caller MUST still verify the signature!)."""
+    used_stage, allowlist = resolve_asymmetric_allowlist(stage, allowed_algs)
     alg, header, claims, _parts = _validate_structure_and_claims(
-        token, ALLOWED_ASYMMETRIC_ALGS, expected_iss, expected_aud, now_ts
+        token, allowlist, expected_iss, expected_aud, now_ts
     )
     return {
         "alg": alg,
         "header": header,
         "claims": claims,
+        "stage": used_stage,
+        "legacy_alg": alg in LEGACY_ASYMMETRIC_ALGS,
         "signature_verified": False,
-        "note": "Pre-check only; pass to verified ES384/PS384 cryptographic verifier before trusting claims.",
+        "note": "Pre-check only; pass to a verified asymmetric JWS library before trusting claims.",
     }

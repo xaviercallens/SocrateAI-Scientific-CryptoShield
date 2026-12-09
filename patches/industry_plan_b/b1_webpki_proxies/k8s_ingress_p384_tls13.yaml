@@ -1,13 +1,18 @@
 # Plan B [P0.1] — Kubernetes ingress-nginx Controller ConfigMap + cert-manager P-384 Certificate + Ingress
 # Uses controller ConfigMap (NOT unsafe snippet annotations disabled after CVE-2025-1974).
+# Key exchange: X25519MLKEM768 is offered FIRST; X25519/secp384r1/prime256v1 stay as fallbacks.
+# Version gate: X25519MLKEM768 needs a controller image built against OpenSSL >= 3.5 (check the image's
+# release notes before rollout; an unknown group name makes the generated nginx.conf fail to load).
+# TLS 1.2 stays enabled with forward-secret AEAD suites only. Strict TLS 1.3-only variant: ssl-protocols "TLSv1.3".
 apiVersion: v1
 kind: ConfigMap
 metadata:
   name: ingress-nginx-controller
   namespace: ingress-nginx
 data:
-  ssl-protocols: "TLSv1.3"
-  ssl-ecdh-curve: "X25519MLKEM768:secp384r1:secp521r1"
+  ssl-protocols: "TLSv1.2 TLSv1.3"
+  ssl-ciphers: "ECDHE-ECDSA-AES256-GCM-SHA384:ECDHE-RSA-AES256-GCM-SHA384:ECDHE-ECDSA-CHACHA20-POLY1305:ECDHE-RSA-CHACHA20-POLY1305"
+  ssl-ecdh-curve: "X25519MLKEM768:X25519:secp384r1:prime256v1"
   ssl-session-tickets: "false"
   use-http2: "true"
   hsts: "true"
@@ -23,6 +28,8 @@ spec:
   secretName: app-p384-tls-secret
   duration: 720h
   renewBefore: 240h
+  # P-384 meets Chrome 164 / CNSA 1.0 but does not mitigate a structural ECDLP advance;
+  # non-ECC WebPKI hedge: algorithm RSA, size 4096.
   privateKey:
     algorithm: ECDSA
     size: 384

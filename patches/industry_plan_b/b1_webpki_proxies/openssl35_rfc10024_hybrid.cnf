@@ -1,7 +1,12 @@
-# Plan B [P0.1 / Wave B1] — OpenSSL 3.5+ System-Wide RFC 10024 PQ/T Hybrid + CNSA 2.0 Interim Drop-In
+# Plan B [P0.1 / Wave B1] — OpenSSL 3.5+ System-Wide RFC 10024 PQ/T Hybrid Drop-In (STRICT protocol profile)
 # Deploy via `OPENSSL_CONF=/etc/ssl/openssl35_rfc10024_hybrid.cnf` or include from `/etc/ssl/openssl.cnf`.
-# Enforces TLS 1.3 minimum, AES-256-GCM/ChaCha20-Poly1305 AEAD, RFC 10024 ML-KEM hybrids + P-384/P-521,
-# and disables TLS session tickets to preserve forward secrecy.
+# This is the one Plan B template that is explicitly STRICT: TLS 1.3 only, @SECLEVEL=3, SHA-384+ signature
+# algorithms. Because it is system-wide it affects every OpenSSL client and server on the host: stage it with
+# `OPENSSL_CONF` on one service first. Compatible variant: `MinProtocol = TLSv1.2` (the CipherString below then
+# restricts TLS 1.2 to ECDHE + AEAD).
+# Key exchange: hybrids are offered FIRST and X25519/secp384r1/prime256v1 stay as fallbacks.
+# Version gate: needs OpenSSL >= 3.5 (`openssl version`); the ML-KEM hybrid group names are unknown before 3.5.
+# Disables TLS session tickets to preserve forward secrecy.
 
 openssl_conf = openssl_init
 
@@ -24,9 +29,10 @@ MaxProtocol  = TLSv1.3
 # Defense-in-depth CipherString in case a caller explicitly overrides MinProtocol
 CipherString = @SECLEVEL=3:ECDHE+AESGCM:ECDHE+CHACHA20:!aNULL:!eNULL
 Ciphersuites = TLS_AES_256_GCM_SHA384:TLS_CHACHA20_POLY1305_SHA256
-# Leading `?` makes ML-KEM hybrid groups optional if unavailable (e.g., FIPS provider / OpenSSL 3.2-3.4),
-# preventing OpenSSL from failing open to default P-256/X25519 groups while always enforcing secp384r1/secp521r1.
-Groups       = ?X25519MLKEM768:?SecP384r1MLKEM1024:secp384r1:secp521r1
+# Leading `?` makes a group optional when the provider lacks it (e.g. a FIPS provider without ML-KEM), so the
+# list still loads; X25519/secp384r1/prime256v1 remain as fallbacks for peers without ML-KEM.
+Groups       = ?X25519MLKEM768:?SecP384r1MLKEM1024:X25519:secp384r1:prime256v1
+# Strict: no SHA-256 signature schemes, so peers presenting P-256 / sha256-only certificates fail under this profile.
 SignatureAlgorithms = ecdsa_secp384r1_sha384:ecdsa_secp521r1_sha512:rsa_pss_rsae_sha384:rsa_pss_rsae_sha512:rsa_pss_pss_sha384:rsa_pss_pss_sha512
 # `-SessionTicket` MUST precede server-only `ServerPreference` so TLS client contexts also disable tickets!
 Options      = -SessionTicket,ServerPreference

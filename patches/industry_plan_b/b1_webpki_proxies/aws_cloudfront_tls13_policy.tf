@@ -1,6 +1,8 @@
 # Plan B [P0.1 / Wave B1] — Terraform AWS CloudFront Hardened TLS 1.3_2025 + Validated ACM P-384 (us-east-1)
 # Complies with NSA PP-26-4956 Action 2 (TLS 1.3-only) & Google Chrome 164 (Mar 15, 2027 P-256 CA cutoff).
 # Note: AWS CloudFront requires ACM certificates to be provisioned in `us-east-1` (`provider = aws.us_east_1`).
+# STRICT profile: `TLSv1.3_2025` is TLS 1.3 only for viewers. Certificate: EC_secp384r1 meets Chrome 164 / CNSA 1.0
+# but does not mitigate a structural ECDLP advance; an imported RSA-3072/4096 certificate is the non-ECC hedge.
 
 resource "aws_acm_certificate" "cloudfront_p384" {
   provider          = aws.us_east_1

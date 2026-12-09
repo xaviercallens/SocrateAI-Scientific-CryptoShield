@@ -1,5 +1,5 @@
 {
-  "kit_version": "1.5.1-planb-wave-b2",
+  "kit_version": "1.6.0-planner-recommendations",
   "scope": "Plan B General Industry Quick-Win Non-PQC & Hybrid Protection Suite (Workstreams B1-B5)",
   "epistemic_basis": "OFFICIAL_POLICY (Chrome 164 Mar 15 2027, NSA PP-26-4956, NIST IR 8547, RFC 8784, RFC 10024, EIP-2537)",
   "workstreams": {
@@ -20,13 +20,13 @@
       "Circom/snarkjs/Arkworks -> BLS12-381 / STARK Dry-Run Exit Helper"
     ],
     "B3_P1_VPN_IPsec": [
-      "Libreswan RFC 8784 Mandatory PPK",
+      "Libreswan RFC 8784 PPK (permit, then insist)",
       "WireGuard Coordinated PSK Rotator"
     ],
     "B4_P1_SSH_JWT_SupplyChain": [
-      "Python HS384/HS512/ES384 Guard",
-      "Node.js HS384/HS512/ES384 Guard",
-      "step-ssh P-384 CA",
+      "Python staged ES384/PS384/ML-DSA + single-verifier HS384 Guard",
+      "Node.js staged ES384/PS384/ML-DSA + single-verifier HS384 Guard",
+      "step-ssh SSH CA (P-384 or RSA-4096)",
       "Cosign Fail-Closed Dual-Sign Workflow"
     ],
     "B5_P1_secp256k1_Custody": [

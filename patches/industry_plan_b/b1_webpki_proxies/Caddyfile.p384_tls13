@@ -1,6 +1,11 @@
-# Plan B [P0.1] — Caddy v2 Hardened P-384 + TLS 1.3 Configuration
-# Complies with Google Chrome 164 (Mar 15, 2027 P-256 CA cutoff) & NSA PP-26-4956 interim guidance.
-# Let's Encrypt automatically chains P-384 leaf requests onto E5/E6 (P-384) -> ISRG Root X2/X1.
+# Plan B [P0.1] — Caddy v2 TLS 1.3 + RFC 10024 Hybrid Key Exchange (compatible profile)
+# Key exchange: X25519MLKEM768 is offered FIRST; x25519/secp384r1/secp256r1 stay as fallbacks for clients
+# without ML-KEM. Version gate: `x25519mlkem768` needs a Caddy release built with Go >= 1.24 (`caddy version`);
+# validate with `caddy validate --config Caddyfile` before reloading.
+# TLS 1.2 stays enabled as a fallback (Caddy's TLS 1.2 defaults are ECDHE + AEAD suites).
+# Strict TLS 1.3-only variant: `protocols tls1.3`, once client telemetry shows no TLS 1.2 handshakes.
+# Certificate key: P-384 satisfies Chrome 164 / CNSA 1.0 but does NOT mitigate a structural ECDLP advance.
+# Non-ECC WebPKI hedge: replace the key_type value below with `rsa4096`.
 {
     key_type p384
     cert_issuer acme {
@@ -11,8 +16,8 @@
 
 app.example.com {
     tls {
-        protocols tls1.3
-        curves x25519mlkem768 secp384r1 secp521r1
+        protocols tls1.2 tls1.3
+        curves x25519mlkem768 x25519 secp384r1 secp256r1
     }
     header Strict-Transport-Security "max-age=63072000; includeSubDomains; preload"
     reverse_proxy 127.0.0.1:8080

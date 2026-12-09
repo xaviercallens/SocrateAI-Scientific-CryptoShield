@@ -1,10 +1,26 @@
 // Plan B [P1.2] — Zero-Dependency Fail-Closed JWT Policy & HMAC Guard (Node.js 20+ ESM)
-// Strictly separates verifyHmacJwt (HS384 >=48B / HS512 >=64B ONLY) from
-// validateAsymmetricJwtPolicyPrecheck (ES384 / PS384 ONLY) to eliminate algorithm confusion.
+// Strictly separates verifyHmacJwt (HS384 >=48B / HS512 >=64B; single issuer = single verifier ONLY) from
+// validateAsymmetricJwtPolicyPrecheck (every cross-service token) to eliminate algorithm confusion.
+// The asymmetric allowlist is configurable and STAGED so a migration never causes an outage:
+//   "migrate" (default): target algs + legacy ES256/RS256/PS256/EdDSA (accepted, reported as legacyAlg);
+//   "target": ES384/PS384/ES512/PS512 (+ ML-DSA names if your JOSE library implements them); "pqc-only": ML-DSA.
+// Select with { stage } or { allowedAlgs }, or PLANB_JWT_STAGE. Recommended order: ES384 -> PS384 -> ML-DSA.
 import crypto from "node:crypto";
 
 export const ALLOWED_HMAC_ALGS = new Set(["HS384", "HS512"]);
-export const ALLOWED_ASYMMETRIC_ALGS = new Set(["ES384", "PS384"]);
+export const TARGET_ASYMMETRIC_ALGS = new Set(["ES384", "PS384", "ES512", "PS512"]);
+// IETF JOSE/COSE ML-DSA draft names; accept only if your signature library implements them.
+export const PQC_ASYMMETRIC_ALGS = new Set(["ML-DSA-44", "ML-DSA-65", "ML-DSA-87"]);
+export const LEGACY_ASYMMETRIC_ALGS = new Set(["ES256", "RS256", "PS256", "EdDSA"]);
+export const KNOWN_ASYMMETRIC_ALGS = new Set([...TARGET_ASYMMETRIC_ALGS, ...PQC_ASYMMETRIC_ALGS, ...LEGACY_ASYMMETRIC_ALGS]);
+export const ASYMMETRIC_STAGES = {
+  migrate: KNOWN_ASYMMETRIC_ALGS,
+  target: new Set([...TARGET_ASYMMETRIC_ALGS, ...PQC_ASYMMETRIC_ALGS]),
+  "pqc-only": PQC_ASYMMETRIC_ALGS,
+};
+export const DEFAULT_STAGE = "migrate";
+// Backward-compatible name: the end-state classical set.
+export const ALLOWED_ASYMMETRIC_ALGS = TARGET_ASYMMETRIC_ALGS;
 export const MAX_TTL_SECONDS = 900;
 export const CLOCK_SKEW_SECONDS = 60;
 const B64URL_RE = /^[A-Za-z0-9_-]+$/;
@@ -80,15 +96,34 @@ export function verifyHmacJwt(token, { expectedIss, expectedAud, hmacSecret, now
   return { alg, header, claims, verifiedHmac: true };
 }
 
-export function validateAsymmetricJwtPolicyPrecheck(token, { expectedIss, expectedAud, nowSec } = {}) {
+export function resolveAsymmetricAllowlist({ stage, allowedAlgs } = {}) {
+  if (allowedAlgs !== undefined) {
+    const algs = new Set(allowedAlgs);
+    const unknown = [...algs].filter((a) => !KNOWN_ASYMMETRIC_ALGS.has(a));
+    if (algs.size === 0 || unknown.length > 0) {
+      throw new Error(`allowedAlgs must be a non-empty subset of ${[...KNOWN_ASYMMETRIC_ALGS].join(",")}`);
+    }
+    return { stage: "custom", allowlist: algs };
+  }
+  const chosen = stage ?? process.env.PLANB_JWT_STAGE ?? DEFAULT_STAGE;
+  if (!Object.prototype.hasOwnProperty.call(ASYMMETRIC_STAGES, chosen)) {
+    throw new Error(`Unknown JWT migration stage '${chosen}'`);
+  }
+  return { stage: chosen, allowlist: ASYMMETRIC_STAGES[chosen] };
+}
+
+export function validateAsymmetricJwtPolicyPrecheck(token, { expectedIss, expectedAud, nowSec, stage, allowedAlgs } = {}) {
+  const resolved = resolveAsymmetricAllowlist({ stage, allowedAlgs });
   const { alg, header, claims } = validateStructureAndClaims(
-    token, ALLOWED_ASYMMETRIC_ALGS, expectedIss, expectedAud, nowSec
+    token, resolved.allowlist, expectedIss, expectedAud, nowSec
   );
   return {
     alg,
     header,
     claims,
+    stage: resolved.stage,
+    legacyAlg: LEGACY_ASYMMETRIC_ALGS.has(alg),
     signatureVerified: false,
-    note: "Pre-check only; pass to verified ES384/PS384 cryptographic verifier before trusting claims.",
+    note: "Pre-check only; pass to a verified asymmetric JWS library before trusting claims.",
   };
 }
