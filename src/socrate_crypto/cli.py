@@ -82,6 +82,17 @@ from .threat_feed import (
     strict_json_loads,
 )
 from .tls_pki_auditor import audit_config_directory, audit_pem_chain
+from .user_rex import (
+    ALLOWED_REX_CATEGORIES,
+    ALLOWED_REX_SEVERITIES,
+    DEFAULT_REX_BACKLOG_PATH,
+    build_default_rex_backlog,
+    load_rex_backlog,
+    resolve_rex_item,
+    save_rex_backlog,
+    submit_rex_item,
+    triage_rex_backlog,
+)
 
 
 def run_math_simulations() -> dict:
@@ -407,6 +418,26 @@ def main(argv: Optional[List[str]] = None) -> int:
     p_crowd.add_argument("--feed-hmac-env", help="Optional environment variable holding >=32-char HMAC-SHA384 feed verification/signing secret.")
     p_crowd.add_argument("--min-quorum", type=int, default=2, help="Minimum distinct anonymous shields required to promote a crowd alert (default: 2).")
     p_crowd.add_argument("--write-feed", action="store_true", help="Atomically write promoted quorum alerts into --into-feed.")
+
+    p_rex = sub.add_parser(
+        "rex",
+        help="User Return-of-Experience (REX) Feedback & Hourly Improvement Loop Triage (v2.3.0, zero-PII).",
+    )
+    p_rex.add_argument("--backlog", type=Path, default=DEFAULT_REX_BACKLOG_PATH, help="REX backlog JSON path (default: reports/user_rex_backlog.json).")
+    p_rex.add_argument("--triage", action="store_true", help="Show deterministic priority-ranked OPEN REX items for the hourly loop.")
+    p_rex.add_argument("--list", action="store_true", help="List all REX items (OPEN + RESOLVED).")
+    p_rex.add_argument("--submit", action="store_true", help="Submit a new zero-PII user Return-of-Experience item.")
+    p_rex.add_argument("--category", choices=list(ALLOWED_REX_CATEGORIES), help="REX category for --submit.")
+    p_rex.add_argument("--severity", choices=list(ALLOWED_REX_SEVERITIES), default="MEDIUM", help="REX severity for --submit (default: MEDIUM).")
+    p_rex.add_argument("--title", help="Short zero-PII REX title (<= 140 chars).")
+    p_rex.add_argument("--summary", help="Zero-PII operational REX summary (<= 600 chars).")
+    p_rex.add_argument("--environment", default="general-linux-docker", help="Non-PII environment descriptor (e.g. 'Docker / Debian / Nginx').")
+    p_rex.add_argument("--workstream", default="B1-B6", help="Target Plan B workstream (default: B1-B6).")
+    p_rex.add_argument("--resolve", help="Mark an existing REX-### item as RESOLVED.")
+    p_rex.add_argument("--resolution-note", help="Audit resolution note for --resolve (<= 400 chars, zero-PII).")
+    p_rex.add_argument("--release-tag", default="", help="Release tag closing the REX item (optional).")
+    p_rex.add_argument("--export-default", type=Path, help="Write the seeded default SHA-256-sealed REX backlog JSON to a file.")
+    p_rex.add_argument("--json", action="store_true", help="Output machine-readable JSON.")
 
     args = parser.parse_args(argv)
 
@@ -825,6 +856,50 @@ def main(argv: Optional[List[str]] = None) -> int:
         finally:
             if hmac_buf is not None:
                 hmac_buf.wipe()
+
+    if args.command == "rex":
+        try:
+            if args.export_default is not None:
+                sealed = save_rex_backlog(build_default_rex_backlog(), args.export_default)
+                print(json.dumps({"exported": str(args.export_default), "items": len(sealed["items"]), "integrity_sha256": sealed["integrity_sha256"]}, indent=2))
+                return 0
+            backlog = load_rex_backlog(args.backlog)
+            if args.submit:
+                if not args.category or not args.title or not args.summary:
+                    parser.error("--submit requires --category, --title, and --summary")
+                updated, item, dedup = submit_rex_item(
+                    backlog,
+                    category=args.category,
+                    severity=args.severity,
+                    title=args.title,
+                    summary=args.summary,
+                    environment=args.environment,
+                    target_workstream=args.workstream,
+                )
+                saved = save_rex_backlog(updated, args.backlog)
+                print(json.dumps({"submitted": True, "deduplicated": dedup, "item": item, "integrity_sha256": saved["integrity_sha256"]}, indent=2))
+                return 0
+            if args.resolve:
+                if not args.resolution_note:
+                    parser.error("--resolve requires --resolution-note")
+                updated, item = resolve_rex_item(
+                    backlog,
+                    rex_id=args.resolve,
+                    resolution_note=args.resolution_note,
+                    resolved_in_tag=args.release_tag,
+                )
+                saved = save_rex_backlog(updated, args.backlog)
+                print(json.dumps({"resolved": True, "item": item, "integrity_sha256": saved["integrity_sha256"]}, indent=2))
+                return 0
+            if args.list:
+                print(json.dumps(backlog, indent=2))
+                return 0
+            triaged = triage_rex_backlog(backlog)
+            print(json.dumps(triaged, indent=2))
+            return 0
+        except (OSError, ValueError, UnicodeDecodeError, json.JSONDecodeError) as exc:
+            print(json.dumps({"rex": "SocrateAI-User-REX", "error": str(exc)}, indent=2))
+            return 2
 
     return 2
 

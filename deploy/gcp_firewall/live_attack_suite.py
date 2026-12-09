@@ -12,14 +12,14 @@ from __future__ import annotations
 
 import argparse
 import concurrent.futures
+import http.client
 import json
+import math
 import socket
 import struct
 import subprocess
 import sys
 import time
-import urllib.error
-import urllib.request
 from pathlib import Path
 from typing import Any, Dict, List
 
@@ -36,14 +36,36 @@ from socrate_crypto.runux_policy import (  # noqa: E402
 )
 
 
-def fetch_json(host: str, port: int, path: str) -> tuple[int, str]:
-    url = f"http://{host}:{port}{path}"
-    req = urllib.request.Request(url, method="GET")
-    try:
-        with urllib.request.urlopen(req, timeout=5) as resp:
-            return resp.status, resp.read().decode("utf-8", errors="replace")
-    except urllib.error.HTTPError as e:
-        return e.code, e.read().decode("utf-8", errors="replace")
+_MAX_HEALTH_BODY_BYTES = 65536
+
+
+def fetch_json(host: str, port: int, path: str, retries: int = 3, timeout: float = 5.0) -> tuple[int, str]:
+    """GET a health/metrics endpoint via direct HTTPConnection (no redirects, 64 KiB cap, bounded retry — REX-001/H4)."""
+    if not isinstance(path, str) or not path.startswith("/") or "\r" in path or "\n" in path:
+        raise ValueError(f"Invalid HTTP request path: {path!r}")
+    if isinstance(timeout, bool) or not isinstance(timeout, (int, float)) or not math.isfinite(timeout):
+        raise ValueError(f"Invalid timeout: {timeout!r}")
+    clamped_timeout = max(0.5, min(30.0, float(timeout)))
+    attempts = max(1, min(5, int(retries)))
+    host_hdr = f"[{host}]:{port}" if ":" in host and not host.startswith("[") else f"{host}:{port}"
+    last_err: Exception | None = None
+    for attempt in range(attempts):
+        conn = http.client.HTTPConnection(host, port, timeout=clamped_timeout)
+        try:
+            conn.request("GET", path, headers={"Host": host_hdr, "Connection": "close"})
+            resp = conn.getresponse()
+            raw = resp.read(_MAX_HEALTH_BODY_BYTES + 1)
+            if len(raw) > _MAX_HEALTH_BODY_BYTES:
+                raise RuntimeError(f"Health/metrics response from {path} exceeded 64 KiB safety cap")
+            return resp.status, raw.decode("utf-8", errors="replace")
+        except (TimeoutError, socket.timeout, ConnectionResetError, OSError, http.client.HTTPException) as e:
+            last_err = e
+            if attempt + 1 < attempts:
+                time.sleep(0.35 * (attempt + 1))
+        finally:
+            conn.close()
+    assert last_err is not None
+    raise last_err
 
 
 def raw_tcp_probe(host: str, port: int, payload: bytes, timeout: float = 2.5) -> bytes:
