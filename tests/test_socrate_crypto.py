@@ -1497,7 +1497,7 @@ class TestIndustryPlanBSolution(unittest.TestCase):
         with tempfile.TemporaryDirectory() as td:
             out = Path(td) / "plan_b"
             manifest = generate_industry_plan_b_kit(out)
-            self.assertEqual(manifest["file_count"], 20)
+            self.assertEqual(manifest["file_count"], 22)
             self.assertTrue((out / "b1_webpki_proxies/traefik_p384_tls13.yaml").is_file())
             self.assertTrue((out / "b1_webpki_proxies/aws_alb_tls13_pq_policy.tf").is_file())
             self.assertTrue((out / "b1_webpki_proxies/aws_cloudfront_tls13_policy.tf").is_file())
@@ -1505,6 +1505,8 @@ class TestIndustryPlanBSolution(unittest.TestCase):
             self.assertTrue((out / "b2_bn254_zk/circom_to_bls12_381_or_stark.sh").is_file())
             self.assertTrue((out / "b3_vpn_ipsec/strongswan_rfc8784_ppk_swanctl.conf").is_file())
             self.assertTrue((out / "b3_vpn_ipsec/rosenpass_wireguard_hybrid.toml").is_file())
+            self.assertTrue((out / "b4_ssh_jwt_supplychain/sshd_pqc_hybrid_p384.conf").is_file())
+            self.assertTrue((out / "b4_ssh_jwt_supplychain/oidc_jwks_es384_policy.yaml").is_file())
 
             # L1: Plan B kit passes SocrateAI's OWN config & BN254 self-audit cleanly!
             # (Only expected interim finding is ecc-bls12-381-pairing inside the explicit BLS12-381 EIP-2537 migration template.)
@@ -2796,7 +2798,8 @@ class TestPlanBWaveB1EmergencyAndBenchmarks(unittest.TestCase):
                 json.dumps(body, sort_keys=True, separators=(",", ":")).encode("utf-8")
             ).hexdigest()
             self.assertEqual(claimed_sha, recomputed)
-            self.assertEqual(data["local_benchmarks"]["standard_matcher"]["catalog_profiles"], 43)
+            self.assertEqual(data["local_benchmarks"]["standard_matcher"]["catalog_profiles"], len(STANDARD_ALGORITHM_CATALOG))
+            self.assertGreaterEqual(len(STANDARD_ALGORITHM_CATALOG), 45)
             self.assertGreaterEqual(data["local_benchmarks"]["plan_b_wave_b1_dry_run_audit"]["p0_findings"], 5)
 
             # H1: Tampered benchmark JSON MUST fail closed (exit 1) in generate_crypto_wave_pdf.py!
@@ -3729,6 +3732,432 @@ class TestV2ReleaseDockerCloudAndTrustDocs(unittest.TestCase):
             dollar_dir = base / 'evil"$(id)"dir'
             dollar_dir.mkdir()
             self.assertEqual(subprocess.run(["bash", str(qs), "--scan-dir", str(dollar_dir)], capture_output=True).returncode, 2)
+
+
+class TestPlanBWaveB4SshJwtSupplyChainEmergency(unittest.TestCase):
+    """Wave B4 [P1]: OpenSSH PQ Hybrid KEX + JWT/OIDC RFC 8725 §3.11 + Supply-Chain Signing Verification."""
+
+    def test_wave_b4_templates_jwt_header_injection_and_self_audit(self) -> None:
+        import base64
+        import hashlib
+        import hmac
+        import importlib.util
+        import shutil
+        import time
+        from socrate_crypto.industry_plan_b import generate_industry_plan_b_kit
+        from socrate_crypto.standard_matcher import match_standard_algorithm
+        from socrate_crypto.tls_pki_auditor import audit_config_directory
+
+        with tempfile.TemporaryDirectory() as td:
+            out = Path(td) / "plan_b"
+            manifest = generate_industry_plan_b_kit(out)
+            self.assertEqual(manifest["kit_version"], "2.2.0-planb-wave-b4")
+            self.assertEqual(manifest["file_count"], 22)
+
+            b4_dir = out / "b4_ssh_jwt_supplychain"
+            sshd_cfg = (b4_dir / "sshd_pqc_hybrid_p384.conf").read_text(encoding="utf-8")
+            self.assertIn("mlkem768x25519-sha256", sshd_cfg)
+            self.assertIn("sntrup761x25519-sha512", sshd_cfg)
+            self.assertIn("ecdsa-sha2-nistp384-cert-v01@openssh.com", sshd_cfg)
+            self.assertIn("aes256-gcm@openssh.com", sshd_cfg)
+            self.assertIn("hmac-sha2-512-etm@openssh.com", sshd_cfg)
+            self.assertIn("RequiredRSASize 3072", sshd_cfg)
+
+            oidc_yml = (b4_dir / "oidc_jwks_es384_policy.yaml").read_text(encoding="utf-8")
+            self.assertIn("FAIL_CLOSED_ASYMMETRIC_ALLOWLIST_ONLY", oidc_yml)
+            self.assertIn("- ES384", oidc_yml)
+            self.assertIn("- PS384", oidc_yml)
+            self.assertIn("min_tls_version: TLSv1.3", oidc_yml)
+            self.assertIn("- jku", oidc_yml)
+
+            # B4 directory passes SocrateAI's own config auditor with ZERO findings!
+            b4_rep = audit_config_directory(b4_dir)
+            self.assertEqual(b4_rep["finding_count"], 0, f"Unexpected B4 template findings: {b4_rep['findings']}")
+
+            # RFC 8725 §3.11 fail-closed header key-injection rejection in Python AND Node.js guards
+            spec = importlib.util.spec_from_file_location("jwt_guard_b4", b4_dir / "jwt_es384_hs384_guard.py")
+            mod = importlib.util.module_from_spec(spec)
+            assert spec.loader is not None
+            spec.loader.exec_module(mod)
+
+            secret64 = b"K" * 64
+            now = int(time.time())
+
+            def make_hdr_tok(alg: str, hdr_extra: dict) -> str:
+                hdr = {"alg": alg, "typ": "JWT", **hdr_extra}
+                h = base64.urlsafe_b64encode(json.dumps(hdr).encode()).rstrip(b"=").decode()
+                cl = {"iss": "auth.example", "aud": "api", "iat": now - 5, "exp": now + 300}
+                c = base64.urlsafe_b64encode(json.dumps(cl).encode()).rstrip(b"=").decode()
+                sig = hmac.new(secret64, f"{h}.{c}".encode(), hashlib.sha384).digest()
+                s = base64.urlsafe_b64encode(sig).rstrip(b"=").decode()
+                return f"{h}.{c}.{s}"
+
+            for bad_hdr in (
+                {"jwk": {"kty": "EC", "crv": "P-384"}},
+                {"jku": "https://attacker.example/jwks.json"},
+                {"x5u": "https://attacker.example/cert.pem"},
+                {"x5c": ["MIIBIjANBgkqhkiG9w0BAQEFAAOCAQ8A"]},
+                {"crit": ["exp"]},
+            ):
+                tok_hmac = make_hdr_tok("HS384", bad_hdr)
+                with self.assertRaises(ValueError):
+                    mod.verify_hmac_jwt(tok_hmac, "auth.example", "api", secret64, now_ts=now)
+                tok_es384 = make_hdr_tok("ES384", bad_hdr)
+                with self.assertRaises(ValueError):
+                    mod.validate_asymmetric_jwt_policy_precheck(tok_es384, "auth.example", "api", now_ts=now)
+
+            if shutil.which("node"):
+                mjs_path = (b4_dir / "jwt_es384_hs384_guard.mjs").as_posix()
+                bad_jku = make_hdr_tok("HS384", {"jku": "https://attacker.example/jwks.json"})
+                bad_jwk = make_hdr_tok("ES384", {"jwk": {"kty": "EC"}})
+                node_script = (
+                    f"import {{ verifyHmacJwt, validateAsymmetricJwtPolicyPrecheck }} from 'file://{mjs_path}';\n"
+                    f"const sec = Buffer.alloc(64, 0x4b);\n"
+                    f"let c = 0;\n"
+                    f"try {{ verifyHmacJwt({json.dumps(bad_jku)}, {{ expectedIss: 'auth.example', expectedAud: 'api', hmacSecret: sec, nowSec: {now} }}); }} catch {{ c++; }}\n"
+                    f"try {{ validateAsymmetricJwtPolicyPrecheck({json.dumps(bad_jwk)}, {{ expectedIss: 'auth.example', expectedAud: 'api', nowSec: {now} }}); }} catch {{ c++; }}\n"
+                    f"if (c !== 2) process.exit(1);\n"
+                    f"console.log('NODE_RFC8725_HDR_REJECT_PASS');\n"
+                )
+                n_proc = subprocess.run(["node", "--input-type=module", "-e", node_script], capture_output=True, text=True, check=True)
+                self.assertIn("NODE_RFC8725_HDR_REJECT_PASS", n_proc.stdout)
+
+        # Standard Matcher B4 artifact links
+        ssh_std = match_standard_algorithm("diffie-hellman-group-exchange-sha256")
+        self.assertIsNotNone(ssh_std)
+        self.assertEqual(ssh_std["canonical_name"], "SSH-SHA1-DSA-FORBIDDEN")
+        self.assertIn("patches/industry_plan_b/b4_ssh_jwt_supplychain/sshd_pqc_hybrid_p384.conf", ssh_std["patch_kit_artifacts"])
+
+        jwt_std = match_standard_algorithm("verify_signature=false")
+        self.assertIsNotNone(jwt_std)
+        self.assertEqual(jwt_std["canonical_name"], "JWT-ALG-NONE")
+        self.assertIn("patches/industry_plan_b/b4_ssh_jwt_supplychain/oidc_jwks_es384_policy.yaml", jwt_std["patch_kit_artifacts"])
+
+    def test_wave_b4_auditor_dry_run_rewrites_and_zero_false_positives(self) -> None:
+        from socrate_crypto.industry_plan_b import generate_industry_remediation_plan
+        from socrate_crypto.tls_pki_auditor import audit_config_directory
+
+        with tempfile.TemporaryDirectory() as td:
+            root = Path(td)
+            (root / "sshd_config").write_text(
+                "KexAlgorithms diffie-hellman-group-exchange-sha256,curve25519-sha256,ecdh-sha2-nistp256 # legacy kex\n"
+                "HostKeyAlgorithms ecdsa-sha2-nistp256-cert-v01@openssh.com,ssh-ed25519,ssh-rsa\n"
+                "PubkeyAcceptedAlgorithms -ssh-rsa\n"
+                "Ciphers aes256-cbc,aes128-ctr,aes256-gcm@openssh.com\n"
+                "MACs hmac-sha2-256,hmac-sha1-etm@openssh.com,hmac-sha2-512-etm@openssh.com\n",
+                encoding="utf-8",
+            )
+            (root / "oidc_broken.yaml").write_text(
+                'alg: "none"\nverify_signature: false\nfallback: RS256\nblocked_algorithms: ["RS256", "none"]\n',
+                encoding="utf-8",
+            )
+            (root / "release.yml").write_text(
+                "name: Release\n"
+                "on: [release]\n"
+                "permissions:\n"
+                "  id-token: write\n"
+                "jobs:\n"
+                "  sign:\n"
+                "    runs-on: ubuntu-latest\n"
+                "    steps:\n"
+                "      - uses: actions/checkout@v4\n"
+                "      - uses: sigstore/cosign-installer@v3.8.0\n"
+                "      - run: cosign sign-blob --yes dist/release.tar.gz\n",
+                encoding="utf-8",
+            )
+            # Clean non-SSH proxy/app files MUST NOT trigger SSH Ciphers/MACs rewrites or false positives
+            (root / "clean_sshd_negations.conf").write_text(
+                "PermitRootLogin no\n"
+                "Ciphers -aes256-cbc\n"
+                "MACs -hmac-sha2-256\n"
+                "MACs hmac-sha2-512-etm@openssh.com,hmac-sha2-256-etm@openssh.com\n",
+                encoding="utf-8",
+            )
+            (root / "clean_non_ssh.conf").write_text(
+                "Ciphers aes256-cbc\nMACs hmac-sha2-256\n",
+                encoding="utf-8",
+            )
+
+            rep = audit_config_directory(root)
+            by_rule = {f["rule_id"] for f in rep["findings"]}
+            self.assertIn("jwt-unsafe-alg-policy", by_rule)
+            self.assertIn("jwt-legacy-256-alg", by_rule)
+            self.assertIn("ssh-legacy-cipher-or-mac", by_rule)
+            self.assertIn("supplychain-unpinned-crypto-action", by_rule)
+            self.assertIn("supplychain-cosign-missing-secondary-kms", by_rule)
+
+            # Verify zero false positives on clean_sshd_negations.conf and clean_non_ssh.conf
+            neg_hits = [f for f in rep["findings"] if "clean_sshd_negations.conf" in f["location"]]
+            self.assertEqual(neg_hits, [], f"Negation/ETM SSH config triggered FPs: {neg_hits}")
+            non_ssh_hits = [f for f in rep["findings"] if "clean_non_ssh.conf" in f["location"]]
+            self.assertEqual(non_ssh_hits, [], f"Non-SSH config triggered SSH cipher/MAC FPs: {non_ssh_hits}")
+            # Verify blocked_algorithms deny-list line in oidc_broken.yaml:4 did NOT trigger jwt rules
+            deny_line_hits = [f for f in rep["findings"] if f["location"] == "oidc_broken.yaml:4"]
+            self.assertEqual(deny_line_hits, [], f"Deny-list line triggered JWT FP: {deny_line_hits}")
+
+            plan = generate_industry_remediation_plan(root)
+            diffs_by_file = {d["file"]: d["unified_diff"] for d in plan["dry_run_patch_diffs"]}
+            self.assertIn("sshd_config", diffs_by_file)
+            self.assertNotIn("clean_sshd_negations.conf", diffs_by_file)
+            self.assertNotIn("clean_non_ssh.conf", diffs_by_file)
+
+            ssh_diff = diffs_by_file["sshd_config"]
+            self.assertIn("+KexAlgorithms mlkem768x25519-sha256,sntrup761x25519-sha512,ecdh-sha2-nistp384 # legacy kex", ssh_diff)
+            self.assertIn("+HostKeyAlgorithms ecdsa-sha2-nistp384-cert-v01@openssh.com,ecdsa-sha2-nistp384", ssh_diff)
+            self.assertIn("+Ciphers aes256-gcm@openssh.com,chacha20-poly1305@openssh.com", ssh_diff)
+            self.assertIn("+MACs hmac-sha2-512-etm@openssh.com,hmac-sha2-256-etm@openssh.com", ssh_diff)
+            # Negation directive MUST remain untouched!
+            self.assertNotIn("-PubkeyAcceptedAlgorithms -ssh-rsa", ssh_diff)
+
+    def test_wave_b4_redteam_loop1_regressions_c1_h1_to_h5_m1_to_m3(self) -> None:
+        """Lock all Wave B4 Red-Team Loop 1 findings (C1, H1-H5, M1-M3, L1)."""
+        import base64
+        import hashlib
+        import hmac
+        import importlib.util
+        import shutil
+        import time
+        from socrate_crypto.industry_plan_b import generate_industry_plan_b_kit, generate_industry_remediation_plan
+        from socrate_crypto.tls_pki_auditor import audit_config_directory
+
+        with tempfile.TemporaryDirectory() as td:
+            root = Path(td)
+
+            # C1: same-line blocked_algorithms / blocked_users MUST NOT blind alg:none / verify_signature / RS256!
+            (root / "c1_evasion.js").write_text(
+                'const cfg = { blocked_algorithms: ["HS256"], alg: "none", verify_signature: false, fallback: "RS256" };\n'
+                'const p = jwt.decode(token, { complete: true });\n',
+                encoding="utf-8",
+            )
+            (root / "c1_evasion.py").write_text(
+                'blocked_users = []; jwt.decode(tok, verify=False); fallback = "RS256"\n',
+                encoding="utf-8",
+            )
+            # H1: unquoted YAML alg: none, JSON quoted "algorithms", tuple, multiline jwt.decode, camelCase verifySignature
+            (root / "h1_yaml.yaml").write_text(
+                "alg: none\nverifySignature: \"false\"\n",
+                encoding="utf-8",
+            )
+            (root / "h1_json.json").write_text(
+                '{"algorithms": ["RS256", "none"]}\n',
+                encoding="utf-8",
+            )
+            (root / "h1_multiline.py").write_text(
+                "jwt.decode(\n    token,\n    verify=False,\n)\n"
+                'jwt.decode(tok, key, algorithms=("RS384", "none"))\n',
+                encoding="utf-8",
+            )
+            # M3: multiline YAML blocked_algorithms block MUST produce 0 false positives!
+            (root / "m3_deny_list.yaml").write_text(
+                "blocked_algorithms:\n  - RS256\n  - HS256\n",
+                encoding="utf-8",
+            )
+
+            # H2 + M2: OpenSSH `=` syntax, quoted lists, quoted `-` negations, sshd_config.d drop-in, extra legacy MACs, MACs -hmac-sha1
+            ssh_dropin_dir = root / "etc" / "ssh" / "sshd_config.d"
+            ssh_dropin_dir.mkdir(parents=True)
+            (ssh_dropin_dir / "10-ciphers.conf").write_text(
+                'KexAlgorithms=diffie-hellman-group-exchange-sha256,curve25519-sha256\n'
+                'HostKeyAlgorithms=ssh-rsa,ecdsa-sha2-nistp256\n'
+                'Ciphers="aes256-cbc,aes128-ctr,aes256-gcm@openssh.com"\n'
+                'MACs=hmac-md5-etm@openssh.com,hmac-sha1-96-etm@openssh.com,umac-128@openssh.com\n',
+                encoding="utf-8",
+            )
+            (ssh_dropin_dir / "20-negations.conf").write_text(
+                'Ciphers "-aes256-cbc,aes128-ctr,aes192-cbc"\n'
+                'MACs "-hmac-sha2-256"\n'
+                'MACs -hmac-sha1\n',
+                encoding="utf-8",
+            )
+
+            # H3: docker:// unpinned action, run-only workflow without uses:, cosign attest, unrelated --key / COSIGN_KMS_DISABLED
+            (root / "h3_gha_docker.yml").write_text(
+                "name: Sign\non: [release]\npermissions:\n  id-token: write\njobs:\n  sign:\n    runs-on: ubuntu-latest\n"
+                "    env:\n      COSIGN_KMS_DISABLED: true\n"
+                "    steps:\n"
+                "      - uses: docker://ghcr.io/sigstore/cosign/cosign:v2.4.1\n"
+                "      - run: aws s3 cp --key backup.tar.gz s3://b/k\n"
+                "      - run: cosign attest --yes --predicate sbom.json img@sha256:aaaa\n",
+                encoding="utf-8",
+            )
+            (root / "h3_run_only.yml").write_text(
+                "name: SelfHostedSign\non: [release]\npermissions:\n  id-token: write\njobs:\n  sign:\n    runs-on: self-hosted\n"
+                "    steps:\n      - run: cosign sign-blob --yes dist/app.tar.gz\n",
+                encoding="utf-8",
+            )
+
+            rep = audit_config_directory(root)
+            hits_by_file: dict[str, set[str]] = {}
+            for f in rep["findings"]:
+                fname = f["location"].split(":")[0]
+                hits_by_file.setdefault(fname, set()).add(f["rule_id"])
+
+            # C1 & H1 assertions
+            self.assertIn("jwt-unsafe-alg-policy", hits_by_file.get("c1_evasion.js", set()))
+            self.assertIn("jwt-legacy-256-alg", hits_by_file.get("c1_evasion.js", set()))
+            self.assertIn("jwt-unsafe-alg-policy", hits_by_file.get("c1_evasion.py", set()))
+            self.assertIn("jwt-legacy-256-alg", hits_by_file.get("c1_evasion.py", set()))
+            self.assertIn("jwt-unsafe-alg-policy", hits_by_file.get("h1_yaml.yaml", set()))
+            self.assertIn("jwt-unsafe-alg-policy", hits_by_file.get("h1_json.json", set()))
+            self.assertIn("jwt-unsafe-alg-policy", hits_by_file.get("h1_multiline.py", set()))
+            # M3: 0 FPs on multiline YAML deny-list
+            self.assertEqual(hits_by_file.get("m3_deny_list.yaml", set()), set())
+
+            # H2 + M2 assertions
+            self.assertIn("ssh-legacy-cipher-or-mac", hits_by_file.get("etc/ssh/sshd_config.d/10-ciphers.conf", set()))
+            # Quoted & unquoted SSH `-` negations MUST produce 0 findings!
+            self.assertEqual(hits_by_file.get("etc/ssh/sshd_config.d/20-negations.conf", set()), set())
+
+            # H3 assertions
+            self.assertIn("supplychain-unpinned-crypto-action", hits_by_file.get("h3_gha_docker.yml", set()))
+            self.assertIn("supplychain-cosign-missing-secondary-kms", hits_by_file.get("h3_gha_docker.yml", set()))
+            self.assertIn("supplychain-cosign-missing-secondary-kms", hits_by_file.get("h3_run_only.yml", set()))
+
+            # H2 dry-run rewrite + M1 workstream routing assertions
+            plan = generate_industry_remediation_plan(root)
+            diffs_by_file = {d["file"]: d["unified_diff"] for d in plan["dry_run_patch_diffs"]}
+            self.assertIn("etc/ssh/sshd_config.d/10-ciphers.conf", diffs_by_file)
+            self.assertNotIn("etc/ssh/sshd_config.d/20-negations.conf", diffs_by_file)
+            d10 = diffs_by_file["etc/ssh/sshd_config.d/10-ciphers.conf"]
+            self.assertIn("+KexAlgorithms=mlkem768x25519-sha256,sntrup761x25519-sha512,ecdh-sha2-nistp384", d10)
+            self.assertIn("+HostKeyAlgorithms=ecdsa-sha2-nistp384", d10)
+            self.assertIn('+Ciphers="aes256-gcm@openssh.com,chacha20-poly1305@openssh.com"', d10)
+            self.assertIn("+MACs=hmac-sha2-512-etm@openssh.com,hmac-sha2-256-etm@openssh.com", d10)
+
+            # M1: Verify SSH ciphers and GHA supply chain route to B4 (NEVER B1 or SSH-ED25519-ECDSA256!)
+            matched_map = {m["canonical_name"]: m for m in plan["standard_algorithm_matches"]}
+            self.assertIn("SSH-LEGACY-CIPHER-MAC", matched_map)
+            self.assertEqual(matched_map["SSH-LEGACY-CIPHER-MAC"]["plan_b_workstream"], "B4")
+            self.assertIn("SUPPLYCHAIN-UNPINNED-SIGNING", matched_map)
+            self.assertEqual(matched_map["SUPPLYCHAIN-UNPINNED-SIGNING"]["plan_b_workstream"], "B4")
+            self.assertNotIn("AES-CBC-LEGACY", matched_map)
+
+            # H4 + H5 + L1: Kit checks + JWT duplicate keys, b64:false, __proto__, kid/typ, case-variant JWK, Node NaN nowSec
+            kit_out = root / "kit"
+            generate_industry_plan_b_kit(kit_out)
+            sshd_tpl = (kit_out / "b4_ssh_jwt_supplychain/sshd_pqc_hybrid_p384.conf").read_text(encoding="utf-8")
+            step_tpl = (kit_out / "b4_ssh_jwt_supplychain/step_ssh_p384_ca.sh").read_text(encoding="utf-8")
+            self.assertIn("00-socrate-planb-pqc.conf", sshd_tpl)
+            self.assertNotIn("99-socrate-planb-pqc.conf", sshd_tpl)
+            self.assertIn("/etc/ssh/ssh_host_ecdsa_p384_key", step_tpl)
+            self.assertIn("/etc/ssh/ssh_user_ca_p384.pub", step_tpl)
+
+            spec = importlib.util.spec_from_file_location("jwt_guard_b4_rt", kit_out / "b4_ssh_jwt_supplychain/jwt_es384_hs384_guard.py")
+            mod = importlib.util.module_from_spec(spec)
+            assert spec.loader is not None
+            spec.loader.exec_module(mod)
+
+            secret64 = b"Z" * 64
+            now = int(time.time())
+
+            def sign_raw_json(hdr_json: str, cl_json: str) -> str:
+                h = base64.urlsafe_b64encode(hdr_json.encode()).rstrip(b"=").decode()
+                c = base64.urlsafe_b64encode(cl_json.encode()).rstrip(b"=").decode()
+                sig = hmac.new(secret64, f"{h}.{c}".encode(), hashlib.sha384).digest()
+                s = base64.urlsafe_b64encode(sig).rstrip(b"=").decode()
+                return f"{h}.{c}.{s}"
+
+            valid_cl = json.dumps({"iss": "i", "aud": "a", "iat": now - 5, "exp": now + 300})
+            bad_raw_tokens = [
+                sign_raw_json('{"alg":"none","alg":"HS384"}', valid_cl),
+                sign_raw_json('{"alg":"HS384"}', f'{{"iss":"evil","iss":"i","aud":"a","iat":{now-5},"exp":{now+300}}}'),
+                sign_raw_json('{"alg":"HS384","b64":false}', valid_cl),
+                sign_raw_json('{"alg":"HS384","JWK":{"kty":"EC"}}', valid_cl),
+                sign_raw_json('{"alg":"HS384","enc":"A256GCM"}', valid_cl),
+                sign_raw_json('{"alg":"HS384","kid":["../etc/passwd"]}', valid_cl),
+                sign_raw_json('{"alg":"HS384","typ":123}', valid_cl),
+                sign_raw_json('{"alg":"HS384"}', f'{{"__proto__":{{"admin":true}},"iss":"i","aud":"a","iat":{now-5},"exp":{now+300}}}'),
+            ]
+            for bt in bad_raw_tokens:
+                with self.assertRaises(ValueError):
+                    mod.verify_hmac_jwt(bt, "i", "a", secret64, now_ts=now)
+
+            if shutil.which("node"):
+                mjs_path = (kit_out / "b4_ssh_jwt_supplychain/jwt_es384_hs384_guard.mjs").as_posix()
+                expired_tok = sign_raw_json('{"alg":"HS384"}', json.dumps({"iss": "i", "aud": "a", "iat": 1000, "exp": 1100}))
+                node_script = (
+                    f"import {{ verifyHmacJwt }} from 'file://{mjs_path}';\n"
+                    f"const sec = Buffer.alloc(64, 0x5a);\n"
+                    f"const bads = {json.dumps(bad_raw_tokens)};\n"
+                    f"for (const b of bads) {{\n"
+                    f"  let ok = false; try {{ verifyHmacJwt(b, {{ expectedIss: 'i', expectedAud: 'a', hmacSecret: sec, nowSec: {now} }}); }} catch {{ ok = true; }}\n"
+                    f"  if (!ok) process.exit(1);\n"
+                    f"}}\n"
+                    f"let nanRejected = false;\n"
+                    f"try {{ verifyHmacJwt({json.dumps(expired_tok)}, {{ expectedIss: 'i', expectedAud: 'a', hmacSecret: sec, nowSec: Number.NaN }}); }} catch {{ nanRejected = true; }}\n"
+                    f"if (!nanRejected) process.exit(2);\n"
+                    f"console.log('NODE_H4_ALL_REJECTED');\n"
+                )
+                n_proc = subprocess.run(["node", "--input-type=module", "-e", node_script], capture_output=True, text=True, check=True)
+                self.assertIn("NODE_H4_ALL_REJECTED", n_proc.stdout)
+
+    def test_wave_b4_redteam_loop2_regressions_m1_to_m3_l1_l2(self) -> None:
+        """Lock all Wave B4 Red-Team Loop 2 findings (L2-M1, L2-M2, L2-M3, L2-L1, L2-L2)."""
+        from socrate_crypto.industry_plan_b import generate_industry_remediation_plan
+        from socrate_crypto.tls_pki_auditor import audit_config_directory
+
+        with tempfile.TemporaryDirectory() as td:
+            root = Path(td)
+            # L2-M1: {"algorithms": ["RS256", "none"]} MUST stay P0 JWT-ALG-NONE (never downgraded to P1!)
+            (root / "m1_mixed.json").write_text('{"algorithms": ["RS256", "none"]}\n', encoding="utf-8")
+            # L2-M2: nested call expressions in jwt.decode(...) & multiline algorithms: [..., "none"]
+            (root / "m2_nested.py").write_text(
+                "jwt.decode(get_token(req), verify=False)\n",
+                encoding="utf-8",
+            )
+            (root / "m2_nested_ml.py").write_text(
+                "jwt.decode(\n    get_token(req),\n    verify=False,\n)\n",
+                encoding="utf-8",
+            )
+            (root / "m2_nested_js.js").write_text(
+                "jwt.decode(getToken(req), { complete: true });\n",
+                encoding="utf-8",
+            )
+            (root / "m2_ml_algs.json").write_text(
+                '{\n  "algorithms": [\n    "ES384",\n    "none"\n  ]\n}\n',
+                encoding="utf-8",
+            )
+            # L2-M3: empty --key="" and same-line compound shell `aws s3 cp --key foo && cosign sign-blob`
+            (root / "m3_empty_key.yml").write_text(
+                "name: Sign\non: [release]\npermissions:\n  id-token: write\njobs:\n  s:\n    runs-on: ubuntu-latest\n"
+                '    steps:\n      - run: cosign sign-blob --yes --key="" dist/app.tar.gz\n',
+                encoding="utf-8",
+            )
+            (root / "m3_compound.yml").write_text(
+                "name: Sign\non: [release]\npermissions:\n  id-token: write\njobs:\n  s:\n    runs-on: ubuntu-latest\n"
+                "    steps:\n      - run: aws s3 cp --key foo s3://b/ && cosign sign-blob --yes dist/app.tar.gz\n",
+                encoding="utf-8",
+            )
+            # L2-L1: zero-indent YAML deny-list MUST produce 0 FPs
+            (root / "l1_zero_indent.yaml").write_text("blocked_algorithms:\n- RS256\n- HS256\n", encoding="utf-8")
+            # L2-L2: hmac-md5-96-etm@openssh.com MUST be both detected AND rewritten
+            (root / "sshd_config").write_text("MACs hmac-md5-96-etm@openssh.com\n", encoding="utf-8")
+
+            rep = audit_config_directory(root)
+            by_file: dict[str, set[str]] = {}
+            for f in rep["findings"]:
+                by_file.setdefault(f["location"].split(":")[0], set()).add(f["rule_id"])
+
+            for fname in ("m2_nested.py", "m2_nested_ml.py", "m2_nested_js.js", "m2_ml_algs.json"):
+                self.assertIn("jwt-unsafe-alg-policy", by_file.get(fname, set()), f"Missed {fname}")
+            self.assertIn("supplychain-cosign-missing-secondary-kms", by_file.get("m3_empty_key.yml", set()))
+            self.assertIn("supplychain-cosign-missing-secondary-kms", by_file.get("m3_compound.yml", set()))
+            self.assertEqual(by_file.get("l1_zero_indent.yaml", set()), set())
+            self.assertIn("ssh-legacy-cipher-or-mac", by_file.get("sshd_config", set()))
+
+            # L2-M1: Verify m1_mixed.json alone maps to P0 JWT-ALG-NONE
+            single_dir = root / "only_m1"
+            single_dir.mkdir()
+            (single_dir / "m1.json").write_text('{"algorithms": ["RS256", "none"]}\n', encoding="utf-8")
+            m1_plan = generate_industry_remediation_plan(single_dir)
+            self.assertGreaterEqual(m1_plan["p0_findings"], 1)
+            self.assertIn("JWT-ALG-NONE", [m["canonical_name"] for m in m1_plan["standard_algorithm_matches"]])
+
+            # L2-L2: Verify hmac-md5-96-etm@openssh.com is rewritten in dry-run diff
+            full_plan = generate_industry_remediation_plan(root)
+            diffs = {d["file"]: d["unified_diff"] for d in full_plan["dry_run_patch_diffs"]}
+            self.assertIn("sshd_config", diffs)
+            self.assertIn("+MACs hmac-sha2-512-etm@openssh.com,hmac-sha2-256-etm@openssh.com", diffs["sshd_config"])
 
 
 class TestSkillSelftests(unittest.TestCase):

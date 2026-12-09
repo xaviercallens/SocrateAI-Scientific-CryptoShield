@@ -21,9 +21,27 @@ from typing import Any, Dict, FrozenSet, Optional, Tuple
 
 ALLOWED_HMAC_ALGS: FrozenSet[str] = frozenset({"HS384", "HS512"})
 ALLOWED_ASYMMETRIC_ALGS: FrozenSet[str] = frozenset({"ES384", "PS384"})
+FORBIDDEN_HEADER_PARAMS_LOWER: FrozenSet[str] = frozenset({"crit", "jwk", "jku", "x5u", "x5c", "b64", "enc", "zip"})
+FORBIDDEN_JSON_KEYS: FrozenSet[str] = frozenset({"__proto__", "constructor", "prototype"})
 MAX_TTL_SECONDS = 900
 CLOCK_SKEW_SECONDS = 60
 _B64URL_RE = re.compile(r"^[A-Za-z0-9_-]+$")
+
+
+def _json_loads_strict(raw_text: str) -> Any:
+    """Strictly parse JSON rejecting duplicate object keys and prototype-pollution keys at all depths."""
+
+    def _no_dupes_hook(pairs: Any) -> Dict[str, Any]:
+        obj: Dict[str, Any] = {}
+        for k, v in pairs:
+            if k in FORBIDDEN_JSON_KEYS:
+                raise ValueError(f"Forbidden JSON key '{k}' rejected fail-closed")
+            if k in obj:
+                raise ValueError(f"Duplicate JSON key '{k}' rejected fail-closed")
+            obj[k] = v
+        return obj
+
+    return json.loads(raw_text, object_pairs_hook=_no_dupes_hook)
 
 
 def _b64url_decode_strict(segment: str) -> bytes:
@@ -51,24 +69,36 @@ def _validate_structure_and_claims(
         raise ValueError("expected_iss must be a non-empty string")
     if not isinstance(expected_aud, str) or not expected_aud.strip():
         raise ValueError("expected_aud must be a non-empty string")
+    if now_ts is not None and (not isinstance(now_ts, int) or isinstance(now_ts, bool)):
+        raise ValueError("now_ts must be an integer timestamp")
 
     parts = token.split(".")
     if len(parts) != 3 or any(not p for p in parts):
         raise ValueError("Malformed compact JWS token")
 
-    header = json.loads(_b64url_decode_strict(parts[0]).decode("utf-8"))
-    claims = json.loads(_b64url_decode_strict(parts[1]).decode("utf-8"))
+    header = _json_loads_strict(_b64url_decode_strict(parts[0]).decode("utf-8"))
+    claims = _json_loads_strict(_b64url_decode_strict(parts[1]).decode("utf-8"))
     _ = _b64url_decode_strict(parts[2])
     if not isinstance(header, dict) or not isinstance(claims, dict):
         raise ValueError("JWT header and claims must be JSON objects")
 
+    for hdr_key in header:
+        if hdr_key.lower() in FORBIDDEN_HEADER_PARAMS_LOWER:
+            raise ValueError(f"Forbidden JWT header parameter '{hdr_key}' rejected fail-closed (RFC 8725 / RFC 7797)")
+    if "kid" in header:
+        kid = header["kid"]
+        if not isinstance(kid, str) or not kid.strip() or any(ord(ch) < 32 for ch in kid):
+            raise ValueError("JWT header 'kid' must be a non-empty printable string")
+    if "typ" in header:
+        typ = header["typ"]
+        if not isinstance(typ, str) or not typ.strip():
+            raise ValueError("JWT header 'typ' must be a non-empty string")
+
     alg = header.get("alg")
     if not isinstance(alg, str) or alg not in allowed_algs:
         raise ValueError(f"Disallowed JWT algorithm '{alg}'; required one of {sorted(allowed_algs)}")
-    if "crit" in header:
-        raise ValueError("Unsupported critical header extensions rejected fail-closed")
 
-    now = int(time.time()) if now_ts is None else int(now_ts)
+    now = int(time.time()) if now_ts is None else now_ts
     exp = claims.get("exp")
     iat = claims.get("iat")
     if not isinstance(exp, int) or isinstance(exp, bool) or not isinstance(iat, int) or isinstance(iat, bool):

@@ -311,6 +311,40 @@ def run_local_benchmarks(iterations: int = 200) -> Dict[str, Any]:
         **_summarize_ms(b3_times_ms),
     }
 
+    # 3D. Plan B Wave B4 SSH PQ Hybrid + JWT/OIDC + Supply-Chain Dry-Run Audit Benchmark
+    b4_times_ms: List[float] = []
+    last_b4_summary: Dict[str, Any] = {}
+    with tempfile.TemporaryDirectory(prefix="socrate_bench_b4_") as td4:
+        root_b4 = Path(td4)
+        (root_b4 / "sshd_config").write_text(
+            "KexAlgorithms diffie-hellman-group-exchange-sha256,curve25519-sha256\n"
+            "HostKeyAlgorithms ssh-rsa,ecdsa-sha2-nistp256\n"
+            "Ciphers aes256-cbc,aes128-ctr\n"
+            "MACs hmac-sha2-256,hmac-sha1-etm@openssh.com\n",
+            encoding="utf-8",
+        )
+        (root_b4 / "oidc_legacy.yaml").write_text(
+            'alg: "none"\nverify_signature: false\nfallback_alg: RS256\n',
+            encoding="utf-8",
+        )
+        (root_b4 / "release_sign.yml").write_text(
+            "name: Release\non: [release]\npermissions:\n  id-token: write\njobs:\n  sign:\n    runs-on: ubuntu-latest\n    steps:\n      - uses: sigstore/cosign-installer@v3\n      - run: cosign sign-blob --yes dist/app.tar.gz\n",
+            encoding="utf-8",
+        )
+        for _ in range(10):
+            t0 = time.perf_counter_ns()
+            b4_plan = generate_industry_remediation_plan(root_b4)
+            b4_times_ms.append((time.perf_counter_ns() - t0) / 1_000_000.0)
+            last_b4_summary = {
+                "total_findings": b4_plan["total_findings"],
+                "dry_run_patch_diffs_count": b4_plan["dry_run_patch_diffs_count"],
+                "matched_standards": [m["canonical_name"] for m in b4_plan["standard_algorithm_matches"]],
+            }
+    results["plan_b_wave_b4_ssh_jwt_supplychain_audit"] = {
+        **last_b4_summary,
+        **_summarize_ms(b4_times_ms),
+    }
+
     # 4. Rust `#![no_std]` `runux-crypto-fw` cargo test timing & exact count
     cargo_toml = ROOT / "patches" / "wave3" / "runux_kernel" / "Cargo.toml"
     cargo_bin = shutil.which("cargo") or (
@@ -729,6 +763,10 @@ def main(argv: Optional[List[str]] = None) -> int:
     b3_res = lb.get("plan_b_wave_b3_vpn_ipsec_audit")
     if not isinstance(b3_res, dict) or int(b3_res.get("total_findings", 0)) < 7 or int(b3_res.get("dry_run_patch_diffs_count", 0)) < 2:
         print("ERROR: Wave B3 VPN/IPsec local benchmark gate failed!", file=sys.stderr)
+        return 1
+    b4_res = lb.get("plan_b_wave_b4_ssh_jwt_supplychain_audit")
+    if not isinstance(b4_res, dict) or int(b4_res.get("total_findings", 0)) < 10 or int(b4_res.get("dry_run_patch_diffs_count", 0)) < 1:
+        print("ERROR: Wave B4 SSH/JWT/SupplyChain local benchmark gate failed!", file=sys.stderr)
         return 1
     rust_res = lb.get("rust_runux_crypto_fw_tests")
     if rust_res is not None and rust_res.get("passed") is False:

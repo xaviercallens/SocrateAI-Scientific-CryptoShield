@@ -1,7 +1,7 @@
 {
-  "kit_version": "2.1.0-planb-wave-b3",
+  "kit_version": "2.2.0-planb-wave-b4",
   "scope": "Plan B General Industry Quick-Win Non-PQC & Hybrid Protection Suite (Workstreams B1-B5)",
-  "epistemic_basis": "OFFICIAL_POLICY (Chrome 164 Mar 15 2027, NSA PP-26-4956, NIST IR 8547, RFC 8784, RFC 10024, EIP-2537)",
+  "epistemic_basis": "OFFICIAL_POLICY (Chrome 164 Mar 15 2027, NSA PP-26-4956, NIST IR 8547, RFC 8784, RFC 8725, RFC 10024, EIP-2537)",
   "workstreams": {
     "B1_P0_WebPKI_Proxies": [
       "Caddy",
@@ -26,8 +26,10 @@
       "WireGuard Coordinated PSK Rotator"
     ],
     "B4_P1_SSH_JWT_SupplyChain": [
-      "Python HS384/HS512/ES384 Guard",
-      "Node.js HS384/HS512/ES384 Guard",
+      "Python HS384/HS512/ES384 Guard (RFC 8725 \u00a73.11 header-injection reject)",
+      "Node.js HS384/HS512/ES384 Guard (RFC 8725 \u00a73.11 header-injection reject)",
+      "OpenSSH 9.9+/10.0+ ML-KEM-768 Hybrid KEX + P-384 Cert Drop-In",
+      "Fail-Closed OIDC / API Gateway ES384/PS384 JWKS Policy YAML",
       "step-ssh P-384 CA",
       "Cosign Fail-Closed Dual-Sign Workflow"
     ],
@@ -35,7 +37,7 @@
       "Offline Custody Sweep & Safe/EIP-7702 Planner (CLI industry-plan)"
     ]
   },
-  "file_count": 20,
+  "file_count": 22,
   "files": [
     "b1_webpki_proxies/Caddyfile.p384_tls13",
     "b1_webpki_proxies/apache_p384_tls13.conf",
@@ -56,6 +58,8 @@
     "b4_ssh_jwt_supplychain/cosign_dual_sign_workflow.yml",
     "b4_ssh_jwt_supplychain/jwt_es384_hs384_guard.mjs",
     "b4_ssh_jwt_supplychain/jwt_es384_hs384_guard.py",
+    "b4_ssh_jwt_supplychain/oidc_jwks_es384_policy.yaml",
+    "b4_ssh_jwt_supplychain/sshd_pqc_hybrid_p384.conf",
     "b4_ssh_jwt_supplychain/step_ssh_p384_ca.sh"
   ]
 }

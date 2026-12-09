@@ -1,0 +1,39 @@
+# Plan B [P1.2 / Wave B4] — Fail-Closed OIDC / API Gateway JWKS Policy (RFC 8725 / NSA PP-26-4956)
+# Strict asymmetric allowlist-only verification profile for Envoy JWT, Keycloak, Kong, Istio, and OIDC gateways.
+# Eliminates algorithm confusion, unauthenticated token bypass, shared-HMAC blast radius (Scenario #8),
+# and inline header key-injection (RFC 8725 §3.11). For single-trust-domain internal HMAC, use jwt_es384_hs384_guard.py.
+apiVersion: security.socrateai.io/v1alpha1
+kind: OidcJwksPolicy
+metadata:
+  name: enterprise-es384-fail-closed-jwks
+spec:
+  mode: FAIL_CLOSED_ASYMMETRIC_ALLOWLIST_ONLY
+  external_jwks_allowed_algorithms:
+    - ES384
+    - PS384
+  disallow_symmetric_hmac_on_external_jwks: true
+  min_rsa_modulus_bits: 3072
+  min_ec_curve: P-384
+  reject_unlisted_algorithms: true
+  reject_header_parameters:
+    - crit
+    - jwk
+    - jku
+    - x5u
+    - x5c
+  token_lifetime:
+    require_exp: true
+    require_iat: true
+    require_iss: true
+    require_aud: true
+    max_ttl_seconds: 900
+    max_clock_skew_seconds: 60
+  jwks_transport:
+    https_only: true
+    min_tls_version: TLSv1.3
+    allowed_tls_groups:
+      - X25519MLKEM768
+      - SecP384r1MLKEM1024
+      - secp384r1
+    cache_ttl_seconds: 300
+    max_keys_per_jwks: 16
