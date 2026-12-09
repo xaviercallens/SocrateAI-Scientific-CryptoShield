@@ -726,6 +726,19 @@ def _verify_lean_dir_zero_sorry(lean_dir: Path) -> Dict[str, Any]:
     lean_bin = shutil.which("lean") or str(Path.home() / ".elan/bin/lean")
     if not Path(lean_bin).exists():
         return {"passed": False, "reason": "lean binary not installed (fail-closed)", "files_checked": 0}
+    # Resolve the toolchain once up front: when elan has to fetch the pinned toolchain lazily, its
+    # download/progress output must not be mixed into (and fail) the first proof check.
+    try:
+        warm = subprocess.run([lean_bin, "--version"], capture_output=True, text=True, timeout=900)
+    except (OSError, subprocess.TimeoutExpired) as exc:
+        return {"passed": False, "reason": f"lean toolchain not usable (fail-closed): {exc}", "files_checked": 0}
+    if warm.returncode != 0:
+        return {
+            "passed": False,
+            "reason": "lean toolchain not usable (fail-closed)",
+            "files_checked": 0,
+            "lean_diagnostics": (warm.stdout + warm.stderr)[-2000:],
+        }
     for lf in lean_files:
         src_no_comments = _strip_lean_comments(lf.read_text(encoding="utf-8", errors="ignore"))
         if _LEAN_CUSTOM_AXIOM_RE.search(src_no_comments):
