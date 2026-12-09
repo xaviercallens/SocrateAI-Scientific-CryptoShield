@@ -1497,11 +1497,12 @@ class TestIndustryPlanBSolution(unittest.TestCase):
         with tempfile.TemporaryDirectory() as td:
             out = Path(td) / "plan_b"
             manifest = generate_industry_plan_b_kit(out)
-            self.assertEqual(manifest["file_count"], 17)
+            self.assertEqual(manifest["file_count"], 18)
             self.assertTrue((out / "b1_webpki_proxies/traefik_p384_tls13.yaml").is_file())
             self.assertTrue((out / "b1_webpki_proxies/aws_alb_tls13_pq_policy.tf").is_file())
             self.assertTrue((out / "b1_webpki_proxies/aws_cloudfront_tls13_policy.tf").is_file())
             self.assertTrue((out / "b1_webpki_proxies/openssl35_rfc10024_hybrid.cnf").is_file())
+            self.assertTrue((out / "b2_bn254_zk/circom_to_bls12_381_or_stark.sh").is_file())
 
             # L1: Plan B kit passes SocrateAI's OWN config & BN254 self-audit cleanly!
             # (Only expected interim finding is ecc-bls12-381-pairing inside the explicit BLS12-381 EIP-2537 migration template.)
@@ -1509,7 +1510,14 @@ class TestIndustryPlanBSolution(unittest.TestCase):
             bad = [
                 f for f in rep_all["findings"]
                 if f["severity"] in ("CRITICAL", "HIGH")
-                and not (f["rule_id"] == "ecc-bls12-381-pairing" and ("gnark_bls12_381_migration.go" in f["location"] or "manifest.json" in f["location"]))
+                and not (
+                    f["rule_id"] == "ecc-bls12-381-pairing"
+                    and (
+                        "gnark_bls12_381_migration.go" in f["location"]
+                        or "circom_to_bls12_381_or_stark.sh" in f["location"]
+                        or "manifest.json" in f["location"]
+                    )
+                )
             ]
             self.assertEqual(bad, [], f"Plan B kit triggered unexpected CRITICAL/HIGH self-audit findings: {bad}")
             bn_self = audit_bn254_directory(out / "b2_bn254_zk")
@@ -2852,6 +2860,194 @@ class TestPlanBWaveB1EmergencyAndBenchmarks(unittest.TestCase):
             evil_pages = pdf_mod._count_pdf_pages(evil_pdf)
             self.assertNotEqual(evil_pages, 999999)
             self.assertEqual(evil_pages, pdf_meta["pages"])
+
+
+class TestPlanBWaveB2Bn254Emergency(unittest.TestCase):
+    """Verify Wave B2 Emergency BN254/BN256/Arkworks/Halo2/snarkjs detection, Circom exit helper & B2 PDF meta."""
+
+    def test_wave_b2_multilang_bn254_ecosystem_detection_and_clean_controls(self) -> None:
+        from socrate_crypto.bn254_migration import audit_bn254_directory
+        from socrate_crypto.industry_plan_b import generate_industry_remediation_plan
+        from socrate_crypto.standard_matcher import match_standard_algorithm
+
+        # StandardMatcher recognizes Wave B2 ecosystem aliases (MEDIUM-2)
+        for tok in (
+            "ark_bn254", "ark-bn254", "bn256", "bn_256", "altbn128",
+            "py_ecc.bn128", "py_ecc.optimized_bn128",
+            "snarkjs-groth16", "snarkjs.groth16", "snarkjs.plonk", "snarkjs.fflonk",
+        ):
+            m = match_standard_algorithm(tok)
+            self.assertIsNotNone(m, f"Expected BN254 match for {tok}")
+            self.assertEqual(m["canonical_name"], "BN254")
+            self.assertEqual(m["plan_b_workstream"], "B2")
+            self.assertEqual(m["priority"], "P0")
+
+        with tempfile.TemporaryDirectory() as td:
+            d = Path(td)
+            (d / "prover.rs").write_text(
+                "// comment mentioning bn254 should be stripped\n"
+                "use ark_bn254::Bn254;\n"
+                "use halo2curves::bn256::Fr;\n",
+                encoding="utf-8",
+            )
+            (d / "verify.go").write_text('import "github.com/ethereum/go-ethereum/crypto/bn256"\n', encoding="utf-8")
+            (d / "prove.js").write_text(
+                'const { groth16 } = require("snarkjs");\n'
+                "const out = await snarkjs.fflonk.fullProve(inObj, wasm, zkey);\n",
+                encoding="utf-8",
+            )
+            (d / "check.py").write_text("from py_ecc.optimized_bn128 import pairing\n", encoding="utf-8")
+            (d / "ZokratesVerifier.sol").write_text(
+                "contract Z {\n"
+                "  function v() external view returns (bool) { return Pairing.pairingProd3(a,b,c,d,e,f); }\n"
+                "  function verify_bn254_proof() external pure returns (uint256) { return 1; }\n"
+                "}\n",
+                encoding="utf-8",
+            )
+            (d / "circuit.circom").write_text("pragma circom 2.1.6;\ntemplate T() {}\n", encoding="utf-8")
+            rep = audit_bn254_directory(d)
+            self.assertTrue(rep["bn254_exposed"])
+            rule_ids = {f["rule_id"] for f in rep["findings"]}
+            self.assertIn("bn254-curve-identifier", rule_ids)
+            self.assertIn("bn254-zk-toolchain-default", rule_ids)
+            self.assertGreaterEqual(rep["finding_count"], 8)
+            # LOW-1: py_ecc.optimized_bn128 is NOT double-counted inside bn254_migration
+            py_hits = [f for f in rep["findings"] if f["location"].startswith("check.py:")]
+            self.assertEqual(len(py_hits), 1)
+
+            plan = generate_industry_remediation_plan(d)
+            b2_ws = next(w for w in plan["workstreams"] if w["workstream"] == "B2")
+            self.assertEqual(b2_ws["priority"], "P0")
+            self.assertGreaterEqual(b2_ws["p0_findings"], 8)
+
+        # Clean control (MEDIUM-1): EIP-2537 BLS12-381 Pairing library & migrated snarkjs BLS12-381 -> ZERO BN254 false positives!
+        with tempfile.TemporaryDirectory() as td_clean:
+            dc = Path(td_clean)
+            (dc / "CleanBls.sol").write_text(
+                "library Pairing { function pairing() external view returns (bool ok) { assembly { ok := staticcall(gas(), 0x0f, 0, 384, 0, 32) } } }\n"
+                "contract C { function f() external view returns (bool) { return Pairing.pairing(); } }\n",
+                encoding="utf-8",
+            )
+            (dc / "migrated_snarkjs.js").write_text(
+                'const { groth16 } = require("snarkjs");\n'
+                'const out = await groth16.fullProve(inp, wasm, "bls12381.zkey");\n',
+                encoding="utf-8",
+            )
+            rep_c = audit_bn254_directory(dc)
+            self.assertFalse(rep_c["bn254_exposed"], f"False positive on clean BLS12-381 migration: {rep_c['findings']}")
+            self.assertTrue(rep_c["eip2537_bls12_381_detected"])
+
+        # LOOP2-HIGH-1: Standard 0x0f nibble bitmasks MUST NOT suppress Circom / snarkjs / Pairing BN254 findings!
+        with tempfile.TemporaryDirectory() as td_nib:
+            dn = Path(td_nib)
+            (dn / "nibble.circom").write_text("pragma circom 2.1.6;\ntemplate M() { b <-- a & 0x0f; }\n", encoding="utf-8")
+            (dn / "nibble.js").write_text("const MASK = 0x0f;\nconst r = await snarkjs.groth16.fullProve(i, w, z);\n", encoding="utf-8")
+            (dn / "Nibble.sol").write_text(
+                "contract V { function f(uint8 x) external view returns (bool) { uint8 m = x & 0x0f; return m > 0 && Pairing.pairingProd4(a,b,c,d,e,f,g,h); } }\n",
+                encoding="utf-8",
+            )
+            rep_n = audit_bn254_directory(dn)
+            self.assertTrue(rep_n["bn254_exposed"])
+            self.assertEqual(rep_n["finding_count"], 3, f"Expected all 3 nibble-masked BN254 files caught: {rep_n['findings']}")
+
+    def test_circom_exit_helper_script_hardening_and_wave_b2_meta_pdf(self) -> None:
+        helper_sh = ROOT / "patches/industry_plan_b/b2_bn254_zk/circom_to_bls12_381_or_stark.sh"
+        self.assertTrue(helper_sh.is_file())
+        subprocess.run(["bash", "-n", str(helper_sh)], check=True, capture_output=True)
+
+        # Dry-run succeeds with exit 0
+        dry = subprocess.run(["bash", str(helper_sh)], capture_output=True, text=True, check=True)
+        self.assertIn("[DRY-RUN]", dry.stdout)
+        self.assertIn("--prime bls12381", dry.stdout)
+
+        # HIGH-1: Running with --dir on a VULNERABLE repo WITHOUT PYTHONPATH succeeds (exit 0 in dry-run, handles rc=1!)
+        clean_env = {k: v for k, v in __import__("os").environ.items() if k != "PYTHONPATH"}
+        with tempfile.TemporaryDirectory() as td_vuln:
+            dv = Path(td_vuln)
+            (dv / "prover.rs").write_text("use ark_bn254::Bn254;\n", encoding="utf-8")
+            run_vuln = subprocess.run(
+                ["bash", str(helper_sh), "--dir", str(dv)],
+                env=clean_env, capture_output=True, text=True, check=True,
+            )
+            self.assertIn("[DRY-RUN]", run_vuln.stdout)
+
+            # HIGH-2: Missing arg at end of argv -> clean exit 2; symlink dir/circuit & newline path -> exit 2!
+            self.assertEqual(subprocess.run(["bash", str(helper_sh), "--dir"], capture_output=True).returncode, 2)
+            self.assertEqual(subprocess.run(["bash", str(helper_sh), "--circuit"], capture_output=True).returncode, 2)
+            sym_dir = dv / "sym_dir"
+            sym_dir.symlink_to(dv)
+            self.assertEqual(subprocess.run(["bash", str(helper_sh), "--dir", str(sym_dir)], capture_output=True).returncode, 2)
+            # LOOP2-MEDIUM-1: Trailing slash on symlinked --dir MUST ALSO be rejected fail-closed!
+            self.assertEqual(subprocess.run(["bash", str(helper_sh), "--dir", f"{sym_dir}/"], capture_output=True).returncode, 2)
+            self.assertEqual(
+                subprocess.run(["bash", str(helper_sh), "--circuit", f"{dv}/bad\nname.circom"], capture_output=True).returncode,
+                2,
+            )
+            # Symlinked circuit file rejected fail-closed even with --apply
+            real_c = dv / "real.circom"
+            real_c.write_text("pragma circom 2.1.6;\n", encoding="utf-8")
+            sym_c = dv / "sym.circom"
+            sym_c.symlink_to(real_c)
+            self.assertEqual(
+                subprocess.run(["bash", str(helper_sh), "--circuit", str(sym_c), "--apply"], capture_output=True).returncode,
+                2,
+            )
+
+        # Leading-dash option injection & --apply without .circom rejected fail-closed (exit 2)
+        self.assertEqual(subprocess.run(["bash", str(helper_sh), "--dir", "-rf"], capture_output=True).returncode, 2)
+        self.assertEqual(subprocess.run(["bash", str(helper_sh), "--circuit", "--help"], capture_output=True).returncode, 2)
+        self.assertEqual(subprocess.run(["bash", str(helper_sh), "--apply"], capture_output=True).returncode, 2)
+
+        # Wave B2 --wave-meta-json validation (HIGH-3) & PDF generation
+        with tempfile.TemporaryDirectory() as td:
+            d = Path(td)
+            bench_json = d / "bench_b2.json"
+            out_pdf = d / "Wave_B2_Test_Report.pdf"
+            subprocess.run(
+                [
+                    sys.executable, str(ROOT / "scripts/benchmark_wave_spot_vm.py"),
+                    "--wave", "Wave-B2-UnitTest",
+                    "--local-only", "--local-iters", "25",
+                    "--out", str(bench_json),
+                ],
+                check=True, capture_output=True, text=True, timeout=120,
+            )
+
+            # HIGH-3: Malformed --wave-meta-json payloads MUST fail closed with exit 2 (never iterate string chars!)
+            for idx, bad_meta in enumerate((
+                '{"proposal_bullets": "ABC", "patch_templates": []}',
+                '[]',
+                '{"proposal_bullets": ["ok"], "patch_templates": [{"path": "x"}]}',
+                '{invalid-json',
+            )):
+                bm = d / f"bad_meta_{idx}.json"
+                bm.write_text(bad_meta, encoding="utf-8")
+                res_bm = subprocess.run(
+                    [
+                        sys.executable, str(ROOT / "scripts/generate_crypto_wave_pdf.py"),
+                        "--benchmark-json", str(bench_json),
+                        "--wave-meta-json", str(bm),
+                        "--out-pdf", str(d / f"bad_{idx}.pdf"),
+                    ],
+                    capture_output=True, text=True,
+                )
+                self.assertEqual(res_bm.returncode, 2, f"Expected exit 2 for bad meta #{idx}: {res_bm.stderr}")
+
+            subprocess.run(
+                [
+                    sys.executable, str(ROOT / "scripts/generate_crypto_wave_pdf.py"),
+                    "--benchmark-json", str(bench_json),
+                    "--wave-code", "Wave-B2-Emergency-BN254-ZK",
+                    "--wave-title", "Plan B Emergency Wave B2 — BN254 to EIP-2537 BLS12-381 & STARK Migration",
+                    "--wave-meta-json", str(ROOT / "reports/benchmarks/wave_b2_meta.json"),
+                    "--out-pdf", str(out_pdf),
+                ],
+                check=True, capture_output=True, text=True, timeout=90,
+            )
+            self.assertTrue(out_pdf.is_file() and out_pdf.read_bytes().startswith(b"%PDF-"))
+            html_b2 = out_pdf.with_suffix(".html").read_text(encoding="utf-8")
+            self.assertIn("Plan B B2 BN254/ZK Auditor", html_b2)
+            self.assertIn("circom_to_bls12_381_or_stark.sh", html_b2)
 
 
 class TestSkillSelftests(unittest.TestCase):

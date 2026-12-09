@@ -1,0 +1,30 @@
+{
+  "proposal_bullets": [
+    "Expanded BN254/ZK Ecosystem Static Detection (`bn254_migration.py` & `tls_pki_auditor.py`): Added detection for Go/Halo2 `bn256`/`bn_256` (`go-ethereum/crypto/bn256`, `halo2curves::bn256`), Rust Arkworks `ark_bn254`/`ark-bn254`, and new HIGH rule `bn254-zk-toolchain-default` catching `snarkjs.groth16`/`snarkjs.plonk`, ZoKrates/Groth16 `Pairing.pairing*()`, and Python `py_ecc.bn128`.",
+    "New Turnkey Plan B B2 Emergency Exit Script (`circom_to_bls12_381_or_stark.sh`): Added dry-run-by-default, leading-dash-hardened CLI helper guiding Circom `--prime bls12381`, Arkworks `ark-bls12-381`, gnark `ecc.BLS12_381` (EIP-2537 0x0b..0x11, +25 bits STNFS margin), and permanent hash-based STARK/FRI (`StarkBridgeSettlementAdapter.sol`) migration (18 Plan B templates total).",
+    "Standard Algorithm Matcher & Industry Planner Coverage (`standard_matcher.py`, `industry_plan_b.py`): Registered `bn256`/`bn_256`/`ark_bn254`/`ark-bn254`/`py_ecc.bn128`/`snarkjs-groth16` and `bn254-zk-toolchain-default` directly into `B2`/`P0` worst-case risk precedence.",
+    "Wave B2 Local + Live GCP Spot VM Empirical Benchmarks (`benchmark_wave_spot_vm.py`): Added multi-ecosystem BN254/EIP-2537 scanner microbenchmark alongside full 19-scenario WAN adversarial & latency validation on `runux-crypto-fw-vm`."
+  ],
+  "patch_templates": [
+    {
+      "path": "patches/industry_plan_b/b2_bn254_zk/circom_to_bls12_381_or_stark.sh",
+      "standard": "Botrel ePrint 2026/2831 / EIP-2537 / NSA PP-26-4956",
+      "purpose": "Dry-run-by-default Circom/snarkjs/Arkworks/Halo2 -> EIP-2537 BLS12-381 & STARK migration helper"
+    },
+    {
+      "path": "patches/industry_plan_b/b2_bn254_zk/gnark_bls12_381_migration.go",
+      "standard": "Ethereum Pectra EIP-2537 (0x0b..0x11)",
+      "purpose": "Consensys gnark Groth16 migration onto BLS12-381 (+25 bits STNFS margin)"
+    },
+    {
+      "path": "patches/industry_plan_b/b2_bn254_zk/StarkBridgeSettlementAdapter.sol",
+      "standard": "Post-Quantum Hash-Based STARK/FRI",
+      "purpose": "Domain-separated nullifier STARK settlement adapter eliminating pairing assumptions"
+    },
+    {
+      "path": "src/socrate_crypto/bn254_migration.py",
+      "standard": "Botrel ePrint 2026/2831 / EIP-1108 vs EIP-2537",
+      "purpose": "Expanded multi-language BN254/BN256/Arkworks/Halo2/snarkjs/ZoKrates static auditor"
+    }
+  ]
+}

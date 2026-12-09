@@ -41,6 +41,10 @@ if str(ROOT / "src") not in sys.path:
 if str(ROOT / "deploy" / "gcp_firewall") not in sys.path:
     sys.path.insert(0, str(ROOT / "deploy" / "gcp_firewall"))
 
+from socrate_crypto.bn254_migration import (  # noqa: E402
+    audit_bn254_directory,
+    compare_bn254_migration_targets,
+)
 from socrate_crypto.industry_plan_b import generate_industry_remediation_plan  # noqa: E402
 from socrate_crypto.jepa_sec_gwaya import JepaSecTinyEngine  # noqa: E402
 from socrate_crypto.runux_policy import (  # noqa: E402
@@ -240,6 +244,34 @@ def run_local_benchmarks(iterations: int = 200) -> Dict[str, Any]:
     results["plan_b_wave_b1_dry_run_audit"] = {
         **last_plan_summary,
         **_summarize_ms(plan_times_ms),
+    }
+
+    # 3B. Plan B Wave B2 BN254 / ZK Ecosystem Audit & EIP-2537 Comparator Benchmark
+    b2_times_ms: List[float] = []
+    last_b2_summary: Dict[str, Any] = {}
+    with tempfile.TemporaryDirectory(prefix="socrate_bench_b2_") as td2:
+        root_b2 = Path(td2)
+        (root_b2 / "Groth16Verifier.sol").write_text(
+            "contract V { function f() view returns (bool ok) { assembly { ok := staticcall(sub(gas(), 2000), 8, 0, 768, 0, 32) } } }\n"
+            "contract Z { function g() view returns (bool) { return Pairing.pairingProd4(a,b,c,d,e,f,g,h); } }\n",
+            encoding="utf-8",
+        )
+        (root_b2 / "prover.rs").write_text("use ark_bn254::Bn254;\nuse halo2curves::bn256::Fr;\n", encoding="utf-8")
+        (root_b2 / "prove.js").write_text("const r = await snarkjs.groth16.fullProve(inp, wasm, zkey);\n", encoding="utf-8")
+        for _ in range(10):
+            t0 = time.perf_counter_ns()
+            b2_rep = audit_bn254_directory(root_b2)
+            cmp_rep = compare_bn254_migration_targets(pairing_pairs=4, msm_points=8)
+            b2_times_ms.append((time.perf_counter_ns() - t0) / 1_000_000.0)
+            last_b2_summary = {
+                "bn254_exposed": b2_rep["bn254_exposed"],
+                "finding_count": b2_rep["finding_count"],
+                "eip2537_stnfs_gain_bits": cmp_rep["targets"]["bls12_381_eip2537_interim"]["stnfs_gain_bits_over_bn254"],
+                "eip2537_gas_delta_vs_bn254": cmp_rep["targets"]["bls12_381_eip2537_interim"]["gas_delta_vs_bn254"],
+            }
+    results["plan_b_wave_b2_bn254_zk_audit"] = {
+        **last_b2_summary,
+        **_summarize_ms(b2_times_ms),
     }
 
     # 4. Rust `#![no_std]` `runux-crypto-fw` cargo test timing & exact count
@@ -652,6 +684,10 @@ def main(argv: Optional[List[str]] = None) -> int:
     lb = sealed["local_benchmarks"]
     if float(lb["standard_matcher"]["match_rate_pct"]) < 100.0:
         print("ERROR: StandardMatcher match_rate_pct < 100%!", file=sys.stderr)
+        return 1
+    b2_res = lb.get("plan_b_wave_b2_bn254_zk_audit")
+    if not isinstance(b2_res, dict) or not b2_res.get("bn254_exposed") or int(b2_res.get("finding_count", 0)) < 5:
+        print("ERROR: Wave B2 BN254/ZK local benchmark gate failed!", file=sys.stderr)
         return 1
     rust_res = lb.get("rust_runux_crypto_fw_tests")
     if rust_res is not None and rust_res.get("passed") is False:
