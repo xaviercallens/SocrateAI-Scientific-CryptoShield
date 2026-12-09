@@ -1,0 +1,89 @@
+{
+  "release": "v1.0.0",
+  "suite": "SocrateAI-Scientific-CryptoShield-v1.0.0-Dress-Rehearsal",
+  "generated_utc": "2026-12-09T11:49:41Z",
+  "verdict": "PASS",
+  "pillars_total": 9,
+  "pillars_passed": 9,
+  "pillars": [
+    {
+      "pillar": "1_nist_seed_provenance",
+      "epistemic_tag": "VERIFIED_MATH",
+      "passed": true,
+      "summary": "10/10 seeds & FIPS SHA-1 verified"
+    },
+    {
+      "pillar": "2_curve_risk_and_ai_math",
+      "epistemic_tag": "PEER_REVIEWED",
+      "passed": true,
+      "summary": "15 curves ranked (#1 BN254), 16 algos audited (RH/GRH direct break=0.0)"
+    },
+    {
+      "pillar": "3_lean4_constructive_proofs",
+      "epistemic_tag": "VERIFIED_MATH",
+      "passed": true,
+      "files_checked": 5,
+      "summary": "5 Lean 4 files checked (0 warnings, 0 sorryAx, 0 Classical.choice, 0 custom axioms)"
+    },
+    {
+      "pillar": "4_defensive_attack_simulations",
+      "epistemic_tag": "VERIFIED_MATH",
+      "passed": true,
+      "summary": "10/10 attacks reproduced & defeated by patches"
+    },
+    {
+      "pillar": "5_minicirg_gwaya_autoevolve_sarif_cbom",
+      "epistemic_tag": "OFFICIAL_POLICY",
+      "passed": true,
+      "summary": "verdict=PASS, negative_controls=5/5, sarif=2.1.0, cbom=1.6"
+    },
+    {
+      "pillar": "6_rust_no_std_and_sdk_embed",
+      "epistemic_tag": "OFFICIAL_POLICY",
+      "passed": true,
+      "summary": "Rust cargo test (6/6) & sdk/rust_embed_example PASS"
+    },
+    {
+      "pillar": "7_live_local_rust_firewall_validation",
+      "epistemic_tag": "OFFICIAL_POLICY",
+      "passed": true,
+      "summary": "9/9 live local OpenSSL 3.x (incl. HRR+CCS) & UDP IKEv2 probes PASS"
+    },
+    {
+      "pillar": "8_artifact_sha256_integrity_manifest",
+      "epistemic_tag": "VERIFIED_MATH",
+      "passed": true,
+      "summary": "21/21 core Lean/Rust/SDK/v1.6.0-leak-shield artifacts hashed with SHA-256"
+    },
+    {
+      "pillar": "9_ten_scenario_leak_resilience_and_signed_feed",
+      "epistemic_tag": "VERIFIED_MATH",
+      "passed": true,
+      "summary": "10/10 adversarial leak scenarios PASS; threat feed seq #2026120902 ECDSA-P384 verified"
+    }
+  ],
+  "artifact_sha256": {
+    "lean/ChevignardLegendre.lean": "e03f44c5c97a075d46ba2bc0f580be8115f05717e594055763b691be27ebd75c",
+    "lean/SemaevS3Root.lean": "736e0853629ae2570d5270014f05695bdd115f9d7d8887161ca1ea2b27ac7263",
+    "lean/CMjZero.lean": "49d5c9e98228432c8b01c50dba9796c595d7c1b4029b1aa2a6aea57c618e1c9a",
+    "lean/GolayLeechReconciliation.lean": "4d79eea47efe461d49efea4ff239a1a42b0d57a5d47a40fa8c71bbe2d68f7ad9",
+    "lean/MiniCirgGateSoundness.lean": "eac20fd8f61f7c5eba465b90c353770c7e500e7f45ca5085969b90a4528cb949",
+    "patches/wave3/runux_kernel/src/lib.rs": "0cb5551b6b3eb5d9058ebb6b3017ebb41056bd55abc2aa81261103d737e43d48",
+    "patches/wave3/runux_kernel/src/pp26_4956_ebpf_guard.rs": "ca5310486c6bd64a1abb210287edfd06cd5cb7fd3e61b8530481b64e9a9e797c",
+    "patches/wave3/runux_kernel/src/esp_rfc8784_ppk.rs": "d53def7dee347b66b737070bf32f7a9b230995a0002777fadca5d1d11fb5b0ca",
+    "patches/wave3/runux_kernel/src/bin/runux_crypto_fw.rs": "e692bcc9ed5acb309147c2fa4ccdfb98dffb38a91dae5d2820627dd21ae43a90",
+    "sdk/rust_embed_example/src/main.rs": "7d1ec922d06240d782743ccb4efaf2d5696bb14bf1827ff14fd1b7079c06f569",
+    "sdk/github-action/cryptoshield-gate-template.yml": "cce4308add27f22cb2c0c91e1cf507e640b9a9e3604c0cff473fd526ca06d6dc",
+    "sdk/docker/Dockerfile.runux-crypto-fw": "56ee0706a55c7f1837252fb118459e69a7e4e881cd7136c65c5aee22441aee7e",
+    "sdk/docker/docker-compose.quickstart.yml": "37f18879a279721ebb9f325082977cf06a4b245bc51bbf3794aaad170b5eaf19",
+    "examples/community_quickstart_demo.py": "4b1d660a64031d16df455e29baa8ab73ee2c0f08265d46390e5188eeee9b3c0e",
+    "deliverables/v1.0.0/SocrateAI_CryptoShield_v1.0.0_Global_Whitepaper.md": "7d105c7d533c698cf7e8875d9331301c305a95b9d81443de6833984905fc0ac7",
+    "deliverables/v1.0.0/global_press_and_disclosure_kit.md": "53fce09c806191f013b04228bead0aa7301bbf470647cb4a17fadc9f5703e449",
+    "scripts/backup_fast_restart.sh": "08f7a72407d7f2dad60401da4c8275492fa231ea1cafbf6f6dce2600d36eef02",
+    "scripts/restore_fast_restart.sh": "b4588818f401cf01f3cd596cde8324ef0cf1340af17c74ca723d67129b511abc",
+    "src/socrate_crypto/leak_resilience_loop.py": "dfb5bc4d0d1489b34756b401408c69dd749ae533e63f0cec3fac0c6194b96883",
+    "src/socrate_crypto/secure_mem.py": "92e56e5b7d2ee13630206554997dc76ce7bba527487210c3801f9177eca27e0b",
+    "feeds/cryptoshield_threat_feed_v1.json": "5a20de1ac6e17f3ffb27b92a07f0a1a7f7e0d3d0615ccacec820770cb46ccc17"
+  },
+  "evidence_bundle_sha256": "c09876d610aa4eb89c322d420aabfaeb0fd03b68a003ca80496cff29f3305d8d"
+}
