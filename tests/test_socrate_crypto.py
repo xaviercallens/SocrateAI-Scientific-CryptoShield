@@ -3445,9 +3445,19 @@ class TestV2ReleaseDockerCloudAndTrustDocs(unittest.TestCase):
     """Verify v2.0.0 release metadata, hardened Docker/Cloud quickstart, and Red-Alert community docs."""
 
     def test_v2_release_packaging_docker_hardening_and_cloud_quickstart(self) -> None:
-        # 1. pyproject.toml bumped to 2.0.0 & core community trust documents exist with Red-Alert / reproduction guides
+        # 1. Canonical MIT LICENSE + pyproject.toml bumped to 2.0.0 + Rust crates MIT + community trust docs
+        lic_txt = (ROOT / "LICENSE").read_text(encoding="utf-8")
+        self.assertIn("MIT License", lic_txt)
+        self.assertIn("Permission is hereby granted, free of charge", lic_txt)
         pyproject_txt = (ROOT / "pyproject.toml").read_text(encoding="utf-8")
         self.assertIn('version = "2.0.0"', pyproject_txt)
+        self.assertIn('license = { file = "LICENSE" }', pyproject_txt)
+        self.assertIn("License :: OSI Approved :: MIT License", pyproject_txt)
+        for cargo_rel in (
+            "patches/wave3/runux_kernel/Cargo.toml",
+            "sdk/rust_embed_example/Cargo.toml",
+        ):
+            self.assertIn('license = "MIT"', (ROOT / cargo_rel).read_text(encoding="utf-8"))
 
         for doc_name, required_tokens in (
             ("SECURITY.md", ("Red-Alert", "HSM / KMS / TPM", "runux-crypto-fw", "Private Vulnerability Reporting")),

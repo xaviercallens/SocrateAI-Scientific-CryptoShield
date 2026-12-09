@@ -2,7 +2,7 @@
 
 **Turnkey Open-Source Intelligent Cryptographic Firewall Shield (Default-ON Hybrid PQC + Multi-Record TLS Reassembly + QUIC/ECH/0-RTT Blocks), Real-Time Risk Web GUI, Pinned ECDSA-P384 Signed Threat-Intel Feed, 43-Profile Standard Algorithm Matcher (incl. `AES-256-GCM-SIV`), 10-Scenario Adversarial Leak-Resilience Gate, Constructive Lean 4 Proofs (5 Proofs, 0 `sorry`), and Fail-Closed Mini-CIRG CI/CD Gate — Built for Cryptographers, SMEs/PMEs & Open-Source Projects.**
 
-[![License: MIT](https://img.shields.io/badge/License-MIT-blue.svg)](#9-license--responsible-defensive-use)
+[![License: MIT](https://img.shields.io/badge/License-MIT-blue.svg)](LICENSE)
 [![Lean 4.36.0](https://img.shields.io/badge/Lean_4.36.0-5_Constructive_Proofs_(0_sorry)-brightgreen.svg)](#5-five-constructive-lean-4360-formal-proofs-0-sorryax-0-classicalchoice)
 [![Rust Zero-Unsafe](https://img.shields.io/badge/Rust-no__std_%7C_0_unsafe_%7C_1.12_MB_RSS-orange.svg)](#6-live-real-world-validation-local-host--low-cost-gcp-e2-micro-spot-vm)
 [![Leak-Shield Gate](https://img.shields.io/badge/10--Scenario_Leak_Gate-10%2F10_PASS_(4--Loop_Red--Team_APPROVED)-success.svg)](#3b-10-scenario-adversarial-leak-resilience-shield-v160-leak-shield)
@@ -268,4 +268,4 @@ We invite open-source maintainers, enterprise security engineers, academic crypt
 
 ## 9. License & Responsible Defensive Use
 
-**MIT License.** All cryptographic simulations operate strictly on public domain parameters, mathematical complexity models, toy finite fields ($p < 10^6$), self-generated ephemeral PKI fixtures, and explicitly authorized test instances. Never run live probes against third-party systems without explicit authorization.
+**MIT License** — see [`LICENSE`](LICENSE) for the full open-source license text (including Python package metadata, Rust crates, Solidity templates, and open-weights JSON). All cryptographic simulations operate strictly on public domain parameters, mathematical complexity models, toy finite fields ($p < 10^6$), self-generated ephemeral PKI fixtures, and explicitly authorized test instances. Never run live probes against third-party systems without explicit authorization.
