@@ -47,9 +47,39 @@ TLS_GROUP_NAMES: Dict[int, str] = {
     0x11ED: "SecP384r1MLKEM1024",
 }
 
-TLS_HYBRID_PQC_GROUPS = {0x11EB, 0x11EC, 0x11ED, 0x0201, 0x0202}
-TLS_PP26_4956_ALLOWED_GROUPS = {0x0018, 0x0019} | TLS_HYBRID_PQC_GROUPS
+# Hybrid (ECDHE + ML-KEM) groups, pure ML-KEM groups, and their union. The union is what
+# `require_hybrid_pqc=True` accepts: both provide a post-quantum key exchange, but only the
+# first set is a hybrid. (Earlier releases named the union `TLS_HYBRID_PQC_GROUPS`; that name is
+# kept as a deprecated alias of `TLS_PQ_OR_HYBRID_GROUPS`.)
+TLS_HYBRID_GROUPS = {0x11EB, 0x11EC, 0x11ED}
+TLS_PURE_MLKEM_GROUPS = {0x0201, 0x0202}
+TLS_PQ_OR_HYBRID_GROUPS = TLS_HYBRID_GROUPS | TLS_PURE_MLKEM_GROUPS
+TLS_HYBRID_PQC_GROUPS = TLS_PQ_OR_HYBRID_GROUPS  # deprecated alias (contains pure ML-KEM)
+TLS_PP26_4956_ALLOWED_GROUPS = {0x0018, 0x0019} | TLS_PQ_OR_HYBRID_GROUPS
+# Groups below the policy floor. When a client merely *offers* them they are logged as
+# observations; they cause a drop only if the server selects them, or under `strict_client_groups`.
 TLS_FORBIDDEN_LEGACY_GROUPS = {0x0013, 0x0015, 0x0100}  # P-192, P-224, ffdhe2048
+
+# RFC 8446 §4.2.8 / RFC 7919 / FIPS 203 key_share key_exchange lengths per NamedGroup:
+# (ClientHello share, ServerHello share). Unknown groups are not length-checked.
+TLS_KEY_SHARE_LENGTHS: Dict[int, Tuple[int, int]] = {
+    0x0017: (65, 65),       # secp256r1 uncompressed point
+    0x0018: (97, 97),       # secp384r1
+    0x0019: (133, 133),     # secp521r1
+    0x001D: (32, 32),       # x25519
+    0x001E: (56, 56),       # x448
+    0x0100: (256, 256),     # ffdhe2048
+    0x0101: (384, 384),     # ffdhe3072
+    0x0102: (512, 512),     # ffdhe4096
+    0x0103: (768, 768),     # ffdhe6144
+    0x0104: (1024, 1024),   # ffdhe8192
+    0x0201: (1184, 1088),   # MLKEM768: encapsulation key / ciphertext
+    0x0202: (1568, 1568),   # MLKEM1024
+    0x11EB: (1249, 1153),   # SecP256r1MLKEM768: 65 + 1184 / 65 + 1088
+    0x11EC: (1216, 1120),   # X25519MLKEM768: 1184 + 32 / 1088 + 32
+    0x11ED: (1665, 1665),   # SecP384r1MLKEM1024: 97 + 1568 / 97 + 1568
+}
+TLS_MAX_LEGACY_SESSION_ID_LEN = 32  # RFC 8446 §4.1.2
 
 # Modern PFS / AEAD cipher suites (separated strictly by TLS 1.3 vs TLS 1.2 per RFC 8446 §4.1.3)
 TLS13_CIPHERS = {0x1301, 0x1302, 0x1303}  # TLS 1.3 AES-128/256-GCM, ChaCha20-Poly1305
@@ -58,6 +88,10 @@ TLS12_PFS_CIPHERS = {
     0xCCA8, 0xCCA9,  # TLS 1.2 ECDHE-RSA/ECDSA ChaCha20-Poly1305
 }
 TLS_MODERN_PFS_CIPHERS = TLS13_CIPHERS | TLS12_PFS_CIPHERS
+# Finite-field DHE suites below 0x0100: forward-secret (ephemeral DH), but not in the modern AEAD
+# allowlist above. Offered DHE suites are logged; they are never reported as "non-PFS".
+TLS_DHE_PFS_CIPHERS = {0x0033, 0x0039, 0x0067, 0x006B, 0x009E, 0x009F}
+TLS_SCSV_RENEGOTIATION = 0x00FF  # RFC 5746 signalling value, not a real suite
 
 # ---------------------------------------------------------------------------
 # Official IANA IKEv2 DH Group IDs & RFC 8784 Constants
@@ -69,7 +103,35 @@ IKE_PAYLOAD_SA = 33
 IKE_PAYLOAD_KE = 34
 IKE_PAYLOAD_IDI = 35
 IKE_PAYLOAD_NOTIFY = 41
+IKE_PAYLOAD_VENDOR_ID = 43
 IKE_PAYLOAD_SK = 46  # RFC 7296 §3.14 Encrypted and Authenticated payload
+IKE_PAYLOAD_SKF = 53  # RFC 7383 Encrypted and Authenticated Fragment payload
+
+IKE_EXCHANGE_CREATE_CHILD_SA = 36
+IKE_EXCHANGE_INFORMATIONAL = 37
+IKE_EXCHANGE_INTERMEDIATE = 43  # RFC 9242
+IKE_EXCHANGE_FOLLOWUP_KE = 44  # RFC 9370
+IKE_EXCHANGE_NAMES = {
+    34: "IKE_SA_INIT",
+    35: "IKE_AUTH",
+    36: "CREATE_CHILD_SA",
+    37: "INFORMATIONAL",
+    43: "IKE_INTERMEDIATE",
+    44: "IKE_FOLLOWUP_KE",
+}
+# Exchanges whose only outer payload is SK/SKF (rekey, DPD/delete, RFC 9370 additional key exchanges)
+IKE_ENCRYPTED_EXCHANGES = {35, 36, 37, 43, 44}
+IKE_FLAG_RESPONSE = 0x20
+IKE_NOTIFY_INVALID_KE_PAYLOAD = 17
+IKE_NOTIFY_COOKIE = 16390
+IKE_NON_ESP_MARKER = b"\x00\x00\x00\x00"  # RFC 3948 §2.2 / RFC 7296 §2.23 (UDP/4500)
+
+IKE_TRANSFORM_TYPE_KE = 4
+IKE_TRANSFORM_TYPES_ADDKE = set(range(6, 13))  # RFC 9370 ADDKE1..ADDKE7
+IKE_MLKEM_768 = 36
+IKE_MLKEM_1024 = 37
+# RFC 9370 additional key exchanges must be ML-KEM-768/1024; NONE (0) marks the ADDKE as optional
+IKE_ADDKE_ALLOWED_IDS = {0, IKE_MLKEM_768, IKE_MLKEM_1024}
 
 RFC8784_NOTIFY_USE_PPK = 16435
 RFC8784_NOTIFY_PPK_IDENTITY = 16436
@@ -82,6 +144,7 @@ IKE_FORBIDDEN_DH_GROUPS = {1, 2, 5, 14, 15, 19, 22, 23, 24, 25, 26, 27, 28, 31}
 IKE_PP26_4956_ALLOWED_DH_GROUPS = {16, 17, 18, 20, 21}  # MODP-4096/6144/8192, ECP-384, ECP-521
 
 MAX_TLS_EXTENSIONS = 64
+MAX_TLS_KEY_SHARES = 16  # bound on ClientHello KeyShareEntry count (real clients send <= 4)
 MAX_REASSEMBLED_HANDSHAKE_LEN = 32_768
 MAX_HANDSHAKE_FRAGMENTS = 4
 TLS_EXT_EARLY_DATA = 0x002A
@@ -155,7 +218,9 @@ def build_tls_handshake_record(
         if handshake_type == 2 and hello_retry_request:
             ks_body = struct.pack("!H", key_share_group)
         else:
-            dummy_key = b"\x42" * 32
+            # Use the RFC-correct key_exchange length for the group (32 bytes for unknown groups)
+            lens = TLS_KEY_SHARE_LENGTHS.get(key_share_group, (32, 32))
+            dummy_key = b"\x42" * (lens[0] if handshake_type == 1 else lens[1])
             entry = struct.pack("!HH", key_share_group, len(dummy_key)) + dummy_key
             ks_body = (struct.pack("!H", len(entry)) + entry) if handshake_type == 1 else entry
         exts += struct.pack("!HH", 0x0033, len(ks_body)) + ks_body
@@ -177,28 +242,43 @@ def build_tls_handshake_record(
     return struct.pack("!BHH", 0x16, 0x0303, len(hs)) + hs
 
 
+def _tls_group_name(group: int) -> str:
+    return TLS_GROUP_NAMES.get(group, hex(group))
+
+
 def inspect_tls_handshake_pp26_4956(
     record: bytes,
     require_hybrid_pqc: bool = True,
     strict_client_groups: bool = False,
-    allow_ech: bool = False,
+    allow_ech: bool = True,
+    strict_client_ciphers: bool = False,
 ) -> Dict[str, Any]:
-    """Fail-closed RunuX eBPF wire inspector enforcing NSA PP-26-4956 Action 6 on TLS handshakes.
+    """RunuX eBPF wire inspector enforcing NSA PP-26-4956 Action 6 on TLS handshakes.
 
-    Security invariants (matching Rust `pp26_4956_ebpf_guard::inspect_tls_handshake` 1-to-1):
-    - Default-ON `require_hybrid_pqc=True` (anti-HNDL; pass `require_hybrid_pqc=False` explicitly for P-384 interim).
-    - Bounded multi-record TLS `0x16` reassembly (1..=4 records, <= 32 KiB) for large PQC ClientHello,
-      while still enforcing exact single-handshake framing (`4 + hs_len == len(reassembled_hs)`) to block smuggling.
-    - Rejects TLS 1.3 0-RTT `early_data` (`0x002A`), uninspected `ECH` (`0xFE0D`, unless `allow_ech=True`),
-      and ALL duplicate extension types (RFC 8446 §4.2).
-    - Properly filters RFC 8701 GREASE values while blocking SSL 3.0 / TLS 1.0 / TLS 1.1 & non-PFS ciphers.
-    - Supports RFC 8446 / RFC 10024 HelloRetryRequest (`HRR_RANDOM`, 2-byte `key_share`).
+    Decision model (matching Rust `pp26_4956_ebpf_guard::inspect_tls_handshake_message` 1-to-1):
+    - The policy decision is taken on the **server's selection**: a ServerHello must select TLS 1.3,
+      a TLS 1.3 cipher suite and an allowlisted group (`require_hybrid_pqc=True`: hybrid or pure
+      ML-KEM only; `False`: also P-384/P-521). That message is in the clear even when ECH is used.
+    - A ClientHello is dropped only when it is malformed, offers no allowlisted group or cipher
+      suite, or uses forbidden versions / 0-RTT. Legacy groups (P-192, P-224, ffdhe2048) and
+      legacy cipher suites (< 0x0100, including forward-secret DHE suites) that a client merely
+      *offers* are reported under `observations` and logged, not dropped, unless the explicit
+      lab options `strict_client_groups=True` / `strict_client_ciphers=True` are set.
+    - ECH (`0xFE0D`) is allowed by default (`allow_ech=True`; Chrome sends GREASE ECH); pass
+      `allow_ech=False` to block it. 0-RTT `early_data` (`0x002A`) and duplicate extensions
+      (RFC 8446 §4.2) are always dropped.
+    - Structural checks: bounded multi-record reassembly (1..=4 records, <= 32 KiB) with exact
+      single-handshake framing, `legacy_session_id` <= 32 bytes, per-group key_share lengths
+      (`TLS_KEY_SHARE_LENGTHS`), and every ClientHello key_share group listed in supported_groups.
     """
-    allowed_set = TLS_HYBRID_PQC_GROUPS if require_hybrid_pqc else TLS_PP26_4956_ALLOWED_GROUPS
+    allowed_set = TLS_PQ_OR_HYBRID_GROUPS if require_hybrid_pqc else TLS_PP26_4956_ALLOWED_GROUPS
+    observations: Dict[str, Any] = {}
 
     def drop(reason: str, **extra: Any) -> Dict[str, Any]:
         out: Dict[str, Any] = {"action": "DROP", "reason": reason, "protocol": "tls"}
         out.update(extra)
+        if observations:
+            out["observations"] = dict(observations)
         return out
 
     if len(record) < 9:
@@ -243,6 +323,9 @@ def inspect_tls_handshake_pp26_4956(
     hello_random = body[2:34]
     is_hrr = (hs_type == 2 and hello_random == TLS_HRR_RANDOM)
     sid_len = body[34]
+    # RFC 8446 §4.1.2: legacy_session_id (and its ServerHello echo) is at most 32 bytes
+    if sid_len > TLS_MAX_LEGACY_SESSION_ID_LEN:
+        return drop("MALFORMED_SESSION_ID_LENGTH", session_id_length=sid_len)
     pos = 35 + sid_len
     if pos > end:
         return drop("TRUNCATED_SESSION_ID")
@@ -283,7 +366,7 @@ def inspect_tls_handshake_pp26_4956(
     offered_versions: List[int] = []
     saw_ver_ext = False
     supported_groups: List[int] = []
-    key_share_groups: List[int] = []
+    key_shares: List[Tuple[int, int]] = []  # (group, key_exchange length; 0 for HRR)
 
     ext_count = 0
     while pos < ext_end:
@@ -299,11 +382,13 @@ def inspect_tls_handshake_pp26_4956(
             return drop("DUPLICATE_TLS_EXTENSION", extension_type=hex(ext_type))
         seen_ext_types.add(ext_type)
 
-        # Scenario #2 / #9: fail-closed on uninspected TLS 1.3 0-RTT early_data & ECH outer ClientHello
+        # 0-RTT early_data is always dropped (replayable, uninspected application data)
         if ext_type == TLS_EXT_EARLY_DATA:
             return drop("FORBIDDEN_EARLY_DATA_0RTT", extension_type=hex(ext_type))
-        if ext_type == TLS_EXT_ENCRYPTED_CLIENT_HELLO and not allow_ech:
-            return drop("ENCRYPTED_CLIENT_HELLO_BYPASS", extension_type=hex(ext_type))
+        if ext_type == TLS_EXT_ENCRYPTED_CLIENT_HELLO:
+            observations["ech_present"] = True
+            if not allow_ech:
+                return drop("ENCRYPTED_CLIENT_HELLO_BYPASS", extension_type=hex(ext_type))
 
         ext_data = body[pos : pos + ext_len]
         pos += ext_len
@@ -343,19 +428,23 @@ def inspect_tls_handshake_pp26_4956(
                     kpos += 4 + klen
                     if klen == 0 or kpos > kend:
                         return drop("TRUNCATED_KEY_SHARE_KEY")
-                    key_share_groups.append(grp)
+                    if len(key_shares) >= MAX_TLS_KEY_SHARES:
+                        return drop("EXCESSIVE_KEY_SHARES")
+                    key_shares.append((grp, klen))
             elif is_hrr:
                 # RFC 8446 §4.2.8: HelloRetryRequest key_share is exactly 2 bytes (selected_group)
                 if len(ext_data) != 2:
                     return drop("MALFORMED_HRR_KEY_SHARE")
-                key_share_groups.append(struct.unpack_from("!H", ext_data, 0)[0])
+                key_shares.append((struct.unpack_from("!H", ext_data, 0)[0], 0))
             else:
                 if len(ext_data) < 5:
                     return drop("MALFORMED_SERVER_KEY_SHARE")
                 grp, klen = struct.unpack_from("!HH", ext_data, 0)
                 if klen == 0 or 4 + klen != len(ext_data):
                     return drop("TRUNCATED_SERVER_KEY_SHARE")
-                key_share_groups.append(grp)
+                key_shares.append((grp, klen))
+
+    key_share_groups = [g for g, _ in key_shares]
 
     # Strict version validation (RFC 8701 GREASE-safe; blocks SSL 3.0 / TLS 1.0 / TLS 1.1)
     if hs_type == 2:
@@ -367,20 +456,28 @@ def inspect_tls_handshake_pp26_4956(
         # RFC 8446 §4.1.3: TLS 1.3 ServerHello MUST select a TLS 1.3 cipher suite (0x1301..0x1303)
         if cipher_suites[0] not in TLS13_CIPHERS:
             return drop("FORBIDDEN_TLS_CIPHER_SUITE", cipher_suite=hex(cipher_suites[0]))
-        if len(key_share_groups) != 1:
+        if len(key_shares) != 1:
             return drop("SERVER_HELLO_MISSING_KEY_SHARE")
-        selected = key_share_groups[0]
+        selected, sel_len = key_shares[0]
         if is_tls_grease(selected) or selected not in allowed_set:
             return drop(
                 "PP26_4956_DISALLOWED_SERVER_GROUP",
-                selected_group=TLS_GROUP_NAMES.get(selected, hex(selected)),
+                selected_group=_tls_group_name(selected),
+            )
+        if not is_hrr and selected in TLS_KEY_SHARE_LENGTHS and sel_len != TLS_KEY_SHARE_LENGTHS[selected][1]:
+            return drop(
+                "INVALID_KEY_SHARE_LENGTH",
+                group=_tls_group_name(selected),
+                key_share_length=sel_len,
+                expected_length=TLS_KEY_SHARE_LENGTHS[selected][1],
             )
         return {
             "action": "ALLOW",
             "protocol": "tls",
             "handshake_type": "HelloRetryRequest" if is_hrr else "ServerHello",
-            "selected_group": TLS_GROUP_NAMES.get(selected, hex(selected)),
-            "hybrid_pqc": selected in TLS_HYBRID_PQC_GROUPS,
+            "selected_group": _tls_group_name(selected),
+            "hybrid_pqc": selected in TLS_HYBRID_GROUPS,
+            "pq_key_exchange": selected in TLS_PQ_OR_HYBRID_GROUPS,
         }
 
     # ClientHello version & cipher validation
@@ -402,59 +499,109 @@ def inspect_tls_handshake_pp26_4956(
         client_offers_tls12 = True
 
     non_grease_ciphers = [c for c in cipher_suites if not is_tls_grease(c)]
+    # Suites below 0x0100 (static RSA, DHE, legacy CBC) are observations, not drop reasons:
+    # the ServerHello check above decides on the suite the server actually selects.
+    legacy_ciphers = [c for c in non_grease_ciphers if c < 0x0100 and c != TLS_SCSV_RENEGOTIATION]
+    if legacy_ciphers:
+        observations["legacy_cipher_suites_offered"] = [hex(c) for c in legacy_ciphers]
+        dhe = [c for c in legacy_ciphers if c in TLS_DHE_PFS_CIPHERS]
+        if dhe:
+            observations["dhe_cipher_suites_offered"] = [hex(c) for c in dhe]
     if not non_grease_ciphers:
-        return drop("FORBIDDEN_NON_PFS_CIPHER_SUITES")
-    # Reject explicit legacy non-PFS RSA-kex cipher suites (< 0x0100), excluding RFC 5746 SCSV (0x00FF)
-    if any(c < 0x0100 and c != 0x00FF for c in non_grease_ciphers):
-        return drop("FORBIDDEN_NON_PFS_RSA_CIPHER_SUITE")
+        return drop("NO_ALLOWLISTED_CIPHER_SUITE")
+    if strict_client_ciphers and legacy_ciphers:
+        return drop(
+            "STRICT_LEGACY_CIPHER_SUITE_OFFERED",
+            legacy_cipher_suites=[hex(c) for c in legacy_ciphers],
+            forward_secret_dhe_suites=[hex(c) for c in legacy_ciphers if c in TLS_DHE_PFS_CIPHERS],
+        )
     if require_hybrid_pqc or (client_offers_tls13 and not client_offers_tls12):
         if not (set(non_grease_ciphers) & TLS13_CIPHERS):
-            return drop("FORBIDDEN_NON_PFS_CIPHER_SUITES")
+            return drop("NO_ALLOWLISTED_CIPHER_SUITE")
     elif client_offers_tls12 and not client_offers_tls13:
         if not (set(non_grease_ciphers) & TLS12_PFS_CIPHERS):
-            return drop("FORBIDDEN_NON_PFS_CIPHER_SUITES")
+            return drop("NO_ALLOWLISTED_CIPHER_SUITE")
     else:
         if not (set(non_grease_ciphers) & TLS_MODERN_PFS_CIPHERS):
-            return drop("FORBIDDEN_NON_PFS_CIPHER_SUITES")
+            return drop("NO_ALLOWLISTED_CIPHER_SUITE")
 
     # ClientHello group validation (ignoring GREASE NamedGroups)
     ng_supported = [g for g in supported_groups if not is_tls_grease(g)]
-    ng_key_shares = [g for g in key_share_groups if not is_tls_grease(g)]
-    all_client_groups = set(ng_supported) | set(ng_key_shares)
+    ng_key_shares = [(g, kl) for g, kl in key_shares if not is_tls_grease(g)]
+    ng_key_share_groups = [g for g, _ in ng_key_shares]
+    all_client_groups = set(ng_supported) | set(ng_key_share_groups)
 
-    forbidden_seen = sorted(all_client_groups & TLS_FORBIDDEN_LEGACY_GROUPS)
-    if forbidden_seen:
-        return drop(
-            "PP26_4956_FORBIDDEN_LEGACY_GROUP_OFFERED",
-            forbidden_groups=[TLS_GROUP_NAMES.get(g, hex(g)) for g in forbidden_seen],
-        )
+    observations["hybrid_offered"] = bool(set(ng_supported) & TLS_HYBRID_GROUPS)
+    observations["pq_or_hybrid_offered"] = bool(set(ng_supported) & TLS_PQ_OR_HYBRID_GROUPS)
+    legacy_groups = sorted(all_client_groups & TLS_FORBIDDEN_LEGACY_GROUPS)
+    if legacy_groups:
+        observations["legacy_groups_offered"] = [_tls_group_name(g) for g in legacy_groups]
+
     if not ng_supported:
         return drop("CLIENT_HELLO_MISSING_SUPPORTED_GROUPS")
+    for grp, klen in ng_key_shares:
+        if grp in TLS_KEY_SHARE_LENGTHS and klen != TLS_KEY_SHARE_LENGTHS[grp][0]:
+            return drop(
+                "INVALID_KEY_SHARE_LENGTH",
+                group=_tls_group_name(grp),
+                key_share_length=klen,
+                expected_length=TLS_KEY_SHARE_LENGTHS[grp][0],
+            )
+    # RFC 8446 §4.2.8: each KeyShareEntry MUST correspond to a group offered in supported_groups
+    unlisted = sorted(set(ng_key_share_groups) - set(ng_supported))
+    if unlisted:
+        return drop(
+            "KEY_SHARE_GROUP_NOT_IN_SUPPORTED_GROUPS",
+            key_share_groups=[_tls_group_name(g) for g in unlisted],
+        )
     if strict_client_groups:
         disallowed = sorted(g for g in all_client_groups if g not in allowed_set)
         if disallowed:
             return drop(
                 "PP26_4956_STRICT_DISALLOWED_CLIENT_GROUP",
-                disallowed_groups=[TLS_GROUP_NAMES.get(g, hex(g)) for g in disallowed],
+                disallowed_groups=[_tls_group_name(g) for g in disallowed],
             )
     allowed_offered = sorted(set(ng_supported) & allowed_set)
     if not allowed_offered:
         return drop(
             "PP26_4956_NO_ALLOWLISTED_GROUP",
-            offered_groups=[TLS_GROUP_NAMES.get(g, hex(g)) for g in ng_supported],
+            offered_groups=[_tls_group_name(g) for g in ng_supported],
         )
-    if ng_key_shares and not (set(ng_key_shares) & allowed_set):
-        return drop(
-            "PP26_4956_KEY_SHARE_NOT_ALLOWLISTED",
-            key_share_groups=[TLS_GROUP_NAMES.get(g, hex(g)) for g in ng_key_shares],
-        )
+    if ng_key_share_groups and not (set(ng_key_share_groups) & allowed_set):
+        # Not a drop: the server can answer with a HelloRetryRequest for an allowlisted group,
+        # and the ServerHello / HRR selection is policed.
+        observations["key_share_requires_hrr"] = True
     return {
         "action": "ALLOW",
         "protocol": "tls",
         "handshake_type": "ClientHello",
-        "allowlisted_groups": [TLS_GROUP_NAMES.get(g, hex(g)) for g in allowed_offered],
-        "hybrid_pqc_offered": bool(set(ng_supported) & TLS_HYBRID_PQC_GROUPS),
+        "allowlisted_groups": [_tls_group_name(g) for g in allowed_offered],
+        "hybrid_pqc_offered": observations["hybrid_offered"],
+        "pq_or_hybrid_offered": observations["pq_or_hybrid_offered"],
+        "observations": dict(observations),
     }
+
+
+def apply_firewall_mode(decision: Dict[str, Any], mode: str = "monitor") -> Dict[str, Any]:
+    """Map an inspector decision to a firewall action (parity with Rust `runux_crypto_fw::mode_action`).
+
+    - `mode="enforce"`: DROP decisions are dropped (`firewall_action="DROP"`).
+    - `mode="monitor"`: DROP decisions are logged as `would_drop` and forwarded (`FORWARD`).
+    ALLOW decisions are always forwarded.
+    """
+    if mode not in ("monitor", "enforce"):
+        raise ValueError("mode must be 'monitor' or 'enforce'")
+    out = dict(decision)
+    if decision.get("action") == "ALLOW":
+        out["firewall_action"] = "FORWARD"
+        out["log_verdict"] = "ALLOW"
+    elif mode == "enforce":
+        out["firewall_action"] = "DROP"
+        out["log_verdict"] = "DROP"
+    else:
+        out["firewall_action"] = "FORWARD"
+        out["log_verdict"] = "WOULD_DROP"
+    return out
 
 
 # ---------------------------------------------------------------------------
@@ -562,12 +709,21 @@ def build_ikev2_packet(
 def inspect_ikev2_pp26_4956(packet: bytes, ppk_mandatory: bool = True) -> Dict[str, Any]:
     """Fail-closed RunuX eBPF wire inspector enforcing NSA PP-26-4956 Action 2 & RFC 8784 framing.
 
-    - On IKE_SA_INIT (34): strictly validates exact lengths, requires >=1 SA proposal with >=1 DH
-      transform, enforces ALL DH transforms across ALL proposals AND KE payload are in the strict
-      PP-26-4956 allowlist ({16,17,18,20,21}), and requires N(USE_PPK)=16435 when `ppk_mandatory=True`.
-    - On IKE_AUTH (35): validates RFC 7296 §3.14 SK (payload 46) encrypted framing (SK MUST be final
-      payload with non-empty ciphertext). Because wire eBPF cannot decrypt SK, inner PPK_IDENTITY /
-      NO_PPK_AUTH validation MUST run post-decrypt via `inspect_ikev2_decrypted_auth_payloads()`.
+    Matches Rust `pp26_4956_ebpf_guard::inspect_ikev2_packet` 1-to-1.
+
+    - IKE_SA_INIT (34) request or full response: exact lengths, >=1 SA proposal with >=1 KE
+      (transform type 4) transform, every type-4 transform and the KE payload in the
+      PP-26-4956 allowlist ({16,17,18,20,21}), every RFC 9370 ADDKE transform (types 6..12) in the
+      ML-KEM allowlist ({NONE=0, ML-KEM-768=36, ML-KEM-1024=37}), and N(USE_PPK)=16435 when
+      `ppk_mandatory=True`.
+    - IKE_SA_INIT notify-only responder replies (Response flag set, only Notify / Vendor ID
+      payloads): N(INVALID_KE_PAYLOAD)=17 naming an allowlisted group, or N(COOKIE)=16390 with
+      1..64 bytes of data (RFC 7296 §1.2, §2.6, §2.7).
+    - IKE_AUTH (35), CREATE_CHILD_SA (36), INFORMATIONAL (37), IKE_INTERMEDIATE (43, RFC 9242) and
+      IKE_FOLLOWUP_KE (44, RFC 9370): the sole outer payload must be SK (46) or an RFC 7383 SKF (53)
+      fragment, as the final payload with non-empty ciphertext. The wire filter cannot decrypt;
+      inner PPK checks run post-decrypt via `inspect_ikev2_decrypted_auth_payloads()`.
+    - UDP/4500 datagrams carry a 4-byte non-ESP marker: use `inspect_ikev2_udp_encap_pp26_4956()`.
     """
     def drop(reason: str, **extra: Any) -> Dict[str, Any]:
         out: Dict[str, Any] = {"action": "DROP", "reason": reason, "protocol": "ikev2"}
@@ -576,7 +732,7 @@ def inspect_ikev2_pp26_4956(packet: bytes, ppk_mandatory: bool = True) -> Dict[s
 
     if len(packet) < 28:
         return drop("TRUNCATED_IKEV2_HEADER")
-    _spii, _spir, next_p, version, exch, _flags, _msg_id, total_len = struct.unpack_from("!8s8sBBBBII", packet, 0)
+    _spii, _spir, next_p, version, exch, flags, _msg_id, total_len = struct.unpack_from("!8s8sBBBBII", packet, 0)
     if version != 0x20:
         return drop("NOT_IKEV2_VERSION", version=hex(version))
     # Exact framing: reject both truncation AND trailing unparsed garbage
@@ -585,9 +741,12 @@ def inspect_ikev2_pp26_4956(packet: bytes, ppk_mandatory: bool = True) -> Dict[s
 
     sa_count = 0
     sa_dh_groups: List[int] = []
+    addke_ids: List[int] = []
     ke_dh_groups: List[int] = []
-    notify_types: List[int] = []
+    notifies: List[Tuple[int, bytes]] = []
     saw_sk = False
+    saw_skf = False
+    saw_other_payload = False
 
     pos = 28
     cur_p = next_p
@@ -609,6 +768,19 @@ def inspect_ikev2_pp26_4956(packet: bytes, ppk_mandatory: bool = True) -> Dict[s
             saw_sk = True
             break
 
+        if cur_p == IKE_PAYLOAD_SKF:
+            # RFC 7383 §2.5: Fragment Number (2) | Total Fragments (2) | IV | ciphertext | ICV
+            if pos != total_len or len(pdata) < 4 + 16:
+                return drop("MALFORMED_SKF_FRAGMENT")
+            frag_num, frag_total = struct.unpack_from("!HH", pdata, 0)
+            if frag_num == 0 or frag_total == 0 or frag_num > frag_total:
+                return drop("MALFORMED_SKF_FRAGMENT")
+            # Only the first fragment names the first inner payload; the others MUST carry 0
+            if frag_num != 1 and nxt != IKE_PAYLOAD_NONE:
+                return drop("MALFORMED_SKF_FRAGMENT")
+            saw_skf = True
+            break
+
         if cur_p == IKE_PAYLOAD_KE:
             # RFC 7296 §3.4: 2B DH Group + 2B ZERO reserved + >=1B key exchange data
             if len(pdata) <= 4:
@@ -625,7 +797,9 @@ def inspect_ikev2_pp26_4956(packet: bytes, ppk_mandatory: bool = True) -> Dict[s
                 # RFC 8784 §3: USE_PPK requires protocol_id=0, spi_size=0, and 0 bytes of data
                 if proto_id != 0 or spi_sz != 0 or len(pdata) != 4:
                     return drop("MALFORMED_RFC8784_USE_PPK")
-            notify_types.append(ntype)
+            if ntype in (IKE_NOTIFY_INVALID_KE_PAYLOAD, IKE_NOTIFY_COOKIE) and (proto_id != 0 or spi_sz != 0):
+                return drop("MALFORMED_NOTIFY_PAYLOAD")
+            notifies.append((ntype, pdata[4 + spi_sz :] if 4 + spi_sz <= len(pdata) else b""))
         elif cur_p == IKE_PAYLOAD_SA:
             sa_count += 1
             if len(pdata) < 8:
@@ -654,9 +828,11 @@ def inspect_ikev2_pp26_4956(packet: bytes, ppk_mandatory: bool = True) -> Dict[s
                         return drop("MALFORMED_SA_TRANSFORM_LAST_SUBSTRUCT")
                     if tlen < 8 or tpos + tlen > tend:
                         return drop("TRUNCATED_SA_TRANSFORM")
-                    if ttype == 4:
+                    if ttype == IKE_TRANSFORM_TYPE_KE:
                         prop_dh_count += 1
                         sa_dh_groups.append(tid)
+                    elif ttype in IKE_TRANSFORM_TYPES_ADDKE:
+                        addke_ids.append(tid)
                     tpos += tlen
                 if tpos != tend or prop_dh_count == 0:
                     return drop("MALFORMED_OR_DH_LESS_SA_PROPOSAL")
@@ -669,14 +845,44 @@ def inspect_ikev2_pp26_4956(packet: bytes, ppk_mandatory: bool = True) -> Dict[s
                     return drop("TRUNCATED_SA_PROPOSAL_CHAIN")
             if prop_count == 0:
                 return drop("EMPTY_SA_PAYLOAD")
+        elif cur_p != IKE_PAYLOAD_VENDOR_ID:
+            saw_other_payload = True
         cur_p = nxt
 
     if pos != total_len:
         return drop("TRAILING_UNPARSED_IKE_BYTES")
 
+    notify_types = [n for n, _ in notifies]
+
     if exch == IKE_EXCHANGE_SA_INIT:
-        if saw_sk:
+        if saw_sk or saw_skf:
             return drop("UNEXPECTED_SK_IN_SA_INIT")
+        if (
+            sa_count == 0
+            and not ke_dh_groups
+            and not saw_other_payload
+            and flags & IKE_FLAG_RESPONSE
+            and (IKE_NOTIFY_INVALID_KE_PAYLOAD in notify_types or IKE_NOTIFY_COOKIE in notify_types)
+        ):
+            # Responder notify-only reply: N(INVALID_KE_PAYLOAD) or N(COOKIE)
+            for ntype, ndata in notifies:
+                if ntype == IKE_NOTIFY_INVALID_KE_PAYLOAD:
+                    if len(ndata) != 2:
+                        return drop("MALFORMED_INVALID_KE_PAYLOAD_NOTIFY")
+                    wanted = struct.unpack_from("!H", ndata, 0)[0]
+                    # The responder's requested group is its selection: police it like a KE payload
+                    if wanted not in IKE_PP26_4956_ALLOWED_DH_GROUPS:
+                        return drop("PP26_4956_DISALLOWED_DH_GROUP", disallowed_dh_groups=[wanted])
+                elif ntype == IKE_NOTIFY_COOKIE:
+                    if not 1 <= len(ndata) <= 64:
+                        return drop("MALFORMED_COOKIE_NOTIFY")
+            return {
+                "action": "ALLOW",
+                "protocol": "ikev2",
+                "exchange": "IKE_SA_INIT",
+                "notify_only_response": True,
+                "notify_types": notify_types,
+            }
         if sa_count == 0 or not sa_dh_groups or not ke_dh_groups:
             return drop("MISSING_SA_OR_KE_PAYLOAD")
         all_dh = set(sa_dh_groups) | set(ke_dh_groups)
@@ -686,6 +892,9 @@ def inspect_ikev2_pp26_4956(packet: bytes, ppk_mandatory: bool = True) -> Dict[s
         disallowed = sorted(g for g in all_dh if g not in IKE_PP26_4956_ALLOWED_DH_GROUPS)
         if disallowed:
             return drop("PP26_4956_DISALLOWED_DH_GROUP", disallowed_dh_groups=disallowed)
+        bad_addke = sorted(set(t for t in addke_ids if t not in IKE_ADDKE_ALLOWED_IDS))
+        if bad_addke:
+            return drop("PP26_4956_DISALLOWED_ADDKE_TRANSFORM", disallowed_addke_ids=bad_addke)
         if ppk_mandatory and RFC8784_NOTIFY_USE_PPK not in notify_types:
             return drop("RFC8784_MISSING_USE_PPK_NOTIFY")
         return {
@@ -694,22 +903,58 @@ def inspect_ikev2_pp26_4956(packet: bytes, ppk_mandatory: bool = True) -> Dict[s
             "exchange": "IKE_SA_INIT",
             "sa_dh_groups": sa_dh_groups,
             "ke_dh_groups": ke_dh_groups,
+            "addke_transform_ids": addke_ids,
             "use_ppk_negotiated": RFC8784_NOTIFY_USE_PPK in notify_types,
         }
 
-    if exch == IKE_EXCHANGE_AUTH:
-        # RFC 7296 §1.2: SK (payload 46) MUST be the sole outer payload of IKE_AUTH (pcount == 1)
-        if not saw_sk or pcount != 1:
-            return drop("IKE_AUTH_MUST_BE_SOLE_SK_PAYLOAD")
+    if exch in IKE_ENCRYPTED_EXCHANGES:
+        # RFC 7296 §1.2 / §3.14, RFC 7383: SK (46) or SKF (53) MUST be the sole outer payload (pcount == 1)
+        if not (saw_sk or saw_skf) or pcount != 1:
+            if exch == IKE_EXCHANGE_AUTH:
+                return drop("IKE_AUTH_MUST_BE_SOLE_SK_PAYLOAD")
+            return drop("ENCRYPTED_EXCHANGE_MUST_BE_SOLE_SK_PAYLOAD", exchange_type=exch)
         return {
             "action": "ALLOW",
             "protocol": "ikev2",
-            "exchange": "IKE_AUTH",
+            "exchange": IKE_EXCHANGE_NAMES[exch],
             "sk_encrypted_framing_valid": True,
-            "post_decrypt_ppk_check_required": ppk_mandatory,
+            "sk_fragmented": saw_skf,
+            "post_decrypt_ppk_check_required": ppk_mandatory and exch == IKE_EXCHANGE_AUTH,
         }
 
     return drop("UNSUPPORTED_IKE_EXCHANGE", exchange_type=exch)
+
+
+def strip_ike_non_esp_marker(datagram: bytes) -> Tuple[str, bytes]:
+    """Classify a UDP/4500 datagram (RFC 3948 §2.2, RFC 7296 §2.23); parity with Rust `strip_non_esp_marker`.
+
+    Returns `("ike", message_without_marker)`, `("esp", datagram)`, `("nat_keepalive", b"")` or
+    `("malformed", b"")`.
+    """
+    if len(datagram) == 1 and datagram[0] == 0xFF:
+        return "nat_keepalive", b""
+    if len(datagram) < 4:
+        return "malformed", b""
+    if datagram[:4] == IKE_NON_ESP_MARKER:
+        return "ike", datagram[4:]
+    return "esp", datagram
+
+
+def inspect_ikev2_udp_encap_pp26_4956(datagram: bytes, ppk_mandatory: bool = True) -> Dict[str, Any]:
+    """Inspect a UDP/4500 datagram: strip the 4-byte non-ESP marker, then run `inspect_ikev2_pp26_4956`.
+
+    ESP-in-UDP and NAT keepalives are not IKE messages and are not relayed by this IKE proxy.
+    """
+    kind, msg = strip_ike_non_esp_marker(datagram)
+    if kind == "ike":
+        res = inspect_ikev2_pp26_4956(msg, ppk_mandatory=ppk_mandatory)
+        res["non_esp_marker_stripped"] = True
+        return res
+    if kind == "esp":
+        return {"action": "DROP", "reason": "ESP_IN_UDP_NOT_RELAYED", "protocol": "ikev2"}
+    if kind == "nat_keepalive":
+        return {"action": "DROP", "reason": "NAT_KEEPALIVE", "protocol": "ikev2"}
+    return {"action": "DROP", "reason": "TRUNCATED_IKEV2_HEADER", "protocol": "ikev2"}
 
 
 def inspect_ikev2_decrypted_auth_payloads(
@@ -927,8 +1172,15 @@ RUNUX_EBPF_GUARD_RS = r"""//! RunuX `ebpf_firewall` Extension — NSA PP-26-4956
 //!
 //! Strictly `#![no_std]`, `#![forbid(unsafe_code)]`, bounded loops, panic-free `.get()` indexing.
 //! Maintains 1-to-1 behavioral parity with `socrate_crypto.runux_policy`.
+//!
+//! Decision model: TLS policy is decided on the server's selection (ServerHello / HRR group and
+//! suite, which stay in the clear even with ECH). Legacy groups and suites that a client merely
+//! offers are reported through [`TlsObservations`] and only dropped under the explicit strict
+//! options of [`TlsPolicy`].
 
 pub const MAX_TLS_EXTENSIONS: usize = 64;
+pub const MAX_TLS_KEY_SHARES: usize = 16;
+pub const MAX_TLS_LEGACY_SESSION_ID_LEN: usize = 32;
 pub const MAX_IKE_PAYLOADS: usize = 32;
 pub const MAX_IKE_TRANSFORMS: usize = 32;
 pub const MAX_REASSEMBLED_HANDSHAKE_LEN: usize = 32_768;
@@ -936,11 +1188,27 @@ pub const MAX_HANDSHAKE_FRAGMENTS: usize = 4;
 
 pub const TLS_EXT_EARLY_DATA: u16 = 0x002A;
 pub const TLS_EXT_ENCRYPTED_CLIENT_HELLO: u16 = 0xFE0D;
+pub const TLS_SCSV_RENEGOTIATION: u16 = 0x00FF;
 
 pub const IKE_PAYLOAD_SA: u8 = 33;
 pub const IKE_PAYLOAD_KE: u8 = 34;
 pub const IKE_PAYLOAD_NOTIFY: u8 = 41;
+pub const IKE_PAYLOAD_VENDOR_ID: u8 = 43;
 pub const IKE_PAYLOAD_SK: u8 = 46;
+pub const IKE_PAYLOAD_SKF: u8 = 53;
+
+pub const IKE_EXCHANGE_SA_INIT: u8 = 34;
+pub const IKE_EXCHANGE_AUTH: u8 = 35;
+pub const IKE_EXCHANGE_CREATE_CHILD_SA: u8 = 36;
+pub const IKE_EXCHANGE_INFORMATIONAL: u8 = 37;
+pub const IKE_EXCHANGE_INTERMEDIATE: u8 = 43;
+pub const IKE_EXCHANGE_FOLLOWUP_KE: u8 = 44;
+pub const IKE_FLAG_RESPONSE: u8 = 0x20;
+pub const IKE_NOTIFY_INVALID_KE_PAYLOAD: u16 = 17;
+pub const IKE_NOTIFY_COOKIE: u16 = 16390;
+pub const IKE_TRANSFORM_TYPE_KE: u8 = 4;
+pub const IKE_MLKEM_768: u16 = 36;
+pub const IKE_MLKEM_1024: u16 = 37;
 
 pub const RFC8784_USE_PPK: u16 = 16435;
 pub const RFC8784_PPK_IDENTITY: u16 = 16436;
@@ -979,6 +1247,18 @@ pub enum DropReason {
     EncryptedClientHelloBypass = 10,
     ForbiddenEarlyData0Rtt = 11,
     QuicUninspectedBypass = 12,
+    /// Key share length does not match the group (RFC 8446 §4.2.8, FIPS 203).
+    MalformedKeyShare = 13,
+    /// A ClientHello key share group is not listed in supported_groups (RFC 8446 §4.2.8).
+    KeyShareNotInSupportedGroups = 14,
+    /// `strict_client_ciphers`: a legacy (< 0x0100) suite was offered.
+    StrictLegacyCipherOffered = 15,
+    /// RFC 9370 ADDKE transform outside the ML-KEM allowlist.
+    ForbiddenIkeAddKe = 16,
+    UnsupportedIkeExchange = 17,
+    /// UDP/4500 datagram without the non-ESP marker (ESP-in-UDP is not relayed).
+    EspInUdpNotRelayed = 18,
+    NatKeepalive = 19,
 }
 
 #[repr(C)]
@@ -997,6 +1277,40 @@ impl FilterDecision {
     }
 }
 
+/// TLS inspection policy.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct TlsPolicy {
+    /// Server must select a hybrid or pure ML-KEM group (default ON).
+    pub require_hybrid_pqc: bool,
+    /// Lab option: drop a ClientHello that *offers* any group outside the allowlist.
+    pub strict_client_groups: bool,
+    /// Lab option: drop a ClientHello that *offers* any legacy (< 0x0100) cipher suite.
+    pub strict_client_ciphers: bool,
+    /// Allow the ECH extension (0xFE0D). Default ON: Chrome sends GREASE ECH.
+    pub allow_ech: bool,
+}
+
+impl TlsPolicy {
+    pub const fn new(require_hybrid_pqc: bool) -> Self {
+        Self { require_hybrid_pqc, strict_client_groups: false, strict_client_ciphers: false, allow_ech: true }
+    }
+}
+
+/// What a handshake offered or selected; filled in even when the verdict is Drop.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct TlsObservations {
+    pub hybrid_offered: bool,
+    pub pq_or_hybrid_offered: bool,
+    pub legacy_group_offered: bool,
+    pub legacy_cipher_offered: bool,
+    /// Forward-secret finite-field DHE suites offered (subset of legacy suites).
+    pub dhe_cipher_offered: bool,
+    pub ech_present: bool,
+    pub key_share_requires_hrr: bool,
+    /// Group selected by a ServerHello / HRR (0 if none).
+    pub selected_group: u16,
+}
+
 #[inline]
 fn read_u16_be(buf: &[u8], off: usize) -> Option<u16> {
     let b0 = *buf.get(off)?;
@@ -1011,7 +1325,7 @@ pub const fn is_tls_grease(v: u16) -> bool {
 
 #[inline]
 pub const fn is_tls13_cipher(cs: u16) -> bool {
-    matches!(cs, 0x1301 | 0x1302 | 0x1303)
+    matches!(cs, 0x1301..=0x1303)
 }
 
 #[inline]
@@ -1024,23 +1338,72 @@ pub const fn is_tls_modern_pfs_cipher(cs: u16) -> bool {
     is_tls13_cipher(cs) || is_tls12_pfs_cipher(cs)
 }
 
+/// Finite-field DHE suites below 0x0100: forward-secret, but outside the modern AEAD allowlist.
+#[inline]
+pub const fn is_tls_dhe_pfs_cipher(cs: u16) -> bool {
+    matches!(cs, 0x0033 | 0x0039 | 0x0067 | 0x006B | 0x009E | 0x009F)
+}
+
+/// Hybrid ECDHE + ML-KEM groups (SecP256r1MLKEM768, X25519MLKEM768, SecP384r1MLKEM1024).
+#[inline]
+pub const fn is_tls_hybrid_group(group: u16) -> bool {
+    matches!(group, 0x11EB..=0x11ED)
+}
+
+/// Pure ML-KEM groups (MLKEM768, MLKEM1024).
+#[inline]
+pub const fn is_tls_pure_mlkem_group(group: u16) -> bool {
+    matches!(group, 0x0201 | 0x0202)
+}
+
+/// Hybrid or pure ML-KEM: the set accepted under `require_hybrid_pqc`.
+#[inline]
+pub const fn is_tls_pq_or_hybrid_group(group: u16) -> bool {
+    is_tls_hybrid_group(group) || is_tls_pure_mlkem_group(group)
+}
+
+/// Deprecated name kept for API compatibility: despite the name it also matches pure ML-KEM.
+/// Use [`is_tls_pq_or_hybrid_group`] or [`is_tls_hybrid_group`].
 #[inline]
 pub const fn is_tls_hybrid_pqc_group(group: u16) -> bool {
-    matches!(group, 0x11EB | 0x11EC | 0x11ED | 0x0201 | 0x0202)
+    is_tls_pq_or_hybrid_group(group)
 }
 
 #[inline]
 pub const fn is_tls_pp26_4956_allowed(group: u16, require_hybrid_pqc: bool) -> bool {
     if require_hybrid_pqc {
-        is_tls_hybrid_pqc_group(group)
+        is_tls_pq_or_hybrid_group(group)
     } else {
-        matches!(group, 0x0018 | 0x0019) || is_tls_hybrid_pqc_group(group)
+        matches!(group, 0x0018 | 0x0019) || is_tls_pq_or_hybrid_group(group)
     }
 }
 
 #[inline]
 pub const fn is_tls_forbidden_legacy_group(group: u16) -> bool {
     matches!(group, 0x0013 | 0x0015 | 0x0100)
+}
+
+/// Expected key_exchange length `(ClientHello share, ServerHello share)` per NamedGroup.
+#[inline]
+pub const fn tls_key_share_len(group: u16) -> Option<(u16, u16)> {
+    match group {
+        0x0017 => Some((65, 65)),
+        0x0018 => Some((97, 97)),
+        0x0019 => Some((133, 133)),
+        0x001D => Some((32, 32)),
+        0x001E => Some((56, 56)),
+        0x0100 => Some((256, 256)),
+        0x0101 => Some((384, 384)),
+        0x0102 => Some((512, 512)),
+        0x0103 => Some((768, 768)),
+        0x0104 => Some((1024, 1024)),
+        0x0201 => Some((1184, 1088)),
+        0x0202 => Some((1568, 1568)),
+        0x11EB => Some((1249, 1153)),
+        0x11EC => Some((1216, 1120)),
+        0x11ED => Some((1665, 1665)),
+        _ => None,
+    }
 }
 
 #[inline]
@@ -1051,6 +1414,24 @@ pub const fn is_ike_forbidden_dh(group: u16) -> bool {
 #[inline]
 pub const fn is_ike_allowed_dh(group: u16) -> bool {
     matches!(group, 16 | 17 | 18 | 20 | 21)
+}
+
+/// RFC 9370 ADDKE transform types ADDKE1..ADDKE7.
+#[inline]
+pub const fn is_ike_addke_transform_type(ttype: u8) -> bool {
+    ttype >= 6 && ttype <= 12
+}
+
+/// ADDKE transform IDs allowed: NONE (0, optional ADDKE), ML-KEM-768 (36), ML-KEM-1024 (37).
+#[inline]
+pub const fn is_ike_allowed_addke(id: u16) -> bool {
+    matches!(id, 0 | IKE_MLKEM_768 | IKE_MLKEM_1024)
+}
+
+/// Exchanges whose sole outer payload must be SK (46) or SKF (53).
+#[inline]
+pub const fn is_ike_encrypted_exchange(exch: u8) -> bool {
+    matches!(exch, 35 | 36 | 37 | 43 | 44)
 }
 
 /// Detect RFC 9000 §17.2 QUIC Long Header packets (Initial / 0-RTT / Handshake / Retry: >= 7 bytes).
@@ -1067,22 +1448,55 @@ pub fn inspect_quic_packet(pkt: &[u8]) -> FilterDecision {
     FilterDecision::drop(DropReason::QuicUninspectedBypass)
 }
 
-/// Inspect one TLS handshake (single-record fast path OR bounded 2..=4 record fragmented PQC
-/// reassembly up to `MAX_REASSEMBLED_HANDSHAKE_LEN`) with default ECH blocking (`allow_ech = false`).
+/// Inspect one TLS handshake record (or bounded 2..=4 record reassembly) with the default
+/// policy for the given flags: ECH allowed, no strict cipher check.
 pub fn inspect_tls_handshake(
     record: &[u8],
     require_hybrid_pqc: bool,
     strict_client_groups: bool,
 ) -> FilterDecision {
-    inspect_tls_handshake_with_policy(record, require_hybrid_pqc, strict_client_groups, false)
+    inspect_tls_handshake_with_policy(record, require_hybrid_pqc, strict_client_groups, true)
+}
+
+/// Inspect a single or bounded multi-record (1..=4 records, <= 32 KiB) TLS Handshake
+/// (ClientHello, ServerHello, or HelloRetryRequest) with an explicit ECH policy (`allow_ech`).
+pub fn inspect_tls_handshake_with_policy(
+    record: &[u8],
+    require_hybrid_pqc: bool,
+    strict_client_groups: bool,
+    allow_ech: bool,
+) -> FilterDecision {
+    let policy = TlsPolicy { require_hybrid_pqc, strict_client_groups, strict_client_ciphers: false, allow_ech };
+    let mut obs = TlsObservations::default();
+    inspect_tls_record_ex(record, &policy, &mut obs)
+}
+
+/// Record-level inspection with a full [`TlsPolicy`], reporting [`TlsObservations`].
+pub fn inspect_tls_record_ex(record: &[u8], policy: &TlsPolicy, obs: &mut TlsObservations) -> FilterDecision {
+    if record.len() < 9 || record[0] != 0x16 {
+        return FilterDecision::drop(DropReason::MalformedPacket);
+    }
+    let Some(rec_len_u16) = read_u16_be(record, 3) else {
+        return FilterDecision::drop(DropReason::MalformedPacket);
+    };
+    let rec_len = usize::from(rec_len_u16);
+    if rec_len == 0 || rec_len > 16_384 || 5usize.saturating_add(rec_len) > record.len() {
+        return FilterDecision::drop(DropReason::MalformedPacket);
+    }
+    if 5usize.saturating_add(rec_len) == record.len() {
+        if rec_len < 4 {
+            return FilterDecision::drop(DropReason::MalformedPacket);
+        }
+        return inspect_tls_handshake_message_ex(&record[5..5 + rec_len], policy, obs);
+    }
+    inspect_tls_handshake_multirecord(record, policy, obs)
 }
 
 #[inline(never)]
 fn inspect_tls_handshake_multirecord(
     records: &[u8],
-    require_hybrid_pqc: bool,
-    strict_client_groups: bool,
-    allow_ech: bool,
+    policy: &TlsPolicy,
+    obs: &mut TlsObservations,
 ) -> FilterDecision {
     let mut reassembled = [0u8; MAX_REASSEMBLED_HANDSHAKE_LEN];
     let mut total = 0usize;
@@ -1112,54 +1526,29 @@ fn inspect_tls_handshake_multirecord(
         pos += 5 + rec_len;
     }
 
-    inspect_tls_handshake_message(
-        &reassembled[..total],
-        require_hybrid_pqc,
-        strict_client_groups,
-        allow_ech,
-    )
+    inspect_tls_handshake_message_ex(&reassembled[..total], policy, obs)
 }
 
-/// Inspect a single or bounded multi-record (1..=4 records, <= 32 KiB) TLS Handshake
-/// (ClientHello, ServerHello, or HelloRetryRequest) with configurable ECH policy (`allow_ech`).
-pub fn inspect_tls_handshake_with_policy(
-    record: &[u8],
-    require_hybrid_pqc: bool,
-    strict_client_groups: bool,
-    allow_ech: bool,
-) -> FilterDecision {
-    if record.len() < 9 || record[0] != 0x16 {
-        return FilterDecision::drop(DropReason::MalformedPacket);
-    }
-    let Some(rec_len_u16) = read_u16_be(record, 3) else {
-        return FilterDecision::drop(DropReason::MalformedPacket);
-    };
-    let rec_len = usize::from(rec_len_u16);
-    if rec_len == 0 || rec_len > 16_384 || 5usize.saturating_add(rec_len) > record.len() {
-        return FilterDecision::drop(DropReason::MalformedPacket);
-    }
-    if 5usize.saturating_add(rec_len) == record.len() {
-        if rec_len < 4 {
-            return FilterDecision::drop(DropReason::MalformedPacket);
-        }
-        return inspect_tls_handshake_message(
-            &record[5..5 + rec_len],
-            require_hybrid_pqc,
-            strict_client_groups,
-            allow_ech,
-        );
-    }
-    inspect_tls_handshake_multirecord(record, require_hybrid_pqc, strict_client_groups, allow_ech)
-}
-
-/// Inspect a raw TLS Handshake message (`[hs_type, len_24b, body...]`), supporting both single-record
-/// and multi-record reassembled ClientHello/ServerHello messages up to `MAX_REASSEMBLED_HANDSHAKE_LEN`.
+/// Inspect a raw TLS Handshake message (`[hs_type, len_24b, body...]`) with positional flags.
 pub fn inspect_tls_handshake_message(
     hs: &[u8],
     require_hybrid_pqc: bool,
     strict_client_groups: bool,
     allow_ech: bool,
 ) -> FilterDecision {
+    let policy = TlsPolicy { require_hybrid_pqc, strict_client_groups, strict_client_ciphers: false, allow_ech };
+    let mut obs = TlsObservations::default();
+    inspect_tls_handshake_message_ex(hs, &policy, &mut obs)
+}
+
+/// Inspect a raw TLS Handshake message (single-record or reassembled, up to
+/// `MAX_REASSEMBLED_HANDSHAKE_LEN`) under a full [`TlsPolicy`], filling [`TlsObservations`].
+pub fn inspect_tls_handshake_message_ex(
+    hs: &[u8],
+    policy: &TlsPolicy,
+    obs: &mut TlsObservations,
+) -> FilterDecision {
+    let require_hybrid_pqc = policy.require_hybrid_pqc;
     if hs.len() < 4 || hs.len() > MAX_REASSEMBLED_HANDSHAKE_LEN {
         return FilterDecision::drop(DropReason::MalformedPacket);
     }
@@ -1180,6 +1569,10 @@ pub fn inspect_tls_handshake_message(
     };
     let is_hrr = hs_type == 2 && body[2..34] == TLS_HRR_RANDOM;
     let sid_len = usize::from(body[34]);
+    // RFC 8446 §4.1.2: legacy_session_id (and its echo) is at most 32 bytes
+    if sid_len > MAX_TLS_LEGACY_SESSION_ID_LEN {
+        return FilterDecision::drop(DropReason::MalformedPacket);
+    }
     let mut pos = match 35usize.checked_add(sid_len) {
         Some(p) if p <= body.len() => p,
         _ => return FilterDecision::drop(DropReason::MalformedPacket),
@@ -1187,7 +1580,7 @@ pub fn inspect_tls_handshake_message(
 
     let mut saw_tls13_cipher = false;
     let mut saw_tls12_pfs_cipher = false;
-    let mut saw_non_pfs_rsa_cipher = false;
+    let mut saw_legacy_cipher = false;
     let mut selected_server_cipher: u16 = 0;
 
     if hs_type == 1 {
@@ -1209,8 +1602,13 @@ pub fn inspect_tls_handshake_message(
                     if is_tls12_pfs_cipher(cs) {
                         saw_tls12_pfs_cipher = true;
                     }
-                    if cs < 0x0100 && cs != 0x00FF {
-                        saw_non_pfs_rsa_cipher = true;
+                    // Offered legacy suites are observations (DHE is forward-secret, not "non-PFS")
+                    if cs < 0x0100 && cs != TLS_SCSV_RENEGOTIATION {
+                        saw_legacy_cipher = true;
+                        obs.legacy_cipher_offered = true;
+                        if is_tls_dhe_pfs_cipher(cs) {
+                            obs.dhe_cipher_offered = true;
+                        }
                     }
                 }
             }
@@ -1262,6 +1660,13 @@ pub fn inspect_tls_handshake_message(
     let mut saw_key_share = false;
     let mut saw_allowed_key_share = false;
     let mut server_key_share_group: u16 = 0;
+    let mut server_key_share_len: u16 = 0;
+    // supported_groups extension data range (non-overlapping, appears at most once)
+    let mut sg_range: (usize, usize) = (0, 0);
+    // Non-GREASE ClientHello key shares (group, key_exchange length)
+    let mut client_shares = [(0u16, 0u16); MAX_TLS_KEY_SHARES];
+    let mut client_share_count = 0usize;
+    let mut total_share_entries = 0usize;
 
     while pos < ext_end {
         if ext_count >= MAX_TLS_EXTENSIONS || pos + 4 > ext_end {
@@ -1296,8 +1701,11 @@ pub fn inspect_tls_handshake_message(
 
         if ext_type == TLS_EXT_EARLY_DATA {
             return FilterDecision::drop(DropReason::ForbiddenEarlyData0Rtt);
-        } else if ext_type == TLS_EXT_ENCRYPTED_CLIENT_HELLO && !allow_ech {
-            return FilterDecision::drop(DropReason::EncryptedClientHelloBypass);
+        } else if ext_type == TLS_EXT_ENCRYPTED_CLIENT_HELLO {
+            obs.ech_present = true;
+            if !policy.allow_ech {
+                return FilterDecision::drop(DropReason::EncryptedClientHelloBypass);
+            }
         } else if ext_type == 0x002B {
             saw_ver_ext = true;
             if hs_type == 1 {
@@ -1336,6 +1744,7 @@ pub fn inspect_tls_handshake_message(
             if glen == 0 || glen % 2 != 0 || 2 + glen != edata.len() {
                 return FilterDecision::drop(DropReason::MalformedPacket);
             }
+            sg_range = (data_start + 2, data_end);
             let mut off = 2usize;
             while off < edata.len() {
                 let Some(g) = read_u16_be(edata, off) else {
@@ -1344,7 +1753,13 @@ pub fn inspect_tls_handshake_message(
                 if !is_tls_grease(g) {
                     saw_supported_groups = true;
                     if is_tls_forbidden_legacy_group(g) {
-                        return FilterDecision::drop(DropReason::ForbiddenLegacyGroup);
+                        obs.legacy_group_offered = true;
+                    }
+                    if is_tls_hybrid_group(g) {
+                        obs.hybrid_offered = true;
+                    }
+                    if is_tls_pq_or_hybrid_group(g) {
+                        obs.pq_or_hybrid_offered = true;
                     }
                     if is_tls_pp26_4956_allowed(g, require_hybrid_pqc) {
                         saw_allowed_group = true;
@@ -1377,10 +1792,16 @@ pub fn inspect_tls_handshake_message(
                         Some(p) if p <= edata.len() => p,
                         _ => return FilterDecision::drop(DropReason::MalformedPacket),
                     };
+                    if total_share_entries >= MAX_TLS_KEY_SHARES {
+                        return FilterDecision::drop(DropReason::MalformedPacket);
+                    }
+                    total_share_entries += 1;
                     if !is_tls_grease(g) {
                         saw_key_share = true;
+                        client_shares[client_share_count] = (g, entry_len);
+                        client_share_count += 1;
                         if is_tls_forbidden_legacy_group(g) {
-                            return FilterDecision::drop(DropReason::ForbiddenLegacyGroup);
+                            obs.legacy_group_offered = true;
                         }
                         if is_tls_pp26_4956_allowed(g, require_hybrid_pqc) {
                             saw_allowed_key_share = true;
@@ -1410,6 +1831,7 @@ pub fn inspect_tls_handshake_message(
                 }
                 saw_key_share = true;
                 server_key_share_group = g;
+                server_key_share_len = entry_len;
             }
         }
     }
@@ -1422,10 +1844,18 @@ pub fn inspect_tls_handshake_message(
         if !is_tls13_cipher(selected_server_cipher) {
             return FilterDecision::drop(DropReason::ForbiddenCipherSuite);
         }
+        obs.selected_group = server_key_share_group;
         if !saw_key_share || is_tls_grease(server_key_share_group)
             || !is_tls_pp26_4956_allowed(server_key_share_group, require_hybrid_pqc)
         {
             return FilterDecision::drop(DropReason::DisallowedGroupOrMissingAllowlist);
+        }
+        if !is_hrr {
+            if let Some((_, expected)) = tls_key_share_len(server_key_share_group) {
+                if server_key_share_len != expected {
+                    return FilterDecision::drop(DropReason::MalformedKeyShare);
+                }
+            }
         }
         return FilterDecision::allow();
     }
@@ -1440,8 +1870,8 @@ pub fn inspect_tls_handshake_message(
         saw_tls12 = true;
     }
 
-    if saw_non_pfs_rsa_cipher {
-        return FilterDecision::drop(DropReason::ForbiddenCipherSuite);
+    if policy.strict_client_ciphers && saw_legacy_cipher {
+        return FilterDecision::drop(DropReason::StrictLegacyCipherOffered);
     }
     let cipher_ok = if require_hybrid_pqc || (saw_tls13 && !saw_tls12) {
         saw_tls13_cipher
@@ -1453,16 +1883,60 @@ pub fn inspect_tls_handshake_message(
     if !cipher_ok {
         return FilterDecision::drop(DropReason::ForbiddenCipherSuite);
     }
-    if !saw_supported_groups || !saw_allowed_group || (saw_key_share && !saw_allowed_key_share) {
+    if !saw_supported_groups {
         return FilterDecision::drop(DropReason::DisallowedGroupOrMissingAllowlist);
     }
-    if strict_client_groups && saw_disallowed_client_group {
+    let mut i = 0usize;
+    while i < client_share_count {
+        let (g, len) = client_shares[i];
+        if let Some((expected, _)) = tls_key_share_len(g) {
+            if len != expected {
+                return FilterDecision::drop(DropReason::MalformedKeyShare);
+            }
+        }
+        i += 1;
+    }
+    // RFC 8446 §4.2.8: each KeyShareEntry MUST correspond to a group in supported_groups
+    let groups = &body[sg_range.0..sg_range.1];
+    let mut i = 0usize;
+    while i < client_share_count {
+        let (g, _) = client_shares[i];
+        let mut listed = false;
+        let mut off = 0usize;
+        while off + 1 < groups.len() {
+            if read_u16_be(groups, off) == Some(g) {
+                listed = true;
+                break;
+            }
+            off += 2;
+        }
+        if !listed {
+            return FilterDecision::drop(DropReason::KeyShareNotInSupportedGroups);
+        }
+        i += 1;
+    }
+    if policy.strict_client_groups && saw_disallowed_client_group {
         return FilterDecision::drop(DropReason::DisallowedGroupOrMissingAllowlist);
+    }
+    if !saw_allowed_group {
+        return FilterDecision::drop(DropReason::DisallowedGroupOrMissingAllowlist);
+    }
+    if saw_key_share && !saw_allowed_key_share {
+        // Not a drop: the server can send a HelloRetryRequest for an allowlisted group,
+        // and that selection is policed.
+        obs.key_share_requires_hrr = true;
     }
     FilterDecision::allow()
 }
 
-/// Inspect a wire IKEv2 IKE_SA_INIT (34) or SK-framed IKE_AUTH (35) packet under NSA PP-26-4956 & RFC 8784.
+/// Inspect a wire IKEv2 packet under NSA PP-26-4956 & RFC 8784 (parity with
+/// `socrate_crypto.runux_policy.inspect_ikev2_pp26_4956`):
+///
+/// - IKE_SA_INIT (34): SA/KE allowlist ({16,17,18,20,21}), RFC 9370 ADDKE transforms (types 6..12)
+///   in the ML-KEM allowlist ({NONE, ML-KEM-768, ML-KEM-1024}), N(USE_PPK) when `ppk_mandatory`;
+///   or a notify-only responder reply carrying N(INVALID_KE_PAYLOAD) (allowlisted group) or N(COOKIE).
+/// - IKE_AUTH (35), CREATE_CHILD_SA (36), INFORMATIONAL (37), IKE_INTERMEDIATE (43),
+///   IKE_FOLLOWUP_KE (44): sole outer SK (46) or RFC 7383 SKF (53) payload.
 pub fn inspect_ikev2_packet(pkt: &[u8], ppk_mandatory: bool) -> FilterDecision {
     if pkt.len() < 28 {
         return FilterDecision::drop(DropReason::MalformedPacket);
@@ -1470,6 +1944,7 @@ pub fn inspect_ikev2_packet(pkt: &[u8], ppk_mandatory: bool) -> FilterDecision {
     let next_p = pkt[16];
     let version = pkt[17];
     let exch = pkt[18];
+    let flags = pkt[19];
     let total_len = u32::from_be_bytes([pkt[24], pkt[25], pkt[26], pkt[27]]) as usize;
     if version != 0x20 || total_len < 28 || total_len != pkt.len() {
         return FilterDecision::drop(DropReason::MalformedPacket);
@@ -1482,6 +1957,11 @@ pub fn inspect_ikev2_packet(pkt: &[u8], ppk_mandatory: bool) -> FilterDecision {
     let mut saw_ke = false;
     let mut saw_sk = false;
     let mut saw_use_ppk = false;
+    let mut saw_bad_addke = false;
+    let mut saw_other_payload = false;
+    let mut saw_invalid_ke_or_cookie = false;
+    // First problem found in a notify-only reply, in payload order (parity with Python)
+    let mut notify_only_err: Option<DropReason> = None;
 
     while cur_p != 0 {
         pcount += 1;
@@ -1501,6 +1981,20 @@ pub fn inspect_ikev2_packet(pkt: &[u8], ppk_mandatory: bool) -> FilterDecision {
 
         if cur_p == IKE_PAYLOAD_SK {
             if pos != total_len || pdata.len() < 16 {
+                return FilterDecision::drop(DropReason::MalformedPacket);
+            }
+            saw_sk = true;
+            break;
+        }
+
+        if cur_p == IKE_PAYLOAD_SKF {
+            // RFC 7383 §2.5: Fragment Number | Total Fragments | IV | ciphertext | ICV
+            if pos != total_len || pdata.len() < 4 + 16 {
+                return FilterDecision::drop(DropReason::MalformedPacket);
+            }
+            let frag_num = read_u16_be(pdata, 0).unwrap_or(0);
+            let frag_total = read_u16_be(pdata, 2).unwrap_or(0);
+            if frag_num == 0 || frag_total == 0 || frag_num > frag_total || (frag_num != 1 && nxt != 0) {
                 return FilterDecision::drop(DropReason::MalformedPacket);
             }
             saw_sk = true;
@@ -1539,6 +2033,27 @@ pub fn inspect_ikev2_packet(pkt: &[u8], ppk_mandatory: bool) -> FilterDecision {
                     return FilterDecision::drop(DropReason::MalformedPacket);
                 }
                 saw_use_ppk = true;
+            }
+            if ntype == IKE_NOTIFY_INVALID_KE_PAYLOAD || ntype == IKE_NOTIFY_COOKIE {
+                if proto_id != 0 || spi_sz != 0 {
+                    return FilterDecision::drop(DropReason::MalformedPacket);
+                }
+                saw_invalid_ke_or_cookie = true;
+                let ndata = &pdata[4..];
+                if notify_only_err.is_none() {
+                    if ntype == IKE_NOTIFY_INVALID_KE_PAYLOAD {
+                        match read_u16_be(ndata, 0) {
+                            Some(g) if ndata.len() == 2 => {
+                                if !is_ike_allowed_dh(g) {
+                                    notify_only_err = Some(DropReason::ForbiddenIkeDhGroup);
+                                }
+                            }
+                            _ => notify_only_err = Some(DropReason::MalformedPacket),
+                        }
+                    } else if ndata.is_empty() || ndata.len() > 64 {
+                        notify_only_err = Some(DropReason::MalformedPacket);
+                    }
+                }
             }
         } else if cur_p == IKE_PAYLOAD_SA {
             saw_sa = true;
@@ -1581,11 +2096,13 @@ pub fn inspect_ikev2_packet(pkt: &[u8], ppk_mandatory: bool) -> FilterDecision {
                     if tlen < 8 || tpos.saturating_add(tlen) > tend {
                         return FilterDecision::drop(DropReason::MalformedPacket);
                     }
-                    if ttype == 4 {
+                    if ttype == IKE_TRANSFORM_TYPE_KE {
                         prop_dh_count += 1;
                         if is_ike_forbidden_dh(tid) || !is_ike_allowed_dh(tid) {
                             return FilterDecision::drop(DropReason::ForbiddenIkeDhGroup);
                         }
+                    } else if is_ike_addke_transform_type(ttype) && !is_ike_allowed_addke(tid) {
+                        saw_bad_addke = true;
                     }
                     tpos += tlen;
                 }
@@ -1606,6 +2123,8 @@ pub fn inspect_ikev2_packet(pkt: &[u8], ppk_mandatory: bool) -> FilterDecision {
             if prop_count == 0 {
                 return FilterDecision::drop(DropReason::MalformedPacket);
             }
+        } else if cur_p != IKE_PAYLOAD_VENDOR_ID {
+            saw_other_payload = true;
         }
         cur_p = nxt;
     }
@@ -1614,23 +2133,71 @@ pub fn inspect_ikev2_packet(pkt: &[u8], ppk_mandatory: bool) -> FilterDecision {
         return FilterDecision::drop(DropReason::MalformedPacket);
     }
 
-    if exch == 34 {
-        if saw_sk || !saw_sa || !saw_ke {
+    if exch == IKE_EXCHANGE_SA_INIT {
+        if saw_sk {
             return FilterDecision::drop(DropReason::MalformedPacket);
+        }
+        if !saw_sa && !saw_ke && !saw_other_payload && (flags & IKE_FLAG_RESPONSE) != 0 && saw_invalid_ke_or_cookie {
+            // Responder notify-only reply: N(INVALID_KE_PAYLOAD) or N(COOKIE) (RFC 7296 §1.2, §2.6, §2.7)
+            return match notify_only_err {
+                Some(reason) => FilterDecision::drop(reason),
+                None => FilterDecision::allow(),
+            };
+        }
+        if !saw_sa || !saw_ke {
+            return FilterDecision::drop(DropReason::MalformedPacket);
+        }
+        if saw_bad_addke {
+            return FilterDecision::drop(DropReason::ForbiddenIkeAddKe);
         }
         if ppk_mandatory && !saw_use_ppk {
             return FilterDecision::drop(DropReason::MissingRfc8784Ppk);
         }
         return FilterDecision::allow();
     }
-    if exch == 35 {
-        // RFC 7296 §1.2: SK (payload 46) MUST be the sole outer payload of IKE_AUTH (pcount == 1)
+    if is_ike_encrypted_exchange(exch) {
+        // RFC 7296 §1.2 / RFC 7383: SK or SKF MUST be the sole outer payload (pcount == 1)
         if !saw_sk || pcount != 1 {
             return FilterDecision::drop(DropReason::MalformedPacket);
         }
         return FilterDecision::allow();
     }
-    FilterDecision::drop(DropReason::MalformedPacket)
+    FilterDecision::drop(DropReason::UnsupportedIkeExchange)
+}
+
+/// Classification of a UDP/4500 datagram (RFC 3948 §2.2, RFC 7296 §2.23).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum UdpEncapKind<'a> {
+    /// IKE message with the 4-byte non-ESP marker stripped.
+    Ike(&'a [u8]),
+    Esp,
+    NatKeepalive,
+    Malformed,
+}
+
+/// Strip the 4-byte all-zero non-ESP marker from a UDP/4500 datagram.
+pub fn strip_non_esp_marker(pkt: &[u8]) -> UdpEncapKind<'_> {
+    if pkt.len() == 1 && pkt[0] == 0xFF {
+        return UdpEncapKind::NatKeepalive;
+    }
+    if pkt.len() < 4 {
+        return UdpEncapKind::Malformed;
+    }
+    if pkt[..4] == [0, 0, 0, 0] {
+        UdpEncapKind::Ike(&pkt[4..])
+    } else {
+        UdpEncapKind::Esp
+    }
+}
+
+/// Inspect a UDP/4500 datagram: strip the non-ESP marker, then apply [`inspect_ikev2_packet`].
+pub fn inspect_ikev2_udp_encap(pkt: &[u8], ppk_mandatory: bool) -> FilterDecision {
+    match strip_non_esp_marker(pkt) {
+        UdpEncapKind::Ike(msg) => inspect_ikev2_packet(msg, ppk_mandatory),
+        UdpEncapKind::Esp => FilterDecision::drop(DropReason::EspInUdpNotRelayed),
+        UdpEncapKind::NatKeepalive => FilterDecision::drop(DropReason::NatKeepalive),
+        UdpEncapKind::Malformed => FilterDecision::drop(DropReason::MalformedPacket),
+    }
 }
 
 /// Post-decrypt inner IKE_AUTH payload validator enforcing RFC 8784 PPK_IDENTITY & blocking NO_PPK_AUTH.
@@ -2000,7 +2567,7 @@ mod tests {
             FilterDecision::drop(DropReason::MalformedPacket)
         );
 
-        // Scenario #2: TLS ECH (0xFE0D) blocked by default, allowed with allow_ech=true
+        // Scenario #2 (W2): TLS ECH (0xFE0D) allowed by default, blocked with allow_ech=false
         let hs_ech = build_client_hello_with_extra_exts(
             &[0x0304],
             0x1302,
@@ -2010,10 +2577,7 @@ mod tests {
         let mut rec_ech = vec![0x16, 0x03, 0x01];
         rec_ech.extend_from_slice(&(hs_ech.len() as u16).to_be_bytes());
         rec_ech.extend_from_slice(&hs_ech);
-        assert_eq!(
-            inspect_tls_handshake(&rec_ech, true, true),
-            FilterDecision::drop(DropReason::EncryptedClientHelloBypass)
-        );
+        assert_eq!(inspect_tls_handshake(&rec_ech, true, true).verdict, FilterVerdict::Allow);
         assert_eq!(
             inspect_tls_handshake_with_policy(&rec_ech, true, true, false),
             FilterDecision::drop(DropReason::EncryptedClientHelloBypass)
@@ -2087,6 +2651,184 @@ mod tests {
             inspect_tls_handshake(&bad_single_rec, true, true),
             FilterDecision::drop(DropReason::MalformedPacket)
         );
+    }
+
+    fn ch_with(groups: &[u16], shares: &[(u16, usize)], ciphers: &[u16], extra: &[(u16, &[u8])], sid_len: u8) -> Vec<u8> {
+        let mut exts = Vec::new();
+        exts.extend_from_slice(&[0x00, 0x2B, 0x00, 0x05, 0x04, 0x03, 0x04, 0x03, 0x03]);
+        let mut sg = ((groups.len() * 2) as u16).to_be_bytes().to_vec();
+        for &g in groups { sg.extend_from_slice(&g.to_be_bytes()); }
+        exts.extend_from_slice(&[0x00, 0x0A]);
+        exts.extend_from_slice(&(sg.len() as u16).to_be_bytes());
+        exts.extend_from_slice(&sg);
+        let mut ks = Vec::new();
+        for &(g, n) in shares {
+            ks.extend_from_slice(&g.to_be_bytes());
+            ks.extend_from_slice(&(n as u16).to_be_bytes());
+            ks.extend(std::iter::repeat_n(0x42u8, n));
+        }
+        exts.extend_from_slice(&[0x00, 0x33]);
+        exts.extend_from_slice(&((ks.len() + 2) as u16).to_be_bytes());
+        exts.extend_from_slice(&(ks.len() as u16).to_be_bytes());
+        exts.extend_from_slice(&ks);
+        for &(t, v) in extra {
+            exts.extend_from_slice(&t.to_be_bytes());
+            exts.extend_from_slice(&(v.len() as u16).to_be_bytes());
+            exts.extend_from_slice(v);
+        }
+        let mut body = vec![0x03, 0x03];
+        body.extend_from_slice(&[0x11u8; 32]);
+        body.push(sid_len);
+        body.extend(std::iter::repeat_n(0x01u8, usize::from(sid_len)));
+        body.extend_from_slice(&((ciphers.len() * 2) as u16).to_be_bytes());
+        for &c in ciphers { body.extend_from_slice(&c.to_be_bytes()); }
+        body.extend_from_slice(&[0x01, 0x00]);
+        body.extend_from_slice(&(exts.len() as u16).to_be_bytes());
+        body.extend_from_slice(&exts);
+        let mut hs = vec![0x01, 0, (body.len() >> 8) as u8, body.len() as u8];
+        hs.extend_from_slice(&body);
+        hs
+    }
+
+    #[test]
+    fn w1_offered_legacy_suites_and_groups_are_observed_not_dropped() {
+        // OpenSSL 3.x default shape: DHE (0x009E/0x009F/0x0033/...), static RSA (0x002F/0x0035), ffdhe2048
+        let ciphers = [0x1302, 0x1303, 0x1301, 0xC02C, 0x009F, 0x009E, 0x006B, 0x0067, 0x0039, 0x0033, 0x009C, 0x002F, 0x0035, 0x00FF];
+        let groups = [0x11EC, 0x001D, 0x0017, 0x0018, 0x0100, 0x0101];
+        let hs = ch_with(&groups, &[(0x11EC, 1216), (0x001D, 32)], &ciphers, &[], 32);
+        let mut obs = TlsObservations::default();
+        let d = inspect_tls_handshake_message_ex(&hs, &TlsPolicy::new(true), &mut obs);
+        assert_eq!(d, FilterDecision::allow());
+        assert!(obs.legacy_cipher_offered && obs.dhe_cipher_offered && obs.legacy_group_offered);
+        assert!(obs.hybrid_offered && obs.pq_or_hybrid_offered);
+        // Explicit lab options keep dropping on offers
+        let strict_c = TlsPolicy { strict_client_ciphers: true, ..TlsPolicy::new(true) };
+        let strict_g = TlsPolicy { strict_client_groups: true, ..TlsPolicy::new(true) };
+        let mut o = TlsObservations::default();
+        assert_eq!(inspect_tls_handshake_message_ex(&hs, &strict_c, &mut o), FilterDecision::drop(DropReason::StrictLegacyCipherOffered));
+        assert_eq!(inspect_tls_handshake_message_ex(&hs, &strict_g, &mut o), FilterDecision::drop(DropReason::DisallowedGroupOrMissingAllowlist));
+        // DHE is classified as forward-secret
+        assert!(is_tls_dhe_pfs_cipher(0x009E) && is_tls_dhe_pfs_cipher(0x0033) && !is_tls_dhe_pfs_cipher(0x002F));
+        // Key share only for x25519 while X25519MLKEM768 is listed: allowed (server can HRR), observed
+        let hs_hrr = ch_with(&[0x001D, 0x11EC], &[(0x001D, 32)], &[0x1301], &[], 0);
+        let mut o2 = TlsObservations::default();
+        assert_eq!(inspect_tls_handshake_message_ex(&hs_hrr, &TlsPolicy::new(true), &mut o2), FilterDecision::allow());
+        assert!(o2.key_share_requires_hrr);
+    }
+
+    #[test]
+    fn w2_grease_ech_allowed_by_default_and_blockable() {
+        let ech: &[u8] = &[0x00, 0x00, 0x01, 0x00, 0x01, 0x7F, 0x00, 0x01, 0xAA, 0x00, 0x01, 0xBB];
+        let hs = ch_with(&[0x4A4A, 0x11EC, 0x001D], &[(0x4A4A, 1), (0x11EC, 1216), (0x001D, 32)], &[0x5A5A, 0x1301, 0x1302], &[(0xFE0D, ech), (0x1A1A, &[0])], 32);
+        let mut obs = TlsObservations::default();
+        assert_eq!(inspect_tls_handshake_message_ex(&hs, &TlsPolicy::new(true), &mut obs), FilterDecision::allow());
+        assert!(obs.ech_present);
+        assert_eq!(inspect_tls_handshake_message(&hs, true, false, true), FilterDecision::allow());
+        assert_eq!(inspect_tls_handshake_message(&hs, true, false, false), FilterDecision::drop(DropReason::EncryptedClientHelloBypass));
+    }
+
+    #[test]
+    fn w6_key_share_lengths_session_id_and_group_sets() {
+        let p = TlsPolicy::new(true);
+        let mut o = TlsObservations::default();
+        let bad_len = ch_with(&[0x11EC], &[(0x11EC, 32)], &[0x1301], &[], 0);
+        assert_eq!(inspect_tls_handshake_message_ex(&bad_len, &p, &mut o), FilterDecision::drop(DropReason::MalformedKeyShare));
+        let unlisted = ch_with(&[0x0018, 0x11ED], &[(0x11EC, 1216)], &[0x1301], &[], 0);
+        assert_eq!(inspect_tls_handshake_message_ex(&unlisted, &p, &mut o), FilterDecision::drop(DropReason::KeyShareNotInSupportedGroups));
+        let sid33 = ch_with(&[0x11EC], &[(0x11EC, 1216)], &[0x1301], &[], 33);
+        assert_eq!(inspect_tls_handshake_message_ex(&sid33, &p, &mut o), FilterDecision::drop(DropReason::MalformedPacket));
+        let sid32 = ch_with(&[0x11EC], &[(0x11EC, 1216)], &[0x1301], &[], 32);
+        assert_eq!(inspect_tls_handshake_message_ex(&sid32, &p, &mut o), FilterDecision::allow());
+        assert_eq!(tls_key_share_len(0x11EC), Some((1216, 1120)));
+        assert_eq!(tls_key_share_len(0x11ED), Some((1665, 1665)));
+        assert_eq!(tls_key_share_len(0x0201), Some((1184, 1088)));
+        // Hybrid vs pure ML-KEM are distinct sets; the union is what require_hybrid_pqc accepts
+        assert!(is_tls_hybrid_group(0x11EC) && !is_tls_hybrid_group(0x0201));
+        assert!(is_tls_pure_mlkem_group(0x0202) && !is_tls_pure_mlkem_group(0x11ED));
+        assert!(is_tls_pq_or_hybrid_group(0x0201) && is_tls_pq_or_hybrid_group(0x11EB));
+        assert!(is_tls_pp26_4956_allowed(0x0202, true));
+    }
+
+    fn ike_msg(exch: u8, flags: u8, payloads: &[(u8, Vec<u8>)], next0: Option<u8>) -> Vec<u8> {
+        let mut body = Vec::new();
+        for (idx, (_, data)) in payloads.iter().enumerate() {
+            let mut nxt = if idx + 1 < payloads.len() { payloads[idx + 1].0 } else { 0 };
+            if idx == 0 {
+                if let Some(n) = next0 { nxt = n; }
+            }
+            body.push(nxt);
+            body.push(0);
+            body.extend_from_slice(&((4 + data.len()) as u16).to_be_bytes());
+            body.extend_from_slice(data);
+        }
+        let mut pkt = vec![0x01; 16];
+        pkt.push(payloads.first().map(|p| p.0).unwrap_or(0));
+        pkt.extend_from_slice(&[0x20, exch, flags]);
+        pkt.extend_from_slice(&1u32.to_be_bytes());
+        pkt.extend_from_slice(&((28 + body.len()) as u32).to_be_bytes());
+        pkt.extend_from_slice(&body);
+        pkt
+    }
+
+    #[test]
+    fn w5_ike_encrypted_exchanges_skf_notify_only_marker_and_addke() {
+        let sk = (IKE_PAYLOAD_SK, vec![0xAAu8; 48]);
+        for exch in [35u8, 36, 37, 43, 44] {
+            assert_eq!(inspect_ikev2_packet(&ike_msg(exch, 0x08, std::slice::from_ref(&sk), None), true), FilterDecision::allow(), "exchange {exch}");
+        }
+        assert_eq!(inspect_ikev2_packet(&ike_msg(38, 0x08, std::slice::from_ref(&sk), None), true), FilterDecision::drop(DropReason::UnsupportedIkeExchange));
+        let notify_ppk = (IKE_PAYLOAD_NOTIFY, vec![0, 0, 0x40, 0x33]);
+        assert_eq!(inspect_ikev2_packet(&ike_msg(37, 0x08, &[notify_ppk.clone(), sk.clone()], None), true), FilterDecision::drop(DropReason::MalformedPacket));
+
+        // RFC 7383 SKF
+        let mut skf1 = vec![0, 1, 0, 2];
+        skf1.extend_from_slice(&[0xBB; 40]);
+        assert_eq!(inspect_ikev2_packet(&ike_msg(35, 0x08, &[(IKE_PAYLOAD_SKF, skf1.clone())], Some(35)), true), FilterDecision::allow());
+        let mut skf2 = vec![0, 2, 0, 2];
+        skf2.extend_from_slice(&[0xBB; 40]);
+        assert_eq!(inspect_ikev2_packet(&ike_msg(43, 0x08, &[(IKE_PAYLOAD_SKF, skf2.clone())], Some(0)), true), FilterDecision::allow());
+        assert_eq!(inspect_ikev2_packet(&ike_msg(35, 0x08, &[(IKE_PAYLOAD_SKF, skf2)], Some(35)), true), FilterDecision::drop(DropReason::MalformedPacket));
+
+        // Responder notify-only SA_INIT replies
+        let inv_ke = |g: u16| (IKE_PAYLOAD_NOTIFY, vec![0, 0, 0, 17, (g >> 8) as u8, g as u8]);
+        assert_eq!(inspect_ikev2_packet(&ike_msg(34, IKE_FLAG_RESPONSE, &[inv_ke(20)], None), true), FilterDecision::allow());
+        assert_eq!(inspect_ikev2_packet(&ike_msg(34, IKE_FLAG_RESPONSE, &[inv_ke(14)], None), true), FilterDecision::drop(DropReason::ForbiddenIkeDhGroup));
+        assert_eq!(inspect_ikev2_packet(&ike_msg(34, 0x08, &[inv_ke(20)], None), true), FilterDecision::drop(DropReason::MalformedPacket));
+        let mut cookie = vec![0, 0, 0x40, 0x06];
+        cookie.extend_from_slice(&[0xC0; 16]);
+        assert_eq!(inspect_ikev2_packet(&ike_msg(34, IKE_FLAG_RESPONSE, &[(IKE_PAYLOAD_NOTIFY, cookie)], None), true), FilterDecision::allow());
+
+        // ADDKE transforms (RFC 9370) policed against ML-KEM
+        let sa_with = |extra: &[(u8, u16)]| {
+            let mut tr: Vec<(u8, u16)> = vec![(1, 20), (2, 7), (4, 20)];
+            tr.extend_from_slice(extra);
+            let mut t = Vec::new();
+            for (i, &(ty, id)) in tr.iter().enumerate() {
+                t.extend_from_slice(&[if i + 1 < tr.len() { 3 } else { 0 }, 0, 0, 8, ty, 0]);
+                t.extend_from_slice(&id.to_be_bytes());
+            }
+            let mut prop = vec![0, 0];
+            prop.extend_from_slice(&((8 + t.len()) as u16).to_be_bytes());
+            prop.extend_from_slice(&[1, 1, 0, tr.len() as u8]);
+            prop.extend_from_slice(&t);
+            let mut ke = 20u16.to_be_bytes().to_vec();
+            ke.extend_from_slice(&[0, 0]);
+            ke.extend_from_slice(&[0x33; 96]);
+            ike_msg(34, 0x08, &[(IKE_PAYLOAD_SA, prop), (IKE_PAYLOAD_KE, ke), (IKE_PAYLOAD_NOTIFY, vec![0, 0, 0x40, 0x33])], None)
+        };
+        assert_eq!(inspect_ikev2_packet(&sa_with(&[(6, 14)]), true), FilterDecision::drop(DropReason::ForbiddenIkeAddKe));
+        assert_eq!(inspect_ikev2_packet(&sa_with(&[(6, IKE_MLKEM_768)]), true), FilterDecision::allow());
+        assert_eq!(inspect_ikev2_packet(&sa_with(&[(6, IKE_MLKEM_1024), (7, 0)]), true), FilterDecision::allow());
+
+        // UDP/4500 non-ESP marker
+        let init = sa_with(&[]);
+        let mut encap = vec![0u8; 4];
+        encap.extend_from_slice(&init);
+        assert_eq!(strip_non_esp_marker(&encap), UdpEncapKind::Ike(&init[..]));
+        assert_eq!(inspect_ikev2_udp_encap(&encap, true), FilterDecision::allow());
+        assert_eq!(inspect_ikev2_packet(&encap, true), FilterDecision::drop(DropReason::MalformedPacket));
+        assert_eq!(inspect_ikev2_udp_encap(&[0, 0, 0x12, 0x34, 0, 0, 0, 7, 0xEE], true), FilterDecision::drop(DropReason::EspInUdpNotRelayed));
+        assert_eq!(inspect_ikev2_udp_encap(&[0xFF], true), FilterDecision::drop(DropReason::NatKeepalive));
     }
 }
 """
@@ -2450,32 +3192,76 @@ RUNUX_FIREWALL_BIN_RS = r"""#![forbid(unsafe_code)]
 //!     --tls-listen 0.0.0.0:8443 --tls-upstream 127.0.0.1:9443 \
 //!     --ike-listen 0.0.0.0:8500 --ike-upstream 127.0.0.1:9500 \
 //!     --health-listen 0.0.0.0:8080 \
+//!     [--mode monitor|enforce] \
 //!     [--quic-block-listen 0.0.0.0:8443] \
 //!     [--require-hybrid-pqc | --allow-classical-p384-interim] \
-//!     [--strict-client-groups] [--allow-ech] [--no-ppk-mandatory]
+//!     [--block-ech] [--no-ppk-mandatory] [--ike-udp-encap] \
+//!     [--max-conns N] [--max-conns-per-ip N] [--max-ike-inflight N] \
+//!     [--handshake-timeout-secs N] [--idle-timeout-secs N] [--ike-upstream-timeout-ms N] \
+//!     [--strict-client-groups] [--strict-client-ciphers]   (lab-only: drop on client *offers*)
+//!
+//! `--mode monitor` (the default) logs every policy failure as `WOULD_DROP` and forwards the
+//! connection or datagram; `--mode enforce` drops it. See `docs/wire-policy.md`.
 
 use runux_pp26_4956_crypto_guard::pp26_4956_ebpf_guard::{
-    inspect_ikev2_packet, inspect_quic_packet, inspect_tls_handshake_message, FilterVerdict,
+    inspect_ikev2_packet, inspect_ikev2_udp_encap, inspect_quic_packet, inspect_tls_handshake_message_ex,
+    is_tls_hybrid_group, is_tls_pq_or_hybrid_group, FilterVerdict, TlsObservations, TlsPolicy,
     MAX_HANDSHAKE_FRAGMENTS, MAX_REASSEMBLED_HANDSHAKE_LEN, TLS_HRR_RANDOM,
 };
+use std::collections::HashMap;
 use std::env;
 use std::io::{self, Read, Write};
-use std::net::{Shutdown, SocketAddr, TcpListener, TcpStream, ToSocketAddrs, UdpSocket};
+use std::net::{IpAddr, Shutdown, SocketAddr, TcpListener, TcpStream, ToSocketAddrs, UdpSocket};
 use std::sync::atomic::{AtomicU64, AtomicUsize, Ordering};
-use std::sync::Arc;
+use std::sync::{Arc, Mutex};
 use std::thread;
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 const MAX_TLS_RECORD_LEN: usize = 16_384;
-const MAX_CONCURRENT_CONNS: usize = 256;
-const MAX_IKE_INFLIGHT: usize = 64;
+const DEFAULT_MAX_CONCURRENT_CONNS: usize = 256;
+const DEFAULT_MAX_CONNS_PER_IP: usize = 32;
+const DEFAULT_MAX_IKE_INFLIGHT: usize = 64;
 const MAX_HEALTH_CONNS: usize = 8;
-const IO_TIMEOUT: Duration = Duration::from_secs(5);
-const IKE_UPSTREAM_TIMEOUT: Duration = Duration::from_secs(1);
+const DEFAULT_HANDSHAKE_TIMEOUT: Duration = Duration::from_secs(5);
+const DEFAULT_IDLE_TIMEOUT: Duration = Duration::from_secs(300);
+const DEFAULT_IKE_UPSTREAM_TIMEOUT: Duration = Duration::from_secs(1);
 const HEALTH_IO_TIMEOUT: Duration = Duration::from_secs(1);
+#[cfg(test)]
+const IO_TIMEOUT: Duration = DEFAULT_HANDSHAKE_TIMEOUT;
 
 /// RFC 8446 §D.4 Middlebox Compatibility dummy ChangeCipherSpec record (6 bytes exact).
 const DUMMY_CCS_RECORD: [u8; 6] = [0x14, 0x03, 0x03, 0x00, 0x01, 0x01];
+
+/// Firewall mode: `Monitor` logs policy failures as `WOULD_DROP` and forwards; `Enforce` drops.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Mode {
+    Monitor,
+    Enforce,
+}
+
+impl Mode {
+    fn as_str(self) -> &'static str {
+        match self {
+            Mode::Monitor => "monitor",
+            Mode::Enforce => "enforce",
+        }
+    }
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum FwAction {
+    Forward,
+    Drop,
+}
+
+/// Map an inspector verdict to `(action, log verdict)`; parity with Python `apply_firewall_mode`.
+fn mode_action(mode: Mode, verdict: FilterVerdict) -> (FwAction, &'static str) {
+    match (verdict, mode) {
+        (FilterVerdict::Allow, _) => (FwAction::Forward, "ALLOW"),
+        (FilterVerdict::Drop, Mode::Enforce) => (FwAction::Drop, "DROP"),
+        (FilterVerdict::Drop, Mode::Monitor) => (FwAction::Forward, "WOULD_DROP"),
+    }
+}
 
 #[derive(Debug, PartialEq, Eq)]
 struct Config {
@@ -2485,21 +3271,66 @@ struct Config {
     ike_upstream: Option<SocketAddr>,
     quic_block_listen: Option<SocketAddr>,
     health_listen: Option<SocketAddr>,
+    mode: Mode,
     require_hybrid_pqc: bool,
     strict_client_groups: bool,
+    strict_client_ciphers: bool,
     ppk_mandatory: bool,
     allow_ech: bool,
+    ike_udp_encap: bool,
+    max_conns: usize,
+    /// 0 disables the per-source-IP cap (e.g. behind an L4 load balancer that hides client IPs).
+    max_conns_per_ip: usize,
+    max_ike_inflight: usize,
+    handshake_timeout: Duration,
+    /// `None` disables the relay idle timeout (long-lived connections).
+    idle_timeout: Option<Duration>,
+    ike_upstream_timeout: Duration,
+}
+
+impl Config {
+    fn tls_policy(&self) -> TlsPolicy {
+        TlsPolicy {
+            require_hybrid_pqc: self.require_hybrid_pqc,
+            strict_client_groups: self.strict_client_groups,
+            strict_client_ciphers: self.strict_client_ciphers,
+            allow_ech: self.allow_ech,
+        }
+    }
+
+    /// ServerHello policy: strict *client-offer* options never apply to the server's selection.
+    fn server_tls_policy(&self) -> TlsPolicy {
+        TlsPolicy {
+            require_hybrid_pqc: self.require_hybrid_pqc,
+            strict_client_groups: false,
+            strict_client_ciphers: false,
+            allow_ech: self.allow_ech,
+        }
+    }
 }
 
 struct Metrics {
     tls_allowed: AtomicU64,
     tls_dropped: AtomicU64,
+    tls_would_drop: AtomicU64,
     ike_allowed: AtomicU64,
     ike_dropped: AtomicU64,
+    ike_would_drop: AtomicU64,
     quic_dropped: AtomicU64,
+    per_ip_rejected: AtomicU64,
+    /// ClientHello offer counters (hybrid-offer share = ch_hybrid_offered / ch_inspected).
+    ch_inspected: AtomicU64,
+    ch_hybrid_offered: AtomicU64,
+    ch_pq_or_hybrid_offered: AtomicU64,
+    ch_legacy_group_offered: AtomicU64,
+    ch_legacy_cipher_offered: AtomicU64,
+    ch_ech_present: AtomicU64,
+    sh_hybrid_selected: AtomicU64,
+    sh_pq_or_hybrid_selected: AtomicU64,
     active_conns: AtomicUsize,
     ike_inflight: AtomicUsize,
     health_conns: AtomicUsize,
+    per_ip: Mutex<HashMap<IpAddr, usize>>,
 }
 
 impl Metrics {
@@ -2507,12 +3338,88 @@ impl Metrics {
         Self {
             tls_allowed: AtomicU64::new(0),
             tls_dropped: AtomicU64::new(0),
+            tls_would_drop: AtomicU64::new(0),
             ike_allowed: AtomicU64::new(0),
             ike_dropped: AtomicU64::new(0),
+            ike_would_drop: AtomicU64::new(0),
             quic_dropped: AtomicU64::new(0),
+            per_ip_rejected: AtomicU64::new(0),
+            ch_inspected: AtomicU64::new(0),
+            ch_hybrid_offered: AtomicU64::new(0),
+            ch_pq_or_hybrid_offered: AtomicU64::new(0),
+            ch_legacy_group_offered: AtomicU64::new(0),
+            ch_legacy_cipher_offered: AtomicU64::new(0),
+            ch_ech_present: AtomicU64::new(0),
+            sh_hybrid_selected: AtomicU64::new(0),
+            sh_pq_or_hybrid_selected: AtomicU64::new(0),
             active_conns: AtomicUsize::new(0),
             ike_inflight: AtomicUsize::new(0),
             health_conns: AtomicUsize::new(0),
+            per_ip: Mutex::new(HashMap::new()),
+        }
+    }
+
+    fn record_client_hello(&self, obs: &TlsObservations) {
+        self.ch_inspected.fetch_add(1, Ordering::Relaxed);
+        if obs.hybrid_offered {
+            self.ch_hybrid_offered.fetch_add(1, Ordering::Relaxed);
+        }
+        if obs.pq_or_hybrid_offered {
+            self.ch_pq_or_hybrid_offered.fetch_add(1, Ordering::Relaxed);
+        }
+        if obs.legacy_group_offered {
+            self.ch_legacy_group_offered.fetch_add(1, Ordering::Relaxed);
+        }
+        if obs.legacy_cipher_offered {
+            self.ch_legacy_cipher_offered.fetch_add(1, Ordering::Relaxed);
+        }
+        if obs.ech_present {
+            self.ch_ech_present.fetch_add(1, Ordering::Relaxed);
+        }
+    }
+
+    fn record_server_hello(&self, obs: &TlsObservations) {
+        if is_tls_hybrid_group(obs.selected_group) {
+            self.sh_hybrid_selected.fetch_add(1, Ordering::Relaxed);
+        }
+        if is_tls_pq_or_hybrid_group(obs.selected_group) {
+            self.sh_pq_or_hybrid_selected.fetch_add(1, Ordering::Relaxed);
+        }
+    }
+
+    /// Reserve one connection slot for `ip` (0 = unlimited); returns false when the cap is reached.
+    fn try_acquire_ip(&self, ip: IpAddr, cap: usize) -> bool {
+        if cap == 0 {
+            return true;
+        }
+        let Ok(mut map) = self.per_ip.lock() else {
+            return false;
+        };
+        let n = map.entry(ip).or_insert(0);
+        if *n >= cap {
+            return false;
+        }
+        *n += 1;
+        true
+    }
+
+    fn release_ip(&self, ip: IpAddr) {
+        if let Ok(mut map) = self.per_ip.lock() {
+            if let Some(n) = map.get_mut(&ip) {
+                *n = n.saturating_sub(1);
+                if *n == 0 {
+                    map.remove(&ip);
+                }
+            }
+        }
+    }
+}
+
+struct PerIpGuard(Arc<Metrics>, IpAddr, bool);
+impl Drop for PerIpGuard {
+    fn drop(&mut self) {
+        if self.2 {
+            self.0.release_ip(self.1);
         }
     }
 }
@@ -2707,6 +3614,38 @@ fn read_handshake_allowing_one_ccs(
     }
 }
 
+/// Apply the firewall mode to a policy failure: count and log it, and return `true` when the
+/// connection or datagram may continue (monitor mode).
+fn policy_gate(
+    cfg: &Config,
+    dropped: &AtomicU64,
+    would_drop: &AtomicU64,
+    proto: &str,
+    dir: &str,
+    peer: SocketAddr,
+    reason: &str,
+) -> bool {
+    let (action, verdict) = mode_action(cfg.mode, FilterVerdict::Drop);
+    if action == FwAction::Drop {
+        dropped.fetch_add(1, Ordering::Relaxed);
+    } else {
+        would_drop.fetch_add(1, Ordering::Relaxed);
+    }
+    log_event(proto, dir, peer, verdict, reason);
+    action == FwAction::Forward
+}
+
+/// Log the legacy offers of a ClientHello (W1: offers are observed, not dropped).
+fn log_client_offers(peer: SocketAddr, dir: &str, obs: &TlsObservations) {
+    if obs.legacy_group_offered || obs.legacy_cipher_offered {
+        let reason = format!(
+            "LEGACY_OFFER(legacy_group={},legacy_cipher={},dhe_pfs_cipher={},hybrid_offered={})",
+            obs.legacy_group_offered, obs.legacy_cipher_offered, obs.dhe_cipher_offered, obs.hybrid_offered
+        );
+        log_event("tls", dir, peer, "OBSERVE", &reason);
+    }
+}
+
 fn handle_tls_client(
     mut client: TcpStream,
     peer: SocketAddr,
@@ -2715,8 +3654,16 @@ fn handle_tls_client(
     metrics: Arc<Metrics>,
 ) {
     let _guard = ConnGuard(Arc::clone(&metrics));
-    let deadline = Instant::now() + IO_TIMEOUT;
-    let _ = client.set_write_timeout(Some(IO_TIMEOUT));
+    let deadline = Instant::now() + cfg.handshake_timeout;
+    let _ = client.set_write_timeout(Some(cfg.handshake_timeout));
+    let m = &*metrics;
+    let would_dropped = std::cell::Cell::new(false);
+    let gate = |dir: &str, reason: &str| {
+        would_dropped.set(true);
+        policy_gate(cfg, &m.tls_dropped, &m.tls_would_drop, "tls", dir, peer, reason)
+    };
+    let client_policy = cfg.tls_policy();
+    let server_policy = cfg.server_tls_policy();
 
     // 1. Reassemble & inspect ClientHello BEFORE opening upstream socket (strict handshake direction check)
     let (ch_raw, ch_hs) = match read_tls_handshake_message_deadline(&mut client, deadline) {
@@ -2732,22 +3679,16 @@ fn handle_tls_client(
         log_event("tls", "client", peer, "DROP", "EXPECTED_CLIENT_HELLO");
         return;
     }
-    let ch_dec = inspect_tls_handshake_message(
-        &ch_hs,
-        cfg.require_hybrid_pqc,
-        cfg.strict_client_groups,
-        cfg.allow_ech,
-    );
-    if ch_dec.verdict != FilterVerdict::Allow {
-        metrics.tls_dropped.fetch_add(1, Ordering::Relaxed);
-        log_event("tls", "client", peer, "DROP", &format!("{:?}", ch_dec.reason));
+    let mut ch_obs = TlsObservations::default();
+    let ch_dec = inspect_tls_handshake_message_ex(&ch_hs, &client_policy, &mut ch_obs);
+    metrics.record_client_hello(&ch_obs);
+    log_client_offers(peer, "client", &ch_obs);
+    if ch_dec.verdict != FilterVerdict::Allow && !gate("client", &format!("{:?}", ch_dec.reason)) {
         return;
     }
 
     // Barrier #1: reject pipelined/coalesced trailing client bytes BEFORE connecting upstream (blocks 0-RTT/smuggling)
-    if has_unsolicited_client_bytes(&mut client) {
-        metrics.tls_dropped.fetch_add(1, Ordering::Relaxed);
-        log_event("tls", "client", peer, "DROP", "UNEXPECTED_PIPELINED_CLIENT_BYTES");
+    if has_unsolicited_client_bytes(&mut client) && !gate("client", "UNEXPECTED_PIPELINED_CLIENT_BYTES") {
         return;
     }
 
@@ -2763,7 +3704,7 @@ fn handle_tls_client(
             return;
         }
     };
-    let _ = upstream.set_write_timeout(Some(IO_TIMEOUT));
+    let _ = upstream.set_write_timeout(Some(cfg.handshake_timeout));
     if upstream.write_all(&ch_raw).is_err() {
         metrics.tls_dropped.fetch_add(1, Ordering::Relaxed);
         return;
@@ -2783,17 +3724,19 @@ fn handle_tls_client(
         log_event("tls", "server", peer, "DROP", "EXPECTED_SERVER_HELLO");
         return;
     }
-    let sh_dec = inspect_tls_handshake_message(&sh_hs, cfg.require_hybrid_pqc, false, cfg.allow_ech);
-    if sh_dec.verdict != FilterVerdict::Allow {
-        metrics.tls_dropped.fetch_add(1, Ordering::Relaxed);
-        log_event("tls", "server", peer, "DROP", &format!("{:?}", sh_dec.reason));
+    // The policy decision: the server's selected group and suite
+    let mut sh_obs = TlsObservations::default();
+    let sh_dec = inspect_tls_handshake_message_ex(&sh_hs, &server_policy, &mut sh_obs);
+    let is_hrr = is_hs_server_hrr(&sh_hs);
+    if !is_hrr {
+        metrics.record_server_hello(&sh_obs);
+    }
+    if sh_dec.verdict != FilterVerdict::Allow && !gate("server", &format!("{:?}", sh_dec.reason)) {
         return;
     }
 
     // Barrier #2: re-check BEFORE writing ServerHello to client (catches delayed TCP / 0-RTT smuggling with zero FP)
-    if has_unsolicited_client_bytes(&mut client) {
-        metrics.tls_dropped.fetch_add(1, Ordering::Relaxed);
-        log_event("tls", "client", peer, "DROP", "UNEXPECTED_POST_SH_EARLY_BYTES");
+    if has_unsolicited_client_bytes(&mut client) && !gate("client", "UNEXPECTED_POST_SH_EARLY_BYTES") {
         return;
     }
 
@@ -2804,7 +3747,7 @@ fn handle_tls_client(
 
     // If ServerHello was a HelloRetryRequest, inspect the second ClientHello + ServerHello
     // while transparently forwarding at most 1 RFC 8446 §D.4 dummy ChangeCipherSpec per direction.
-    if is_hs_server_hrr(&sh_hs) {
+    if is_hrr {
         let (ch2_raw, ch2_hs) = match read_handshake_allowing_one_ccs(&mut client, &mut upstream, deadline) {
             Ok(pair) => pair,
             Err(_) => {
@@ -2818,20 +3761,12 @@ fn handle_tls_client(
             log_event("tls", "client_hrr2", peer, "DROP", "EXPECTED_HRR_CLIENT_HELLO");
             return;
         }
-        let d2 = inspect_tls_handshake_message(
-            &ch2_hs,
-            cfg.require_hybrid_pqc,
-            cfg.strict_client_groups,
-            cfg.allow_ech,
-        );
-        if d2.verdict != FilterVerdict::Allow {
-            metrics.tls_dropped.fetch_add(1, Ordering::Relaxed);
-            log_event("tls", "client_hrr2", peer, "DROP", &format!("{:?}", d2.reason));
+        let mut ch2_obs = TlsObservations::default();
+        let d2 = inspect_tls_handshake_message_ex(&ch2_hs, &client_policy, &mut ch2_obs);
+        if d2.verdict != FilterVerdict::Allow && !gate("client_hrr2", &format!("{:?}", d2.reason)) {
             return;
         }
-        if has_unsolicited_client_bytes(&mut client) {
-            metrics.tls_dropped.fetch_add(1, Ordering::Relaxed);
-            log_event("tls", "client_hrr2", peer, "DROP", "UNEXPECTED_PIPELINED_CLIENT_BYTES");
+        if has_unsolicited_client_bytes(&mut client) && !gate("client_hrr2", "UNEXPECTED_PIPELINED_CLIENT_BYTES") {
             return;
         }
         if upstream.write_all(&ch2_raw).is_err() {
@@ -2852,15 +3787,13 @@ fn handle_tls_client(
             log_event("tls", "server_hrr2", peer, "DROP", "UNEXPECTED_DOUBLE_HRR_OR_TYPE");
             return;
         }
-        let ds2 = inspect_tls_handshake_message(&sh2_hs, cfg.require_hybrid_pqc, false, cfg.allow_ech);
-        if ds2.verdict != FilterVerdict::Allow {
-            metrics.tls_dropped.fetch_add(1, Ordering::Relaxed);
-            log_event("tls", "server_hrr2", peer, "DROP", &format!("{:?}", ds2.reason));
+        let mut sh2_obs = TlsObservations::default();
+        let ds2 = inspect_tls_handshake_message_ex(&sh2_hs, &server_policy, &mut sh2_obs);
+        metrics.record_server_hello(&sh2_obs);
+        if ds2.verdict != FilterVerdict::Allow && !gate("server_hrr2", &format!("{:?}", ds2.reason)) {
             return;
         }
-        if has_unsolicited_client_bytes(&mut client) {
-            metrics.tls_dropped.fetch_add(1, Ordering::Relaxed);
-            log_event("tls", "client_hrr2", peer, "DROP", "UNEXPECTED_POST_SH_EARLY_BYTES");
+        if has_unsolicited_client_bytes(&mut client) && !gate("client_hrr2", "UNEXPECTED_POST_SH_EARLY_BYTES") {
             return;
         }
         if client.write_all(&sh2_raw).is_err() {
@@ -2869,12 +3802,18 @@ fn handle_tls_client(
         }
     }
 
-    metrics.tls_allowed.fetch_add(1, Ordering::Relaxed);
-    log_event("tls", "handshake", peer, "ALLOW", "PP26_4956_COMPLIANT");
+    if would_dropped.get() {
+        log_event("tls", "handshake", peer, "WOULD_DROP", "RELAYED_IN_MONITOR_MODE");
+    } else {
+        metrics.tls_allowed.fetch_add(1, Ordering::Relaxed);
+        log_event("tls", "handshake", peer, "ALLOW", "PP26_4956_COMPLIANT");
+    }
 
-    // 4. Transparent zero-termination bidirectional stream relay
-    let _ = client.set_read_timeout(Some(Duration::from_secs(30)));
-    let _ = upstream.set_read_timeout(Some(Duration::from_secs(30)));
+    // 4. Transparent zero-termination bidirectional stream relay (configurable idle timeout)
+    let _ = client.set_read_timeout(cfg.idle_timeout);
+    let _ = upstream.set_read_timeout(cfg.idle_timeout);
+    let _ = client.set_write_timeout(cfg.idle_timeout);
+    let _ = upstream.set_write_timeout(cfg.idle_timeout);
     let (Ok(mut c_read), Ok(mut u_write)) = (client.try_clone(), upstream.try_clone()) else {
         return;
     };
@@ -2889,7 +3828,7 @@ fn handle_tls_client(
 
 fn run_tls_proxy(listener: TcpListener, upstream: SocketAddr, cfg: Arc<Config>, metrics: Arc<Metrics>) {
     let listen = listener.local_addr().unwrap_or(upstream);
-    eprintln!("{{\"ts\":{},\"event\":\"tls_proxy_listening\",\"addr\":\"{}\"}}", unix_ts(), listen);
+    eprintln!("{{\"ts\":{},\"event\":\"tls_proxy_listening\",\"addr\":\"{}\",\"mode\":\"{}\"}}", unix_ts(), listen, cfg.mode.as_str());
     for conn in listener.incoming() {
         let Ok((stream, peer)) = conn.map(|s| {
             let p = s.peer_addr().unwrap_or(listen);
@@ -2897,7 +3836,15 @@ fn run_tls_proxy(listener: TcpListener, upstream: SocketAddr, cfg: Arc<Config>, 
         }) else {
             continue;
         };
-        if metrics.active_conns.fetch_add(1, Ordering::AcqRel) >= MAX_CONCURRENT_CONNS {
+        // Resource limits are availability controls, enforced in both modes.
+        if !metrics.try_acquire_ip(peer.ip(), cfg.max_conns_per_ip) {
+            metrics.per_ip_rejected.fetch_add(1, Ordering::Relaxed);
+            metrics.tls_dropped.fetch_add(1, Ordering::Relaxed);
+            log_event("tls", "client", peer, "DROP", "MAX_CONNS_PER_IP");
+            continue;
+        }
+        let ip_guard = PerIpGuard(Arc::clone(&metrics), peer.ip(), cfg.max_conns_per_ip != 0);
+        if metrics.active_conns.fetch_add(1, Ordering::AcqRel) >= cfg.max_conns {
             metrics.active_conns.fetch_sub(1, Ordering::AcqRel);
             metrics.tls_dropped.fetch_add(1, Ordering::Relaxed);
             log_event("tls", "client", peer, "DROP", "MAX_CONCURRENT_CONNS");
@@ -2905,7 +3852,10 @@ fn run_tls_proxy(listener: TcpListener, upstream: SocketAddr, cfg: Arc<Config>, 
         }
         let cfg_c = Arc::clone(&cfg);
         let met_c = Arc::clone(&metrics);
-        thread::spawn(move || handle_tls_client(stream, peer, upstream, &cfg_c, met_c));
+        thread::spawn(move || {
+            let _ip_guard = ip_guard;
+            handle_tls_client(stream, peer, upstream, &cfg_c, met_c)
+        });
     }
 }
 
@@ -2923,52 +3873,62 @@ fn ephemeral_bind_for_upstream(upstream: SocketAddr) -> SocketAddr {
     }
 }
 
+/// Inspect one IKE datagram; with `--ike-udp-encap` (UDP/4500) the non-ESP marker is stripped first.
+fn inspect_ike_datagram(cfg: &Config, pkt: &[u8]) -> runux_pp26_4956_crypto_guard::pp26_4956_ebpf_guard::FilterDecision {
+    if cfg.ike_udp_encap {
+        inspect_ikev2_udp_encap(pkt, cfg.ppk_mandatory)
+    } else {
+        inspect_ikev2_packet(pkt, cfg.ppk_mandatory)
+    }
+}
+
 fn run_ike_proxy(sock: UdpSocket, upstream: SocketAddr, cfg: Arc<Config>, metrics: Arc<Metrics>) {
     let listen = sock.local_addr().unwrap_or(upstream);
-    eprintln!("{{\"ts\":{},\"event\":\"ike_proxy_listening\",\"addr\":\"{}\"}}", unix_ts(), listen);
+    eprintln!("{{\"ts\":{},\"event\":\"ike_proxy_listening\",\"addr\":\"{}\",\"mode\":\"{}\",\"udp_encap\":{}}}", unix_ts(), listen, cfg.mode.as_str(), cfg.ike_udp_encap);
     let mut buf = [0u8; 4096];
     loop {
         let Ok((n, peer)) = sock.recv_from(&mut buf) else {
             continue;
         };
-        let dec = inspect_ikev2_packet(&buf[..n], cfg.ppk_mandatory);
-        if dec.verdict != FilterVerdict::Allow {
-            metrics.ike_dropped.fetch_add(1, Ordering::Relaxed);
-            log_event("ikev2", "client", peer, "DROP", &format!("{:?}", dec.reason));
+        let dec = inspect_ike_datagram(&cfg, &buf[..n]);
+        if dec.verdict != FilterVerdict::Allow
+            && !policy_gate(&cfg, &metrics.ike_dropped, &metrics.ike_would_drop, "ikev2", "client", peer, &format!("{:?}", dec.reason))
+        {
             continue;
         }
-        if metrics.ike_inflight.fetch_add(1, Ordering::AcqRel) >= MAX_IKE_INFLIGHT {
+        if metrics.ike_inflight.fetch_add(1, Ordering::AcqRel) >= cfg.max_ike_inflight {
             metrics.ike_inflight.fetch_sub(1, Ordering::AcqRel);
             metrics.ike_dropped.fetch_add(1, Ordering::Relaxed);
             log_event("ikev2", "client", peer, "DROP", "MAX_IKE_INFLIGHT");
             continue;
         }
-        metrics.ike_allowed.fetch_add(1, Ordering::Relaxed);
-        log_event("ikev2", "client", peer, "ALLOW", "PP26_4956_RFC8784_OK");
+        if dec.verdict == FilterVerdict::Allow {
+            metrics.ike_allowed.fetch_add(1, Ordering::Relaxed);
+            log_event("ikev2", "client", peer, "ALLOW", "PP26_4956_RFC8784_OK");
+        }
 
         let Ok(reply_sock) = sock.try_clone() else {
             metrics.ike_inflight.fetch_sub(1, Ordering::AcqRel);
             continue;
         };
         let pkt = buf[..n].to_vec();
-        let ppk_mandatory = cfg.ppk_mandatory;
         let met_c = Arc::clone(&metrics);
+        let cfg_c = Arc::clone(&cfg);
         thread::spawn(move || {
             let _guard = IkeInflightGuard(Arc::clone(&met_c));
             let bind_addr = ephemeral_bind_for_upstream(upstream);
             if let Ok(up) = UdpSocket::bind(bind_addr) {
-                let _ = up.set_read_timeout(Some(IKE_UPSTREAM_TIMEOUT));
-                let _ = up.set_write_timeout(Some(IKE_UPSTREAM_TIMEOUT));
+                let _ = up.set_read_timeout(Some(cfg_c.ike_upstream_timeout));
+                let _ = up.set_write_timeout(Some(cfg_c.ike_upstream_timeout));
                 // Connected UDP socket enforces kernel-level peer-IP/port filtering on replies
                 if up.connect(upstream).is_ok() && up.send(&pkt).is_ok() {
                     let mut resp = [0u8; 4096];
                     if let Ok(rn) = up.recv(&mut resp) {
-                        let rdec = inspect_ikev2_packet(&resp[..rn], ppk_mandatory);
-                        if rdec.verdict == FilterVerdict::Allow {
+                        let rdec = inspect_ike_datagram(&cfg_c, &resp[..rn]);
+                        if rdec.verdict == FilterVerdict::Allow
+                            || policy_gate(&cfg_c, &met_c.ike_dropped, &met_c.ike_would_drop, "ikev2", "server", peer, &format!("{:?}", rdec.reason))
+                        {
                             let _ = reply_sock.send_to(&resp[..rn], peer);
-                        } else {
-                            met_c.ike_dropped.fetch_add(1, Ordering::Relaxed);
-                            log_event("ikev2", "server", peer, "DROP", &format!("{:?}", rdec.reason));
                         }
                     }
                 }
@@ -3000,18 +3960,47 @@ fn health_route_response(req_str: &str, cfg: &Config, metrics: &Metrics) -> (&'s
         (
             "200 OK",
             format!(
-                "{{\"tls_allowed\":{},\"tls_dropped\":{},\"ike_allowed\":{},\"ike_dropped\":{},\"quic_dropped\":{},\"active_conns\":{},\"ike_inflight\":{},\"require_hybrid_pqc\":{},\"strict_client_groups\":{},\"ppk_mandatory\":{},\"allow_ech\":{}}}",
+                concat!(
+                    "{{\"mode\":\"{}\",\"tls_allowed\":{},\"tls_dropped\":{},\"tls_would_drop\":{},",
+                    "\"ike_allowed\":{},\"ike_dropped\":{},\"ike_would_drop\":{},\"quic_dropped\":{},",
+                    "\"per_ip_rejected\":{},\"ch_inspected\":{},\"ch_hybrid_offered\":{},",
+                    "\"ch_pq_or_hybrid_offered\":{},\"ch_legacy_group_offered\":{},\"ch_legacy_cipher_offered\":{},",
+                    "\"ch_ech_present\":{},\"sh_hybrid_selected\":{},\"sh_pq_or_hybrid_selected\":{},",
+                    "\"active_conns\":{},\"ike_inflight\":{},\"require_hybrid_pqc\":{},\"strict_client_groups\":{},",
+                    "\"strict_client_ciphers\":{},\"ppk_mandatory\":{},\"allow_ech\":{},\"ike_udp_encap\":{},",
+                    "\"max_conns\":{},\"max_conns_per_ip\":{},\"max_ike_inflight\":{},",
+                    "\"handshake_timeout_secs\":{},\"idle_timeout_secs\":{}}}"
+                ),
+                cfg.mode.as_str(),
                 metrics.tls_allowed.load(Ordering::Relaxed),
                 metrics.tls_dropped.load(Ordering::Relaxed),
+                metrics.tls_would_drop.load(Ordering::Relaxed),
                 metrics.ike_allowed.load(Ordering::Relaxed),
                 metrics.ike_dropped.load(Ordering::Relaxed),
+                metrics.ike_would_drop.load(Ordering::Relaxed),
                 metrics.quic_dropped.load(Ordering::Relaxed),
+                metrics.per_ip_rejected.load(Ordering::Relaxed),
+                metrics.ch_inspected.load(Ordering::Relaxed),
+                metrics.ch_hybrid_offered.load(Ordering::Relaxed),
+                metrics.ch_pq_or_hybrid_offered.load(Ordering::Relaxed),
+                metrics.ch_legacy_group_offered.load(Ordering::Relaxed),
+                metrics.ch_legacy_cipher_offered.load(Ordering::Relaxed),
+                metrics.ch_ech_present.load(Ordering::Relaxed),
+                metrics.sh_hybrid_selected.load(Ordering::Relaxed),
+                metrics.sh_pq_or_hybrid_selected.load(Ordering::Relaxed),
                 metrics.active_conns.load(Ordering::Relaxed),
                 metrics.ike_inflight.load(Ordering::Relaxed),
                 cfg.require_hybrid_pqc,
                 cfg.strict_client_groups,
+                cfg.strict_client_ciphers,
                 cfg.ppk_mandatory,
                 cfg.allow_ech,
+                cfg.ike_udp_encap,
+                cfg.max_conns,
+                cfg.max_conns_per_ip,
+                cfg.max_ike_inflight,
+                cfg.handshake_timeout.as_secs(),
+                cfg.idle_timeout.map(|d| d.as_secs()).unwrap_or(0),
             ),
         )
     } else if matches!(first_line, "GET /healthz HTTP/1.1" | "GET /healthz HTTP/1.0") {
@@ -3076,6 +4065,11 @@ fn parse_socket_arg(flag: &str, val: Option<&String>) -> Result<SocketAddr, Stri
     fallback.ok_or_else(|| format!("no socket addresses resolved for {flag}: {raw}"))
 }
 
+fn parse_num_arg(flag: &str, val: Option<&String>) -> Result<u64, String> {
+    let raw = val.ok_or_else(|| format!("missing value for {flag}"))?;
+    raw.parse::<u64>().map_err(|_| format!("invalid non-negative integer for {flag}: {raw}"))
+}
+
 fn parse_args_from(args: &[String]) -> Result<Config, String> {
     let mut cfg = Config {
         tls_listen: None,
@@ -3084,10 +4078,20 @@ fn parse_args_from(args: &[String]) -> Result<Config, String> {
         ike_upstream: None,
         quic_block_listen: None,
         health_listen: None,
+        // Conservative default for a drop-in edge: observe first, enforce explicitly.
+        mode: Mode::Monitor,
         require_hybrid_pqc: true,
         strict_client_groups: false,
+        strict_client_ciphers: false,
         ppk_mandatory: true,
-        allow_ech: false,
+        allow_ech: true,
+        ike_udp_encap: false,
+        max_conns: DEFAULT_MAX_CONCURRENT_CONNS,
+        max_conns_per_ip: DEFAULT_MAX_CONNS_PER_IP,
+        max_ike_inflight: DEFAULT_MAX_IKE_INFLIGHT,
+        handshake_timeout: DEFAULT_HANDSHAKE_TIMEOUT,
+        idle_timeout: Some(DEFAULT_IDLE_TIMEOUT),
+        ike_upstream_timeout: DEFAULT_IKE_UPSTREAM_TIMEOUT,
     };
     let mut i = 1;
     while i < args.len() {
@@ -3098,14 +4102,69 @@ fn parse_args_from(args: &[String]) -> Result<Config, String> {
             "--ike-upstream" => { i += 1; cfg.ike_upstream = Some(parse_socket_arg("--ike-upstream", args.get(i))?); }
             "--quic-block-listen" => { i += 1; cfg.quic_block_listen = Some(parse_socket_arg("--quic-block-listen", args.get(i))?); }
             "--health-listen" => { i += 1; cfg.health_listen = Some(parse_socket_arg("--health-listen", args.get(i))?); }
+            "--mode" => {
+                i += 1;
+                cfg.mode = match args.get(i).map(String::as_str) {
+                    Some("monitor") => Mode::Monitor,
+                    Some("enforce") => Mode::Enforce,
+                    Some(other) => return Err(format!("invalid --mode {other} (expected monitor|enforce)")),
+                    None => return Err("missing value for --mode".to_string()),
+                };
+            }
             "--require-hybrid-pqc" => cfg.require_hybrid_pqc = true,
             "--allow-classical-p384-interim" => cfg.require_hybrid_pqc = false,
             "--strict-client-groups" => cfg.strict_client_groups = true,
+            "--strict-client-ciphers" => cfg.strict_client_ciphers = true,
+            // ECH is allowed by default; `--allow-ech` is kept as an accepted no-op for old configs.
             "--allow-ech" => cfg.allow_ech = true,
+            "--block-ech" => cfg.allow_ech = false,
             "--no-ppk-mandatory" => cfg.ppk_mandatory = false,
+            "--ike-udp-encap" => cfg.ike_udp_encap = true,
+            "--max-conns" => {
+                i += 1;
+                cfg.max_conns = usize::try_from(parse_num_arg("--max-conns", args.get(i))?).map_err(|_| "--max-conns too large".to_string())?;
+                if cfg.max_conns == 0 {
+                    return Err("--max-conns must be >= 1".to_string());
+                }
+            }
+            "--max-conns-per-ip" => {
+                i += 1;
+                cfg.max_conns_per_ip = usize::try_from(parse_num_arg("--max-conns-per-ip", args.get(i))?).map_err(|_| "--max-conns-per-ip too large".to_string())?;
+            }
+            "--max-ike-inflight" => {
+                i += 1;
+                cfg.max_ike_inflight = usize::try_from(parse_num_arg("--max-ike-inflight", args.get(i))?).map_err(|_| "--max-ike-inflight too large".to_string())?;
+                if cfg.max_ike_inflight == 0 {
+                    return Err("--max-ike-inflight must be >= 1".to_string());
+                }
+            }
+            "--handshake-timeout-secs" => {
+                i += 1;
+                let v = parse_num_arg("--handshake-timeout-secs", args.get(i))?;
+                if v == 0 || v > 300 {
+                    return Err("--handshake-timeout-secs must be in 1..=300".to_string());
+                }
+                cfg.handshake_timeout = Duration::from_secs(v);
+            }
+            "--idle-timeout-secs" => {
+                i += 1;
+                let v = parse_num_arg("--idle-timeout-secs", args.get(i))?;
+                cfg.idle_timeout = if v == 0 { None } else { Some(Duration::from_secs(v)) };
+            }
+            "--ike-upstream-timeout-ms" => {
+                i += 1;
+                let v = parse_num_arg("--ike-upstream-timeout-ms", args.get(i))?;
+                if v == 0 || v > 60_000 {
+                    return Err("--ike-upstream-timeout-ms must be in 1..=60000".to_string());
+                }
+                cfg.ike_upstream_timeout = Duration::from_millis(v);
+            }
             other => return Err(format!("unknown argument: {other}")),
         }
         i += 1;
+    }
+    if cfg.max_conns_per_ip > cfg.max_conns {
+        cfg.max_conns_per_ip = cfg.max_conns;
     }
     if cfg.tls_listen.is_some() != cfg.tls_upstream.is_some() {
         return Err("--tls-listen and --tls-upstream must be provided together".to_string());
@@ -3132,11 +4191,20 @@ fn main() {
         Ok(c) => Arc::new(c),
         Err(msg) => {
             eprintln!("Configuration error: {msg}");
-            eprintln!("Usage: runux-crypto-fw --tls-listen IP:PORT --tls-upstream IP:PORT [--ike-listen IP:PORT --ike-upstream IP:PORT] [--quic-block-listen IP:PORT] [--health-listen IP:PORT]");
+            eprintln!("Usage: runux-crypto-fw --tls-listen IP:PORT --tls-upstream IP:PORT [--ike-listen IP:PORT --ike-upstream IP:PORT] [--quic-block-listen IP:PORT] [--health-listen IP:PORT] [--mode monitor|enforce] (see docs/wire-policy.md)");
             std::process::exit(2);
         }
     };
 
+    eprintln!(
+        "{{\"ts\":{},\"event\":\"startup\",\"mode\":\"{}\",\"require_hybrid_pqc\":{},\"allow_ech\":{}}}",
+        unix_ts(), cfg.mode.as_str(), cfg.require_hybrid_pqc, cfg.allow_ech
+    );
+    if cfg.strict_client_groups || cfg.strict_client_ciphers {
+        eprintln!(
+            "{{\"event\":\"lab_only_warning\",\"reason\":\"STRICT_CLIENT_OFFER_CHECKS\",\"warning\":\"--strict-client-groups/--strict-client-ciphers drop mainstream browsers and OpenSSL clients; lab use only\"}}"
+        );
+    }
     if !cfg.require_hybrid_pqc {
         eprintln!(
             "{{\"event\":\"hndl_warning\",\"reason\":\"ALLOW_CLASSICAL_P384_INTERIM_OPT_OUT\",\"warning\":\"P-384 standalone is NOT HNDL-safe; enable hybrid PQC ASAP\"}}"
@@ -3202,7 +4270,7 @@ fn main() {
 mod tests {
     use super::*;
     use runux_pp26_4956_crypto_guard::pp26_4956_ebpf_guard::{
-        TLS_EXT_EARLY_DATA, TLS_EXT_ENCRYPTED_CLIENT_HELLO,
+        inspect_tls_handshake_message, tls_key_share_len, TLS_EXT_EARLY_DATA, TLS_EXT_ENCRYPTED_CLIENT_HELLO,
     };
 
     fn s(items: &[&str]) -> Vec<String> {
@@ -3253,9 +4321,13 @@ mod tests {
     fn build_hs_server_hello(group: u16) -> Vec<u8> {
         let mut exts = Vec::new();
         exts.extend_from_slice(&[0x00, 0x2B, 0x00, 0x02, 0x03, 0x04]);
-        exts.extend_from_slice(&[0x00, 0x33, 0x00, 0x06]);
+        // key_share with the RFC-correct ServerHello key_exchange length for the group
+        let klen = tls_key_share_len(group).map(|(_, sh)| sh).unwrap_or(2);
+        exts.extend_from_slice(&[0x00, 0x33]);
+        exts.extend_from_slice(&(4 + klen).to_be_bytes());
         exts.extend_from_slice(&group.to_be_bytes());
-        exts.extend_from_slice(&[0x00, 0x02, 0xAB, 0xCD]);
+        exts.extend_from_slice(&klen.to_be_bytes());
+        exts.extend(std::iter::repeat_n(0xABu8, usize::from(klen)));
 
         let mut body = vec![0x03, 0x03];
         body.extend_from_slice(&[0x22u8; 32]);
@@ -3324,7 +4396,11 @@ mod tests {
         ])).unwrap();
         assert!(cfg_default.require_hybrid_pqc);
         assert!(cfg_default.ppk_mandatory);
-        assert!(!cfg_default.allow_ech);
+        // W2: ECH allowed by default; W4: monitor mode by default; W3: no strict client-offer checks
+        assert!(cfg_default.allow_ech);
+        assert_eq!(cfg_default.mode, Mode::Monitor);
+        assert!(!cfg_default.strict_client_groups);
+        assert!(!cfg_default.strict_client_ciphers);
         assert!(cfg_default.quic_block_listen.is_none());
         assert_eq!(cfg_default.tls_upstream.unwrap().port(), 9443);
 
@@ -3369,7 +4445,10 @@ mod tests {
         let (st, body) = health_route_response("GET /metrics HTTP/1.0\r\n", &cfg, &m);
         assert_eq!(st, "200 OK");
         assert!(body.contains("\"quic_dropped\":3"));
-        assert!(body.contains("\"allow_ech\":false"));
+        assert!(body.contains("\"allow_ech\":true"));
+        assert!(body.contains("\"mode\":\"monitor\""));
+        assert!(body.contains("\"ch_hybrid_offered\":0"));
+        assert!(body.contains("\"max_conns_per_ip\":32"));
         assert!(body.contains("\"require_hybrid_pqc\":true"));
         assert!(body.contains("\"tls_allowed\":0"));
         assert!(body.contains("\"ppk_mandatory\":true"));
@@ -3464,18 +4543,12 @@ mod tests {
             }
         });
 
-        let cfg = Config {
-            tls_listen: None,
-            tls_upstream: None,
-            ike_listen: None,
-            ike_upstream: None,
-            quic_block_listen: None,
-            health_listen: None,
-            require_hybrid_pqc: true,
-            strict_client_groups: true,
-            ppk_mandatory: true,
-            allow_ech: false,
-        };
+        // Explicit enforce mode with ECH blocked and strict client groups: this test exercises the
+        // drop paths of the relay (the shipped defaults are monitor mode with ECH allowed).
+        let mut cfg = parse_args_from(&s(&["bin", "--health-listen", "127.0.0.1:0"])).unwrap();
+        cfg.mode = Mode::Enforce;
+        cfg.strict_client_groups = true;
+        cfg.allow_ech = false;
         let metrics = Arc::new(Metrics::new());
 
         // 1. Valid fragmented 2-record SecP384r1MLKEM1024 ClientHello -> ALLOW end-to-end
@@ -3557,6 +4630,115 @@ mod tests {
         assert_eq!(metrics.tls_dropped.load(Ordering::Relaxed), 4);
         let _ = b2_srv.join();
     }
+
+    #[test]
+    fn w4_mode_action_and_new_flags() {
+        assert_eq!(mode_action(Mode::Monitor, FilterVerdict::Drop), (FwAction::Forward, "WOULD_DROP"));
+        assert_eq!(mode_action(Mode::Enforce, FilterVerdict::Drop), (FwAction::Drop, "DROP"));
+        assert_eq!(mode_action(Mode::Monitor, FilterVerdict::Allow), (FwAction::Forward, "ALLOW"));
+        assert_eq!(mode_action(Mode::Enforce, FilterVerdict::Allow), (FwAction::Forward, "ALLOW"));
+
+        let base = ["bin", "--health-listen", "127.0.0.1:8080"];
+        let with = |extra: &[&str]| {
+            let mut v: Vec<&str> = base.to_vec();
+            v.extend_from_slice(extra);
+            parse_args_from(&s(&v))
+        };
+        let c = with(&[]).unwrap();
+        assert_eq!(c.mode, Mode::Monitor);
+        assert_eq!(c.max_conns, DEFAULT_MAX_CONCURRENT_CONNS);
+        assert_eq!(c.max_conns_per_ip, DEFAULT_MAX_CONNS_PER_IP);
+        assert_eq!(c.idle_timeout, Some(DEFAULT_IDLE_TIMEOUT));
+        assert!(!c.ike_udp_encap);
+        assert_eq!(with(&["--mode", "enforce"]).unwrap().mode, Mode::Enforce);
+        assert!(with(&["--mode", "block"]).is_err());
+        assert!(with(&["--mode"]).is_err());
+        assert!(!with(&["--block-ech"]).unwrap().allow_ech);
+        assert!(with(&["--allow-ech"]).unwrap().allow_ech);
+        assert!(with(&["--strict-client-ciphers"]).unwrap().strict_client_ciphers);
+        assert!(with(&["--ike-udp-encap"]).unwrap().ike_udp_encap);
+        let lim = with(&[
+            "--max-conns", "1000", "--max-conns-per-ip", "0", "--max-ike-inflight", "8",
+            "--handshake-timeout-secs", "10", "--idle-timeout-secs", "0", "--ike-upstream-timeout-ms", "250",
+        ]).unwrap();
+        assert_eq!(lim.max_conns, 1000);
+        assert_eq!(lim.max_conns_per_ip, 0);
+        assert_eq!(lim.max_ike_inflight, 8);
+        assert_eq!(lim.handshake_timeout, Duration::from_secs(10));
+        assert_eq!(lim.idle_timeout, None);
+        assert_eq!(lim.ike_upstream_timeout, Duration::from_millis(250));
+        assert!(with(&["--max-conns", "0"]).is_err());
+        assert!(with(&["--max-conns", "-1"]).is_err());
+        assert!(with(&["--handshake-timeout-secs", "0"]).is_err());
+        assert!(with(&["--max-ike-inflight", "0"]).is_err());
+        // Per-IP cap never exceeds the global cap
+        assert_eq!(with(&["--max-conns", "4", "--max-conns-per-ip", "64"]).unwrap().max_conns_per_ip, 4);
+    }
+
+    #[test]
+    fn w7_per_ip_connection_cap() {
+        let m = Metrics::new();
+        let a: IpAddr = "192.0.2.1".parse().unwrap();
+        let b: IpAddr = "192.0.2.2".parse().unwrap();
+        assert!(m.try_acquire_ip(a, 2));
+        assert!(m.try_acquire_ip(a, 2));
+        assert!(!m.try_acquire_ip(a, 2), "third connection from one IP is refused");
+        assert!(m.try_acquire_ip(b, 2), "other clients are not locked out");
+        m.release_ip(a);
+        assert!(m.try_acquire_ip(a, 2));
+        assert!(m.try_acquire_ip(a, 0), "0 disables the cap");
+        m.release_ip(a);
+        m.release_ip(a);
+        m.release_ip(b);
+        assert!(m.per_ip.lock().unwrap().is_empty());
+    }
+
+    #[test]
+    fn w4_monitor_mode_forwards_would_drop_and_counts_offers() {
+        // Upstream answers with a classical x25519 ServerHello, which the policy rejects.
+        let up_listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        let up_addr = up_listener.local_addr().unwrap();
+        let sh_wire = fragment_as_tls_records(&build_hs_server_hello(0x001D), &[1_000]);
+        let srv = thread::spawn(move || {
+            if let Ok((mut s, _)) = up_listener.accept() {
+                let _ = s.set_read_timeout(Some(Duration::from_secs(5)));
+                let mut buf = vec![0u8; 4096];
+                let _ = s.read(&mut buf);
+                let _ = s.write_all(&sh_wire);
+                let _ = s.write_all(b"\x17\x03\x03\x00\x04PING");
+                let _ = s.shutdown(Shutdown::Write);
+                let _ = io::copy(&mut s, &mut io::sink());
+            }
+        });
+        // Default config: monitor mode, hybrid PQC required. Client offers x25519 only.
+        let cfg = parse_args_from(&s(&["bin", "--health-listen", "127.0.0.1:0"])).unwrap();
+        assert_eq!(cfg.mode, Mode::Monitor);
+        let metrics = Arc::new(Metrics::new());
+        let mut ks = vec![0x00, 0x33, 0x00, 0x26, 0x00, 0x24, 0x00, 0x1D, 0x00, 0x20];
+        ks.extend_from_slice(&[0x42; 32]);
+        let ch = build_hs_client_hello(0x001D, &[(0x0033, &ks[4..])]);
+        let ch_wire = fragment_as_tls_records(&ch, &[1_000]);
+        let fe = TcpListener::bind("127.0.0.1:0").unwrap();
+        let fe_addr = fe.local_addr().unwrap();
+        let cli = thread::spawn(move || {
+            let mut c = TcpStream::connect(fe_addr).unwrap();
+            c.write_all(&ch_wire).unwrap();
+            let mut resp = Vec::new();
+            let _ = c.read_to_end(&mut resp);
+            resp
+        });
+        let (stream, peer) = fe.accept().unwrap();
+        handle_tls_client(stream, peer, up_addr, &cfg, Arc::clone(&metrics));
+        let resp = cli.join().unwrap();
+        let _ = srv.join();
+        assert!(resp.ends_with(b"PING"), "monitor mode relays the connection");
+        assert_eq!(metrics.tls_would_drop.load(Ordering::Relaxed), 2, "ClientHello and ServerHello would drop");
+        assert_eq!(metrics.tls_dropped.load(Ordering::Relaxed), 0);
+        assert_eq!(metrics.tls_allowed.load(Ordering::Relaxed), 0);
+        assert_eq!(metrics.ch_inspected.load(Ordering::Relaxed), 1);
+        assert_eq!(metrics.ch_hybrid_offered.load(Ordering::Relaxed), 0);
+        assert_eq!(metrics.sh_hybrid_selected.load(Ordering::Relaxed), 0);
+    }
 }
 """
 
@@ -3591,7 +4773,13 @@ def generate_wave3_patch_kit(out_dir: Path) -> Dict[str, Any]:
                 },
                 "tls_allowed_groups_strict_interim": [TLS_GROUP_NAMES[g] for g in sorted(TLS_PP26_4956_ALLOWED_GROUPS)],
                 "tls_forbidden_legacy_groups": [TLS_GROUP_NAMES[g] for g in sorted(TLS_FORBIDDEN_LEGACY_GROUPS)],
+                "tls_decision_basis": "server selection (ServerHello/HRR group and suite); client offers are observed",
+                "tls_hybrid_groups": [TLS_GROUP_NAMES[g] for g in sorted(TLS_HYBRID_GROUPS)],
+                "tls_pure_mlkem_groups": [TLS_GROUP_NAMES[g] for g in sorted(TLS_PURE_MLKEM_GROUPS)],
+                "tls_ech_allowed_by_default": True,
                 "ike_allowed_dh_groups": sorted(IKE_PP26_4956_ALLOWED_DH_GROUPS),
+                "ike_addke_allowed_transform_ids": sorted(IKE_ADDKE_ALLOWED_IDS),
+                "ike_encrypted_exchanges": sorted(IKE_ENCRYPTED_EXCHANGES),
                 "ike_forbidden_dh_groups": sorted(IKE_FORBIDDEN_DH_GROUPS),
                 "rfc8784_notify_types": {
                     "USE_PPK": RFC8784_NOTIFY_USE_PPK,

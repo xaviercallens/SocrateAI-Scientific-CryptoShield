@@ -238,7 +238,7 @@ def verify_s1_hndl_hybrid_pqc_default(repo_root: Path) -> Dict[str, Any]:
     fw_default_true = "require_hybrid_pqc: true" in fw_src
     has_explicit_opt_out = "--allow-classical-p384-interim" in fw_src
     docker_enforces_pqc = "--require-hybrid-pqc" in docker_src and "--quic-block-listen" in docker_src
-    guard_blocks_p384_when_pqc = "is_tls_hybrid_pqc_group(group)" in guard_src
+    guard_blocks_p384_when_pqc = "is_tls_pq_or_hybrid_group(group)" in guard_src
 
     passed = (
         default_drops_p384
@@ -292,10 +292,12 @@ def verify_s2_post_sh_cert_quic_ech(repo_root: Path) -> Dict[str, Any]:
         hidden_p256_caught = (not res["pp26_4956_compliant"]) or (not res["chrome_164_ready"])
 
     quic_drop_present = "QuicUninspectedBypass" in guard_src and "--quic-block-listen" in fw_src
-    ech_drop_present = "EncryptedClientHelloBypass" in guard_src and "0xFE0D" in guard_src
+    # ECH (0xFE0D) is allowed by default (Chrome sends GREASE ECH); the ServerHello selected group,
+    # which stays in the clear, is still enforced, and `--block-ech` restores the drop.
+    ech_policy_present = "EncryptedClientHelloBypass" in guard_src and "0xFE0D" in guard_src and "--block-ech" in fw_src
     live_probe_callable = callable(audit_live_upstream_tls_cert)
 
-    passed = hidden_p256_caught and quic_drop_present and ech_drop_present and live_probe_callable
+    passed = hidden_p256_caught and quic_drop_present and ech_policy_present and live_probe_callable
     return {
         "scenario": "S2_Post_ServerHello_Cert_QUIC_ECH",
         "epistemic_tag": "OFFICIAL_POLICY",
@@ -305,12 +307,13 @@ def verify_s2_post_sh_cert_quic_ech(repo_root: Path) -> Dict[str, Any]:
             "active_out_of_band_cert_audit_catches_hidden_p256": hidden_p256_caught,
             "live_upstream_cert_auditor_available": live_probe_callable,
             "quic_udp_bypass_drop_guard_present": quic_drop_present,
-            "tls_ech_0xfe0d_blocked_by_default": ech_drop_present,
+            "tls_ech_0xfe0d_policy_allow_by_default_blockable": ech_policy_present,
         },
         "architectural_note": (
             "Zero-TLS-termination L4/L5 proxy intentionally holds zero private keys; post-ServerHello "
             "certificate chains are verified out-of-band via `audit_live_upstream_tls_cert`, while QUIC "
-            "(UDP:443) and uninspected ECH (0xFE0D) bypasses are blocked at the edge."
+            "(UDP:443) is blocked at the edge. ECH (0xFE0D) is allowed by default because the ServerHello "
+            "group check stays in the clear; `--block-ech` blocks it."
         ),
     }
 

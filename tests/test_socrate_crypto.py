@@ -3286,7 +3286,7 @@ class TestLeakResilienceLoopV160(unittest.TestCase):
         self.assertEqual(qres["action"], "DROP")
         self.assertEqual(qres["reason"], "QUIC_UNINSPECTED_BYPASS")
 
-        # 4. TLS 1.3 0-RTT early_data (0x002A) & ECH (0xFE0D) fail-closed
+        # 4. TLS 1.3 0-RTT early_data (0x002A) fail-closed; ECH (0xFE0D) allowed by default (W2), blockable
         def _inject_ext(rec: bytes, ext_type: int, payload: bytes) -> bytes:
             hs = bytearray(rec[5:])
             # Append extension to end of extensions list and bump lengths
@@ -3310,7 +3310,8 @@ class TestLeakResilienceLoopV160(unittest.TestCase):
         ch_0rtt = _inject_ext(pqc_ch, 0x002A, b"")
         self.assertEqual(inspect_tls_handshake_pp26_4956(ch_0rtt)["reason"], "FORBIDDEN_EARLY_DATA_0RTT")
         ch_ech = _inject_ext(pqc_ch, 0xFE0D, b"\x00\x01\x02\x03")
-        self.assertEqual(inspect_tls_handshake_pp26_4956(ch_ech)["reason"], "ENCRYPTED_CLIENT_HELLO_BYPASS")
+        self.assertEqual(inspect_tls_handshake_pp26_4956(ch_ech)["action"], "ALLOW")
+        self.assertEqual(inspect_tls_handshake_pp26_4956(ch_ech, allow_ech=False)["reason"], "ENCRYPTED_CLIENT_HELLO_BYPASS")
         self.assertEqual(inspect_tls_handshake_pp26_4956(ch_ech, allow_ech=True)["action"], "ALLOW")
         # Empty QUIC datagram -> MALFORMED_PACKET (1-to-1 parity with Rust inspect_quic_packet)
         self.assertEqual(inspect_quic_packet_pp26_4956(b"")["reason"], "MALFORMED_PACKET")
@@ -3604,9 +3605,11 @@ class TestV2ReleaseDockerCloudAndTrustDocs(unittest.TestCase):
                 "8443:8443/udp",
                 "--quic-block-listen",
                 "--require-hybrid-pqc",
-                "--strict-client-groups",
+                "--mode",
             ):
                 self.assertIn(must_have, c_txt, f"{compose_rel} missing hardening directive {must_have!r}")
+            # W3: the lab-only client-offer checks drop mainstream browsers; never ship them enabled
+            self.assertNotIn('- "--strict-client-groups"', c_txt)
 
         gui_compose_txt = (ROOT / "sdk/docker/docker-compose.shield-gui.yml").read_text(encoding="utf-8")
         self.assertIn("/tmp:rw,noexec,nosuid,size=16m", gui_compose_txt)

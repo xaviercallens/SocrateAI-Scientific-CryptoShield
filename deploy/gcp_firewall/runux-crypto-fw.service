@@ -35,7 +35,9 @@ LimitCORE=0
 MemoryMax=128M
 MemorySwapMax=0
 CPUQuota=50%
-ExecStart=/usr/local/bin/runux-crypto-fw \
+# Validation VM: the live attack suite measures drops, so enforcement is explicit here
+# (the binary default is `--mode monitor`; see docs/wire-policy.md).
+ExecStart=/usr/local/bin/runux-crypto-fw --mode enforce \
   --tls-listen 0.0.0.0:8443 --tls-upstream 127.0.0.1:9443 \
   --ike-listen 0.0.0.0:8500 --ike-upstream 127.0.0.1:9500 \
   --health-listen 0.0.0.0:8080

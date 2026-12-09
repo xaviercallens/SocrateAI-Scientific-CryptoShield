@@ -32,12 +32,35 @@
     "secp224r1",
     "ffdhe2048"
   ],
+  "tls_decision_basis": "server selection (ServerHello/HRR group and suite); client offers are observed",
+  "tls_hybrid_groups": [
+    "SecP256r1MLKEM768",
+    "X25519MLKEM768",
+    "SecP384r1MLKEM1024"
+  ],
+  "tls_pure_mlkem_groups": [
+    "MLKEM768",
+    "MLKEM1024"
+  ],
+  "tls_ech_allowed_by_default": true,
   "ike_allowed_dh_groups": [
     16,
     17,
     18,
     20,
     21
+  ],
+  "ike_addke_allowed_transform_ids": [
+    0,
+    36,
+    37
+  ],
+  "ike_encrypted_exchanges": [
+    35,
+    36,
+    37,
+    43,
+    44
   ],
   "ike_forbidden_dh_groups": [
     1,

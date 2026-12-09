@@ -64,8 +64,9 @@ for _ in $(seq 1 30); do
   sleep 0.1
 done
 
-echo "[4/7] Verifying Scenario #1 FAIL-CLOSED default (NO opt-out flag -> require_hybrid_pqc=true DROPS P-384)..."
-"$FW_BIN" \
+echo "[4/7] Verifying Scenario #1 enforce mode with default policy (require_hybrid_pqc=true DROPS P-384)..."
+# Enforcement is explicit: the binary defaults to `--mode monitor` (log WOULD_DROP, forward).
+"$FW_BIN" --mode enforce \
   --tls-listen 127.0.0.1:18444 --tls-upstream 127.0.0.1:19443 \
   --health-listen 127.0.0.1:18081 >"$TMP_DIR/fw_default.log" 2>&1 &
 DEFAULT_FW_PID=$!
@@ -97,7 +98,7 @@ wait "$DEFAULT_FW_PID" 2>/dev/null || true
 echo "  [PASS] Default startup (no opt-out) DROPPED classical P-384-only ClientHello (require_hybrid_pqc=true)"
 
 echo "[5/7] Starting live Rust intelligent firewall with --allow-classical-p384-interim & --quic-block-listen..."
-"$FW_BIN" \
+"$FW_BIN" --mode enforce \
   --tls-listen 127.0.0.1:18443 --tls-upstream 127.0.0.1:19443 \
   --quic-block-listen 127.0.0.1:18443 \
   --ike-listen 127.0.0.1:18500 --ike-upstream 127.0.0.1:19500 \
@@ -141,6 +142,13 @@ printf 'GET / HTTP/1.0\r\n\r\n' | timeout 5 openssl s_client -connect 127.0.0.1:
 grep -q "secp384r1" "$TMP_DIR/p384.out" || grep -q "P-384" "$TMP_DIR/p384.out"
 grep -q "TLS_AES_256_GCM_SHA384" "$TMP_DIR/p384.out"
 echo "  [PASS] Live TLS 1.3 P-384 handshake ALLOWED & completed end-to-end (TLS_AES_256_GCM_SHA384)"
+
+# Probe 3b (W1 regression): default OpenSSL ClientHello WITHOUT -tls1_3 (TLS 1.2 + 1.3 offered, DHE and
+# static-RSA suites offered) plus ffdhe2048 in supported_groups -> server selects P-384 -> MUST SUCCEED.
+# Older releases dropped this ClientHello for its *offers*; the policy now decides on the ServerHello.
+printf 'GET / HTTP/1.0\r\n\r\n' | timeout 5 openssl s_client -connect 127.0.0.1:18443 -groups P-384:ffdhe2048 >"$TMP_DIR/p384_default_offer.out" 2>&1 || true
+grep -q "TLS_AES_256_GCM_SHA384" "$TMP_DIR/p384_default_offer.out"
+echo "  [PASS] Live default OpenSSL offer (DHE/RSA suites + ffdhe2048 offered) ALLOWED on P-384 selection"
 
 # Probe 4: Real OpenSSL s_client triggering HelloRetryRequest + RFC 8446 §D.4 dummy CCS (P-521:P-384 vs P-384 backend)
 printf 'GET / HTTP/1.0\r\n\r\n' | timeout 5 openssl s_client -connect 127.0.0.1:18443 -tls1_3 -groups P-521:P-384 >"$TMP_DIR/hrr.out" 2>&1 || true
@@ -213,6 +221,31 @@ assert m["ike_dropped"] >= 2, f"Expected ike_dropped >= 2, got {m}"
 assert m["ike_allowed"] >= 2, f"Expected ike_allowed >= 2, got {m}"
 assert m["quic_dropped"] >= 1, f"Expected quic_dropped >= 1, got {m}"
 assert m["require_hybrid_pqc"] is False, f"Expected require_hybrid_pqc=false under interim flag, got {m}"
-assert m["allow_ech"] is False, f"Expected allow_ech=false by default, got {m}"
-print("LOCAL LIVE FIREWALL VALIDATION: PASS (ALL 11 REAL NETWORK PROBES + DEFAULT HYBRID GATE + QUIC DROP + HRR + METRICS VERIFIED)")
+assert m["allow_ech"] is True, f"Expected allow_ech=true by default, got {m}"
+assert m["mode"] == "enforce", f"Expected explicit enforce mode, got {m}"
+assert m["ch_inspected"] >= 4 and m["ch_legacy_cipher_offered"] >= 1, f"Expected ClientHello offer counters, got {m}"
 PY
+
+echo "[7b] Verifying default monitor mode: a P-256-only handshake is logged WOULD_DROP and still relayed..."
+"$FW_BIN" \
+  --tls-listen 127.0.0.1:18445 --tls-upstream 127.0.0.1:19443 \
+  --health-listen 127.0.0.1:18082 --allow-classical-p384-interim >"$TMP_DIR/fw_monitor.log" 2>&1 &
+PIDS+=($!)
+for _ in $(seq 1 30); do
+  if curl -sf http://127.0.0.1:18082/healthz >/dev/null 2>&1; then
+    break
+  fi
+  sleep 0.2
+done
+printf 'GET / HTTP/1.0\r\n\r\n' | timeout 5 openssl s_client -connect 127.0.0.1:18445 -tls1_3 -groups P-256 -quiet >"$TMP_DIR/monitor_p256.out" 2>&1 || true
+grep -q "s_server" "$TMP_DIR/monitor_p256.out"
+grep -q '"verdict":"WOULD_DROP"' "$TMP_DIR/fw_monitor.log"
+MON_METRICS="$(curl -sf http://127.0.0.1:18082/metrics)"
+python3 - <<'PY' "$MON_METRICS"
+import json, sys
+m = json.loads(sys.argv[1])
+assert m["mode"] == "monitor", f"Expected monitor mode by default, got {m}"
+assert m["tls_would_drop"] >= 1 and m["tls_dropped"] == 0, f"Expected would-drop without drop, got {m}"
+PY
+echo "  [PASS] Monitor mode relayed the P-256 handshake and logged WOULD_DROP"
+echo "LOCAL LIVE FIREWALL VALIDATION: PASS (REAL NETWORK PROBES + DEFAULT HYBRID GATE + QUIC DROP + HRR + METRICS + MONITOR MODE VERIFIED)"
