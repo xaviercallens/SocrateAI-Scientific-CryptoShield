@@ -389,6 +389,81 @@ SignatureAlgorithms = ecdsa_secp384r1_sha384:ecdsa_secp521r1_sha512:rsa_pss_rsae
 Options      = -SessionTicket,ServerPreference
 """
 
+POSTGRESQL_P384_TLS13_CONF = """# Plan B [P0.1 / REX-004] — PostgreSQL 16/17+ Hardened TLS 1.3 P-384 Drop-In (with PG 18+ ML-KEM Note)
+# Deploy to `/etc/postgresql/<ver>/main/conf.d/99-socrate-tls13-p384.conf`.
+# Note: Enabling `ssl = on` from `off` is PGC_POSTMASTER and requires a server restart (`systemctl restart postgresql`);
+# subsequent cert/cipher updates can use `pg_ctl reload`.
+# IMPORTANT (OpenSSL Groups vs PG 16/17): On PostgreSQL 16/17, `ssl_ecdh_curve = 'secp384r1'` calls
+# `SSL_CTX_set1_curves(ctx, &nid, 1)` which enforces classical P-384 ECDHE (overriding OpenSSL `Groups`, while
+# still inheriting TLS 1.3 `Ciphersuites` from `OPENSSL_CONF=/etc/ssl/openssl35_rfc10024_hybrid.cnf`).
+# For native RFC 10024 ML-KEM hybrid KEX on PostgreSQL, upgrade to PostgreSQL 18+ and configure:
+#   `ssl_groups = 'X25519MLKEM768:SecP384r1MLKEM1024:secp384r1:secp521r1'`
+# or terminate PQ/T hybrid TLS in front of PG 16/17 with an Envoy/HAProxy/Nginx RFC 10024 sidecar.
+# In `pg_hba.conf`, enforce: `hostssl all all 10.0.0.0/8 scram-sha-256 clientcert=verify-full`
+
+ssl = on
+ssl_min_protocol_version = 'TLSv1.3'
+ssl_max_protocol_version = 'TLSv1.3'
+ssl_ecdh_curve = 'secp384r1'
+ssl_prefer_server_ciphers = on
+password_encryption = 'scram-sha-256'
+
+# Provision P-384 server certificate, private key (`0600` owned by `postgres`), and P-384 CA bundle out-of-band:
+ssl_cert_file = '/etc/postgresql/ssl/server-p384.crt'
+ssl_key_file = '/etc/postgresql/ssl/server-p384.key'
+ssl_ca_file = '/etc/postgresql/ssl/ca-p384.crt'
+"""
+
+REDIS_VALKEY_P384_TLS13_CONF = """# Plan B [P0.1 / REX-004] — Redis 7.2+ / Valkey 8+ Hardened TLS 1.3 P-384 + mTLS Drop-In
+# Include from `/etc/redis/redis.conf` via `include /etc/redis/conf.d/socrate-tls13-p384.conf`.
+# Disables cleartext TCP (`port 0`), enforces TLS 1.3-only 256-bit AEAD, mandatory mTLS client certificates,
+# and disables server-side TLS session ID caching (`tls-session-caching no`).
+# Pair with `OPENSSL_CONF=/etc/ssl/openssl35_rfc10024_hybrid.cnf` to inherit OpenSSL 3.5+ RFC 10024 ML-KEM hybrids
+# AND disable stateless TLS 1.3 session tickets (`Options = -SessionTicket`).
+# Note: With `tls-replication yes` / `tls-cluster yes` and `tls-auth-clients yes`, peer certificates MUST include
+# the `clientAuth` EKU (or supply dedicated `tls-client-cert-file` and `tls-client-key-file`).
+
+port 0
+tls-port 6379
+protected-mode yes
+tls-protocols "TLSv1.3"
+tls-ciphersuites TLS_AES_256_GCM_SHA384:TLS_CHACHA20_POLY1305_SHA256
+tls-prefer-server-ciphers yes
+tls-session-caching no
+tls-auth-clients yes
+tls-replication yes
+tls-cluster yes
+
+# Provision P-384 PEM files (`0600` key owned by `redis`/`valkey`) via KMS/Vault/cert-manager:
+tls-cert-file /etc/redis/tls/redis-p384.crt
+tls-key-file /etc/redis/tls/redis-p384.key
+tls-ca-cert-file /etc/redis/tls/ca-p384.crt
+"""
+
+KAFKA_BROKER_P384_TLS13_PROPERTIES = """# Plan B [P0.1 / REX-004] — Apache Kafka 3.7+/4.0+ KRaft Broker Hardened TLS 1.3 P-384 + mTLS Drop-In
+# Merge into `/etc/kafka/server.properties` (disables cleartext PLAINTEXT listeners & enforces HTTPS hostname checks).
+# NOTE: Set ONLY `inter.broker.listener.name=SSL` (NEVER combine with `security.inter.broker.protocol`, which Kafka
+# rejects as mutually exclusive at startup). For KRaft controllers, also set `controller.listener.names=CONTROLLER`
+# and `advertised.listeners=SSL://<broker-fqdn>:9093`.
+# On JDK 24+ (JEP 496 ML-KEM), add JVM option: `-Djdk.tls.namedGroups=X25519MLKEM768,secp384r1,secp521r1`
+# PEM keystores avoid legacy JKS files and keep private key material in `0600` vault-mounted PEM files (never in Git).
+
+listeners=SSL://0.0.0.0:9093
+listener.security.protocol.map=SSL:SSL,CONTROLLER:SSL
+inter.broker.listener.name=SSL
+
+ssl.protocol=TLSv1.3
+ssl.enabled.protocols=TLSv1.3
+ssl.cipher.suites=TLS_AES_256_GCM_SHA384,TLS_CHACHA20_POLY1305_SHA256
+ssl.client.auth=required
+ssl.endpoint.identification.algorithm=HTTPS
+
+ssl.keystore.type=PEM
+ssl.keystore.location=/etc/kafka/tls/broker-p384-keystore.pem
+ssl.truststore.type=PEM
+ssl.truststore.location=/etc/kafka/tls/ca-p384-truststore.pem
+"""
+
 # ---------------------------------------------------------------------------
 # Workstream B2 [P0]: EIP-2537 BLS12-381 (gnark) & Hash-Based STARK Adapter
 # ---------------------------------------------------------------------------
@@ -1427,6 +1502,9 @@ def generate_industry_plan_b_kit(out_dir: Path) -> Dict[str, Any]:
         "b1_webpki_proxies/aws_alb_tls13_pq_policy.tf": AWS_ALB_TLS13_PQ_POLICY_TF,
         "b1_webpki_proxies/aws_cloudfront_tls13_policy.tf": AWS_CLOUDFRONT_TLS13_POLICY_TF,
         "b1_webpki_proxies/openssl35_rfc10024_hybrid.cnf": OPENSSL35_RFC10024_HYBRID_CNF,
+        "b1_webpki_proxies/postgresql_p384_tls13.conf": POSTGRESQL_P384_TLS13_CONF,
+        "b1_webpki_proxies/redis_valkey_p384_tls13.conf": REDIS_VALKEY_P384_TLS13_CONF,
+        "b1_webpki_proxies/kafka_broker_p384_tls13.properties": KAFKA_BROKER_P384_TLS13_PROPERTIES,
         "b2_bn254_zk/gnark_bls12_381_migration.go": GNARK_BLS12_381_MIGRATION_GO,
         "b2_bn254_zk/StarkBridgeSettlementAdapter.sol": STARK_VERIFIER_BRIDGE_ADAPTER_SOL,
         "b2_bn254_zk/circom_to_bls12_381_or_stark.sh": CIRCOM_TO_BLS12_381_OR_STARK_SH,
@@ -1455,7 +1533,7 @@ def generate_industry_plan_b_kit(out_dir: Path) -> Dict[str, Any]:
         written.append(rel)
 
     manifest = {
-        "kit_version": "2.4.0-planb-wave-b5",
+        "kit_version": "2.5.0-rex004-data-tier-tls13",
         "scope": "Plan B General Industry Quick-Win Non-PQC & Hybrid Protection Suite (Workstreams B1-B5)",
         "epistemic_basis": "OFFICIAL_POLICY (Chrome 164 Mar 15 2027, NSA PP-26-4956, NIST IR 8547, RFC 8784, RFC 8725, RFC 10024, EIP-2537, BIP-360 P2MR)",
         "workstreams": {
@@ -1465,6 +1543,9 @@ def generate_industry_plan_b_kit(out_dir: Path) -> Dict[str, Any]:
                 "Traefik v3", "AWS ALB Terraform TLS 1.3 + ACM P-384",
                 "AWS CloudFront Terraform TLSv1.3_2025 + ACM P-384",
                 "OpenSSL 3.5+ RFC 10024 PQ/T Hybrid System Config",
+                "PostgreSQL 16/17+ TLS 1.3 P-384 + SCRAM-SHA-256",
+                "Redis 7.2+ / Valkey 8+ TLS 1.3 P-384 + mTLS",
+                "Apache Kafka 3.7+/4.0+ KRaft Broker TLS 1.3 P-384 + mTLS",
             ],
             "B2_P0_BN254_ZK": [
                 "gnark BLS12-381 EIP-2537",
@@ -1573,12 +1654,62 @@ _LIBRESWAN_IKEV2_NO_RE = re.compile(r"^(\s*ikev2\s*=\s*)(no|never|permit|propose
 _LIBRESWAN_PPK_WEAK_RE = re.compile(r"^(\s*ppk\s*=\s*)(no|never|permit)(\s*)$", re.IGNORECASE)
 _SWANCTL_PPK_REQ_NO_RE = re.compile(r"^(\s*ppk_required\s*=\s*)(no|false|0)(\s*)$", re.IGNORECASE)
 _SWANCTL_VERSION_WEAK_RE = re.compile(r"^(\s*version\s*=\s*)([01])(\s*)$", re.IGNORECASE)
+# REX-004 Data-Tier directive-anchored dry-run rewrite regexes (PostgreSQL, Redis/Valkey, Apache Kafka)
+_PG_MIN_PROTO_RE = re.compile(
+    r"^(\s*ssl_min_protocol_version(?:\s*=\s*|\s+))(['\"]?)(TLSv1(?:\.[012])?|SSLv[23])(\2\s*)$",
+    re.IGNORECASE,
+)
+_PG_EMPTY_MIN_PROTO_RW_RE = re.compile(
+    r"^(\s*ssl_min_protocol_version(?:\s*=\s*|\s+))(['\"])(\2\s*)$",
+    re.IGNORECASE,
+)
+_PG_MAX_PROTO_RE = re.compile(
+    r"^(\s*ssl_max_protocol_version(?:\s*=\s*|\s+))(['\"]?)(TLSv1(?:\.[012])?|SSLv[23])(\2\s*)$",
+    re.IGNORECASE,
+)
+_PG_ECDH_CURVE_RE = re.compile(
+    r"^(\s*ssl_ecdh_curve(?:\s*=\s*|\s+))(['\"]?)(prime256v1|secp256r1|P-256|X25519|secp256k1|secp224r1|brainpoolP256r1)(\2\s*)$",
+    re.IGNORECASE,
+)
+_PG_MD5_PWD_RE = re.compile(r"^(\s*password_encryption(?:\s*=\s*|\s+))(['\"]?)(md5)(\2\s*)$", re.IGNORECASE)
+_PG_SSL_OFF_RW_RE = re.compile(r"^(\s*ssl(?:\s*=\s*|\s+))(['\"]?)(off|false|no|0|f|n)(\2\s*)$", re.IGNORECASE)
+_REDIS_TLS_PORT_ACTIVE_RE = re.compile(r"^\s*tls-port\s+['\"]?[1-9]\d*['\"]?\s*$", re.IGNORECASE | re.MULTILINE)
+_REDIS_CLEARTEXT_PORT_RW_RE = re.compile(r"^(\s*port\s+)(['\"]?)([1-9]\d*)(\2\s*)$", re.IGNORECASE)
+_REDIS_TLS_PROTO_RE = re.compile(r"^(\s*tls-protocols\s+)(['\"]?)([^'\"]+)(\2\s*)$", re.IGNORECASE)
+_REDIS_EMPTY_TLS_PROTO_RW_RE = re.compile(r"^(\s*tls-protocols\s+)(['\"])(\2\s*)$", re.IGNORECASE)
+_REDIS_TLS_AUTH_RE = re.compile(r"^(\s*tls-auth-clients\s+)(['\"]?)(no|optional)(\2\s*)$", re.IGNORECASE)
+_REDIS_TLS_REPL_CLUSTER_RW_RE = re.compile(r"^(\s*tls-(?:replication|cluster)\s+)(['\"]?)(no)(\2\s*)$", re.IGNORECASE)
+_KAFKA_ENABLED_PROTOS_RE = re.compile(
+    r"^(\s*(?:listener\.name\.[^.\s:=]+\.)?ssl\.enabled\.protocols\s*[:=]\s*)(['\"]?)(.+?)(\2\s*)$",
+    re.IGNORECASE,
+)
+_KAFKA_SSL_PROTO_RE = re.compile(
+    r"^(\s*(?:listener\.name\.[^.\s:=]+\.)?ssl\.protocol\s*[:=]\s*)(['\"]?)(TLSv1(?:\.[012])?|SSLv[23])(\2\s*)$",
+    re.IGNORECASE,
+)
+_KAFKA_HOST_VERIFY_EMPTY_RE = re.compile(
+    r"^(\s*(?:listener\.name\.[^.\s:=]+\.)?ssl\.endpoint\.identification\.algorithm\s*[:=]\s*)(['\"]?)(?:\s*|none|false)(\2\s*)$",
+    re.IGNORECASE,
+)
+_KAFKA_PLAINTEXT_IB_RW_RE = re.compile(
+    r"^(\s*security\.inter\.broker\.protocol\s*[:=]\s*)(['\"]?)(PLAINTEXT|SASL_PLAINTEXT)(\2\s*)$",
+    re.IGNORECASE,
+)
+_KAFKA_PROTO_MAP_RW_RE = re.compile(
+    r"^(\s*listener\.security\.protocol\.map\s*[:=]\s*)(['\"]?)(.+?)(\2\s*)$",
+    re.IGNORECASE,
+)
+_KAFKA_CLIENT_AUTH_NONE_RE = re.compile(
+    r"^(\s*(?:listener\.name\.[^.\s:=]+\.)?ssl\.client\.auth\s*[:=]\s*)(['\"]?)(none|requested)(\2\s*)$",
+    re.IGNORECASE,
+)
 
 # Complete 100% coverage of CONFIG_AUDIT_RULES (tls_pki_auditor) + BN254 rules (bn254_migration)
 _RULE_TO_WORKSTREAM: Dict[str, Tuple[str, str, str]] = {
     # B1 [P0] WebPKI / TLS / Curves / Forbidden Symmetric
     "chrome164-p256-ca-distrust": ("B1", "P0", "Re-chain CA/intermediate to P-384 (Let's Encrypt E5/E6 or step-ca P-384) before Mar 15, 2027"),
-    "tls-legacy-protocol": ("B1", "P0", "Enforce TLSv1.3 minimum using B1 proxy/CDN template (nginx/Caddy/HAProxy/Envoy/Apache/K8s/Traefik/AWS ALB/CloudFront/OpenSSL 3.5+)"),
+    "tls-legacy-protocol": ("B1", "P0", "Enforce TLSv1.3 minimum using B1 proxy/CDN/data-tier template (nginx/Caddy/HAProxy/Envoy/Apache/K8s/Traefik/AWS/OpenSSL 3.5+/PostgreSQL/Redis/Kafka)"),
+    "data-tier-tls-or-auth-weak": ("B1", "P0", "Harden PostgreSQL/Redis/Kafka data-tier TLS 1.3 P-384, mTLS, hostname verification & SCRAM-SHA-256 (REX-004 templates)"),
     "crypto-forbidden-symmetric-cipher": ("B1", "P0", "Eliminate AES-ECB/3DES/RC4 immediately; enforce AES-256-GCM AEAD on TLS 1.3"),
     "ecc-p256-standalone": ("B1", "P0", "Upgrade key exchange to X25519MLKEM768:secp384r1 and leaf/CA certs to P-384"),
     "ecc-binary-or-legacy-curve": ("B1", "P0", "Remove P-192/P-224/K-233/B-233 immediately; migrate to P-384/RFC 10024"),
@@ -1606,7 +1737,7 @@ _RULE_TO_WORKSTREAM: Dict[str, Tuple[str, str, str]] = {
 }
 
 
-def _split_line_and_comment(raw_line: str) -> Tuple[str, str, str]:
+def _split_line_and_comment(raw_line: str, *, is_properties: bool = False) -> Tuple[str, str, str]:
     """Split a line into `(code_part, comment_part, eol)` preserving inline `#` or HCL `//` comments outside quotes and CRLF/LF."""
     if raw_line.endswith("\r\n"):
         body, eol = raw_line[:-2], "\r\n"
@@ -1614,6 +1745,8 @@ def _split_line_and_comment(raw_line: str) -> Tuple[str, str, str]:
         body, eol = raw_line[:-1], "\n"
     else:
         body, eol = raw_line, ""
+    if is_properties and body.lstrip().startswith("!"):
+        return "", body, eol
     in_single = False
     in_double = False
     escaped = False
@@ -1732,9 +1865,12 @@ def _rewrite_config_line_safely(
     *,
     is_swanctl_file: bool = False,
     is_ssh_file: bool = False,
+    is_pg_file: bool = False,
+    has_redis_tls_port: bool = False,
+    is_properties_file: bool = False,
 ) -> Tuple[str, List[str]]:
     """Apply conservative, directive-anchored Plan B rewrites preserving comments, CRLF, and unrelated flags."""
-    code, comment, eol = _split_line_and_comment(raw_line)
+    code, comment, eol = _split_line_and_comment(raw_line, is_properties=is_properties_file)
     if not code.strip():
         return raw_line, []
 
@@ -1888,12 +2024,89 @@ def _rewrite_config_line_safely(
             updated = f"{m.group(1)}2{m.group(3)}"
             notes.append("Enforce StrongSwan swanctl.conf IKEv2-only (version = 2)")
 
+    # 11. REX-004 Data-Tier TLS 1.3 & Auth directives (PostgreSQL, Redis/Valkey, Apache Kafka)
+    m = _PG_MIN_PROTO_RE.match(updated)
+    if m:
+        updated = f"{m.group(1)}{m.group(2)}TLSv1.3{m.group(4)}"
+        notes.append("Enforce PostgreSQL ssl_min_protocol_version = 'TLSv1.3' (REX-004)")
+    m = _PG_EMPTY_MIN_PROTO_RW_RE.match(updated)
+    if m:
+        updated = f"{m.group(1)}{m.group(2)}TLSv1.3{m.group(3)}"
+        notes.append("Replace empty PostgreSQL ssl_min_protocol_version with 'TLSv1.3' (REX-004)")
+    m = _PG_MAX_PROTO_RE.match(updated)
+    if m:
+        updated = f"{m.group(1)}{m.group(2)}TLSv1.3{m.group(4)}"
+        notes.append("Enforce PostgreSQL ssl_max_protocol_version = 'TLSv1.3' (REX-004)")
+    m = _PG_ECDH_CURVE_RE.match(updated)
+    if m:
+        updated = f"{m.group(1)}{m.group(2)}secp384r1{m.group(4)}"
+        notes.append("Upgrade PostgreSQL ssl_ecdh_curve to secp384r1 (REX-004)")
+    m = _PG_MD5_PWD_RE.match(updated)
+    if m:
+        updated = f"{m.group(1)}{m.group(2)}scram-sha-256{m.group(4)}"
+        notes.append("Upgrade PostgreSQL password_encryption from md5 to scram-sha-256 (REX-004)")
+    if is_pg_file:
+        m = _PG_SSL_OFF_RW_RE.match(updated)
+        if m:
+            updated = f"{m.group(1)}{m.group(2)}on{m.group(4)}"
+            notes.append("Enable PostgreSQL TLS (ssl = on) (REX-004)")
+    if has_redis_tls_port:
+        m = _REDIS_CLEARTEXT_PORT_RW_RE.match(updated)
+        if m:
+            updated = f"{m.group(1)}{m.group(2)}0{m.group(4)}"
+            notes.append("Disable Redis/Valkey cleartext TCP listener alongside tls-port (port 0) (REX-004)")
+    m = _REDIS_TLS_PROTO_RE.match(updated)
+    if m and re.search(r"\b(?:TLSv1(?:\.[012])?|SSLv[23])\b", m.group(3), re.IGNORECASE):
+        updated = f"{m.group(1)}{m.group(2)}TLSv1.3{m.group(4)}"
+        notes.append("Enforce Redis/Valkey tls-protocols TLSv1.3 only (REX-004)")
+    m = _REDIS_EMPTY_TLS_PROTO_RW_RE.match(updated)
+    if m:
+        updated = f"{m.group(1)}{m.group(2)}TLSv1.3{m.group(3)}"
+        notes.append("Replace empty Redis/Valkey tls-protocols with TLSv1.3 (REX-004)")
+    m = _REDIS_TLS_AUTH_RE.match(updated)
+    if m:
+        updated = f"{m.group(1)}{m.group(2)}yes{m.group(4)}"
+        notes.append("Enforce Redis/Valkey mutual TLS (tls-auth-clients yes) (REX-004)")
+    m = _REDIS_TLS_REPL_CLUSTER_RW_RE.match(updated)
+    if m:
+        updated = f"{m.group(1)}{m.group(2)}yes{m.group(4)}"
+        notes.append("Enforce Redis/Valkey TLS on replication/cluster bus (REX-004)")
+    m = _KAFKA_ENABLED_PROTOS_RE.match(updated)
+    if m and re.search(r"\b(?:TLSv1(?:\.[012])?|SSLv[23])\b", m.group(3), re.IGNORECASE):
+        updated = f"{m.group(1)}{m.group(2)}TLSv1.3{m.group(4)}"
+        notes.append("Enforce Kafka ssl.enabled.protocols=TLSv1.3 (REX-004)")
+    m = _KAFKA_SSL_PROTO_RE.match(updated)
+    if m:
+        updated = f"{m.group(1)}{m.group(2)}TLSv1.3{m.group(4)}"
+        notes.append("Enforce Kafka ssl.protocol=TLSv1.3 (REX-004)")
+    m = _KAFKA_HOST_VERIFY_EMPTY_RE.match(updated)
+    if m:
+        sep_pad = " " if m.group(1).endswith(":") else ""
+        updated = f"{m.group(1)}{sep_pad}{m.group(2)}HTTPS{m.group(3)}"
+        notes.append("Restore Kafka TLS hostname verification (ssl.endpoint.identification.algorithm=HTTPS) (REX-004)")
+    m = _KAFKA_PLAINTEXT_IB_RW_RE.match(updated)
+    if m:
+        target_ib = "SASL_SSL" if m.group(3).upper().startswith("SASL_") else "SSL"
+        updated = f"{m.group(1)}{m.group(2)}{target_ib}{m.group(4)}"
+        notes.append(f"Upgrade Kafka inter-broker replication from {m.group(3).upper()} to {target_ib} (REX-004)")
+    m = _KAFKA_PROTO_MAP_RW_RE.match(updated)
+    if m and re.search(r":(?:PLAINTEXT|SASL_PLAINTEXT)(?:\b|,|$)", m.group(3), re.IGNORECASE):
+        new_map = re.sub(r":SASL_PLAINTEXT\b", ":SASL_SSL", m.group(3), flags=re.IGNORECASE)
+        new_map = re.sub(r":PLAINTEXT\b", ":SSL", new_map, flags=re.IGNORECASE)
+        updated = f"{m.group(1)}{m.group(2)}{new_map}{m.group(4)}"
+        notes.append("Upgrade Kafka listener.security.protocol.map cleartext mappings to SSL/SASL_SSL (REX-004)")
+    m = _KAFKA_CLIENT_AUTH_NONE_RE.match(updated)
+    if m:
+        updated = f"{m.group(1)}{m.group(2)}required{m.group(4)}"
+        notes.append("Enforce Kafka mTLS (ssl.client.auth=required) (REX-004)")
+
     return f"{updated}{trail_ws}{comment}{eol}", notes
 
 
 _RULE_TO_STANDARD_FALLBACK: Dict[str, str] = {
     "chrome164-p256-ca-distrust": "p-256",
     "tls-legacy-protocol": "tlsv1.2",
+    "data-tier-tls-or-auth-weak": "tlsv1.2",
     "crypto-forbidden-symmetric-cipher": "aes-256-ecb",
     "ecc-p256-standalone": "p-256",
     "ecc-binary-or-legacy-curve": "p-192",
@@ -2048,7 +2261,7 @@ def generate_industry_remediation_plan(
 
     # Generate safe dry-run unified diffs on scannable config files (never mutating disk!)
     ignore_dirs = {".git", ".venv", "__pycache__", "node_modules", "target", ".pytest_cache"}
-    config_exts = {".conf", ".cfg", ".cnf", ".ini", ".yaml", ".yml", ".toml", ".tf", ".caddyfile", ".nginx"}
+    config_exts = {".conf", ".cfg", ".cnf", ".ini", ".yaml", ".yml", ".toml", ".tf", ".caddyfile", ".nginx", ".properties"}
     config_names = {"caddyfile", "sshd_config", "ssh_config"}
     root_resolved = target_dir.resolve()
     dry_run_diffs: List[Dict[str, Any]] = []
@@ -2095,6 +2308,19 @@ def generate_industry_remediation_plan(
                 )
             )
         )
+        is_props = path.suffix.lower() == ".properties"
+        full_active_rw = "\n".join(_split_line_and_comment(ln, is_properties=is_props)[0] for ln in orig_lines)
+        is_pg = (
+            "postgres" in path.name.lower()
+            or bool(
+                re.search(
+                    r"\b(?:ssl_min_protocol_version|ssl_max_protocol_version|ssl_ecdh_curve|ssl_cert_file|password_encryption|shared_buffers|postgresql)\b",
+                    full_active_rw,
+                    re.IGNORECASE,
+                )
+            )
+        )
+        has_redis_tls_port = bool(_REDIS_TLS_PORT_ACTIVE_RE.search(full_active_rw))
         new_lines: List[str] = []
         applied_notes: List[str] = []
         for line in orig_lines:
@@ -2102,6 +2328,9 @@ def generate_industry_remediation_plan(
                 line,
                 is_swanctl_file=is_swanctl,
                 is_ssh_file=is_ssh,
+                is_pg_file=is_pg,
+                has_redis_tls_port=has_redis_tls_port,
+                is_properties_file=is_props,
             )
             new_lines.append(rewritten)
             for n in line_notes:

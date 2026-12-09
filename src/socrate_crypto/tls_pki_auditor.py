@@ -435,10 +435,10 @@ def _split_pem_blocks(pem_text: str) -> List[str]:
     )
 
 
-def _strip_line_comment(line: str) -> str:
+def _strip_line_comment(line: str, *, is_properties: bool = False) -> str:
     """Strip full-line AND inline `#` / `//` comments outside quoted strings and URLs (`://`)."""
     stripped = line.lstrip()
-    if stripped.startswith(("#", "//", "/*", "*")):
+    if stripped.startswith(("#", "//", "/*", "*")) or (is_properties and stripped.startswith("!")):
         return ""
     in_single = False
     in_double = False
@@ -1172,6 +1172,42 @@ def _extract_inline_suppression(raw_line: str, active_part: str) -> Optional[Tup
     return rule_id, reason
 
 
+_PG_CTX_RE = re.compile(
+    r"\b(?:ssl_min_protocol_version|ssl_max_protocol_version|ssl_ecdh_curve|ssl_cert_file|password_encryption|shared_buffers|pg_hba|postgresql)\b",
+    re.IGNORECASE,
+)
+_PG_SSL_OFF_RE = re.compile(r"^\s*ssl(?:\s*=\s*|\s+)['\"]?(?:off|false|no|0|f|n)['\"]?\s*$", re.IGNORECASE)
+_PG_MD5_AUTH_RE = re.compile(r"^\s*password_encryption(?:\s*=\s*|\s+)['\"]?md5['\"]?\s*$", re.IGNORECASE)
+_PG_EMPTY_MIN_PROTO_RE = re.compile(r"^\s*ssl_min_protocol_version(?:\s*=\s*|\s+)(?:''|\"\")\s*$", re.IGNORECASE)
+_PG_HBA_NETMASK_RE = re.compile(r"^(?:\d{1,3}\.){3}\d{1,3}$|^[0-9a-fA-F:]+:[0-9a-fA-F:]*$")
+_REDIS_TLS_PORT_RE = re.compile(r"^\s*tls-port\s+['\"]?[1-9]\d*['\"]?\s*$", re.IGNORECASE | re.MULTILINE)
+_REDIS_PORT_ZERO_RE = re.compile(r"^\s*port\s+['\"]?0['\"]?\s*$", re.IGNORECASE | re.MULTILINE)
+_REDIS_CLEARTEXT_PORT_RE = re.compile(r"^\s*port\s+['\"]?[1-9]\d*['\"]?\s*$", re.IGNORECASE)
+_REDIS_TLS_NO_MTLS_RE = re.compile(r"^\s*tls-auth-clients\s+['\"]?(?:no|optional)['\"]?\s*$", re.IGNORECASE)
+_REDIS_TLS_REPL_CLUSTER_OFF_RE = re.compile(r"^\s*tls-(?:replication|cluster)\s+['\"]?no['\"]?\s*$", re.IGNORECASE)
+_REDIS_EMPTY_TLS_PROTOS_RE = re.compile(r"^\s*tls-protocols\s+(?:''|\"\")\s*$", re.IGNORECASE)
+_KAFKA_EMPTY_HOST_VERIFY_RE = re.compile(
+    r"^\s*(?:listener\.name\.[^.\s:=]+\.)?ssl\.endpoint\.identification\.algorithm\s*[:=]\s*(?:['\"]?\s*['\"]?|['\"]?(?:none|false)['\"]?)\s*$",
+    re.IGNORECASE,
+)
+_KAFKA_PLAINTEXT_IB_RE = re.compile(
+    r"^\s*security\.inter\.broker\.protocol\s*[:=]\s*['\"]?(?:PLAINTEXT|SASL_PLAINTEXT)['\"]?\s*$",
+    re.IGNORECASE,
+)
+_KAFKA_PLAINTEXT_LISTENER_RE = re.compile(
+    r"^\s*(?:advertised\.)?listeners\s*[:=]\s*.*\b(?:PLAINTEXT|SASL_PLAINTEXT)://",
+    re.IGNORECASE,
+)
+_KAFKA_PROTO_MAP_WEAK_RE = re.compile(
+    r"^\s*listener\.security\.protocol\.map\s*[:=]\s*.*:(?:PLAINTEXT|SASL_PLAINTEXT)(?:\b|['\"\s,]|$)",
+    re.IGNORECASE,
+)
+_KAFKA_NO_CLIENT_AUTH_RE = re.compile(
+    r"^\s*(?:listener\.name\.[^.\s:=]+\.)?ssl\.client\.auth\s*[:=]\s*['\"]?(?:none|requested)['\"]?\s*$",
+    re.IGNORECASE,
+)
+
+
 def audit_config_directory(target_dir: Path, ignore_dirs: Optional[Sequence[str]] = None) -> Dict[str, object]:
     """Scan code, configuration, and binary key-container files for ECC/PQC & secret-leakage issues."""
     skip = set(ignore_dirs or (".git", "__pycache__", ".venv", "node_modules"))
@@ -1371,7 +1407,7 @@ def audit_config_directory(target_dir: Path, ignore_dirs: Optional[Sequence[str]
                 _flush_word_arr()
                 prev_line_ctx = stripped_line[:160]
 
-            active = _strip_line_comment(line)
+            active = _strip_line_comment(line, is_properties=(path.suffix.lower() == ".properties"))
             sup = _extract_inline_suppression(line, active)
             if sup is not None:
                 inline_suppressions[(rel.as_posix(), lineno)] = sup
@@ -1862,6 +1898,225 @@ def audit_config_directory(target_dir: Path, ignore_dirs: Optional[Sequence[str]
                                 matched_token="cosign-keyless-only",
                             )
                         )
+
+            # REX-004: Context-gated Data-Tier TLS 1.3 & Auth checks (PostgreSQL, pg_hba, Redis/Valkey, Apache Kafka)
+            name_lower = path.name.lower()
+            is_pg_hba_file = "pg_hba" in name_lower
+            is_pg_ctx = (
+                "postgres" in name_lower
+                or is_pg_hba_file
+                or bool(_PG_CTX_RE.search(full_active))
+            )
+            has_redis_tls_port = bool(_REDIS_TLS_PORT_RE.search(full_active))
+            has_redis_port_zero = bool(_REDIS_PORT_ZERO_RE.search(full_active))
+            has_redis_explicit_cleartext_port = False
+            first_redis_tls_port_lineno: Optional[int] = None
+            is_data_tier_ext = (
+                path.suffix.lower() in {".conf", ".cfg", ".ini", ".properties", ".yaml", ".yml", ".env"}
+                or name_lower == ".env"
+                or name_lower.startswith(".env.")
+            )
+            if is_data_tier_ext:
+                for lineno, act in active_lines:
+                    if is_pg_ctx and _PG_SSL_OFF_RE.match(act):
+                        findings.append(
+                            AuditFinding(
+                                rule_id="data-tier-tls-or-auth-weak",
+                                severity="HIGH",
+                                standard="NSA PP-26-4956 Action 2 / Plan B REX-004 (PostgreSQL)",
+                                location=f"{rel}:{lineno}",
+                                summary="PostgreSQL TLS is disabled (`ssl = off/false/no/0`), exposing database traffic and credentials in cleartext.",
+                                remediation="Enable `ssl = on` (requires PostgreSQL restart), `ssl_min_protocol_version = 'TLSv1.3'`, `ssl_ecdh_curve = 'secp384r1'` (or PG 18+ `ssl_groups` ML-KEM hybrid; see `postgresql_p384_tls13.conf`).",
+                                matched_token="ssl=off",
+                            )
+                        )
+                    if _PG_EMPTY_MIN_PROTO_RE.match(act):
+                        findings.append(
+                            AuditFinding(
+                                rule_id="data-tier-tls-or-auth-weak",
+                                severity="HIGH",
+                                standard="NSA PP-26-4956 Action 2 / Plan B REX-004 (PostgreSQL)",
+                                location=f"{rel}:{lineno}",
+                                summary="PostgreSQL `ssl_min_protocol_version` is empty (`''`), silently falling back to OpenSSL default (TLS 1.2).",
+                                remediation="Enforce `ssl_min_protocol_version = 'TLSv1.3'` (`postgresql_p384_tls13.conf`).",
+                                matched_token="pg-empty-min-tls-protocol",
+                            )
+                        )
+                    if _PG_MD5_AUTH_RE.match(act):
+                        findings.append(
+                            AuditFinding(
+                                rule_id="data-tier-tls-or-auth-weak",
+                                severity="HIGH",
+                                standard="FIPS 180-4 / CNSA 2.0 / Plan B REX-004 (PostgreSQL)",
+                                location=f"{rel}:{lineno}",
+                                summary="PostgreSQL legacy `password_encryption = md5` authentication enabled.",
+                                remediation="Enforce `password_encryption = 'scram-sha-256'` with TLS 1.3 P-384 transport (`postgresql_p384_tls13.conf`).",
+                                matched_token="pg-password-encryption-md5",
+                            )
+                        )
+                    if is_pg_hba_file:
+                        hba_toks = act.split()
+                        if len(hba_toks) >= 4:
+                            rec_type = hba_toks[0].lower()
+                            if rec_type in {"host", "hostnossl"}:
+                                findings.append(
+                                    AuditFinding(
+                                        rule_id="data-tier-tls-or-auth-weak",
+                                        severity="HIGH",
+                                        standard="NSA PP-26-4956 Action 2 / Plan B REX-004 (PostgreSQL pg_hba)",
+                                        location=f"{rel}:{lineno}",
+                                        summary=f"PostgreSQL `pg_hba.conf` allows cleartext/non-TLS TCP connections via `{rec_type}`.",
+                                        remediation="Replace `host`/`hostnossl` with `hostssl ... scram-sha-256 clientcert=verify-full` (`postgresql_p384_tls13.conf`).",
+                                        matched_token="pg-hba-cleartext-host",
+                                    )
+                                )
+                            hba_method = ""
+                            if rec_type == "local":
+                                hba_method = hba_toks[3].lower()
+                            elif rec_type in {"host", "hostnossl", "hostssl", "hostgssenc", "hostnogssenc"} and len(hba_toks) >= 5:
+                                if (
+                                    "/" in hba_toks[3]
+                                    or hba_toks[3].lower() in {"all", "samehost", "samenet"}
+                                    or not _PG_HBA_NETMASK_RE.match(hba_toks[4])
+                                ):
+                                    hba_method = hba_toks[4].lower()
+                                elif len(hba_toks) >= 6:
+                                    hba_method = hba_toks[5].lower()
+                            if hba_method in {"trust", "password", "md5"}:
+                                findings.append(
+                                    AuditFinding(
+                                        rule_id="data-tier-tls-or-auth-weak",
+                                        severity="HIGH",
+                                        standard="FIPS 180-4 / CNSA 2.0 / Plan B REX-004 (PostgreSQL pg_hba)",
+                                        location=f"{rel}:{lineno}",
+                                        summary=f"PostgreSQL `pg_hba.conf` permits weak authentication method `{hba_method}`.",
+                                        remediation="Replace `trust`/`password`/`md5` with `scram-sha-256` and `clientcert=verify-full` (`postgresql_p384_tls13.conf`).",
+                                        matched_token="pg-hba-weak-auth",
+                                    )
+                                )
+                    if has_redis_tls_port and first_redis_tls_port_lineno is None and _REDIS_TLS_PORT_RE.match(act):
+                        first_redis_tls_port_lineno = lineno
+                    if has_redis_tls_port and _REDIS_CLEARTEXT_PORT_RE.match(act):
+                        has_redis_explicit_cleartext_port = True
+                        findings.append(
+                            AuditFinding(
+                                rule_id="data-tier-tls-or-auth-weak",
+                                severity="HIGH",
+                                standard="NSA PP-26-4956 Action 2 / Plan B REX-004 (Redis/Valkey)",
+                                location=f"{rel}:{lineno}",
+                                summary="Redis/Valkey leaves cleartext TCP `port` open alongside `tls-port`, allowing silent plaintext fallback.",
+                                remediation="Disable cleartext listener via `port 0` and enforce `tls-port 6379` + `tls-protocols \"TLSv1.3\"` (`redis_valkey_p384_tls13.conf`).",
+                                matched_token="redis-cleartext-port-with-tls",
+                            )
+                        )
+                    if _REDIS_EMPTY_TLS_PROTOS_RE.match(act):
+                        findings.append(
+                            AuditFinding(
+                                rule_id="data-tier-tls-or-auth-weak",
+                                severity="HIGH",
+                                standard="NSA PP-26-4956 Action 2 / Plan B REX-004 (Redis/Valkey)",
+                                location=f"{rel}:{lineno}",
+                                summary="Redis/Valkey `tls-protocols` is empty (`\"\"`), silently falling back to TLS 1.2 defaults.",
+                                remediation="Enforce `tls-protocols \"TLSv1.3\"` (`redis_valkey_p384_tls13.conf`).",
+                                matched_token="redis-empty-tls-protocols",
+                            )
+                        )
+                    if _REDIS_TLS_NO_MTLS_RE.match(act):
+                        findings.append(
+                            AuditFinding(
+                                rule_id="data-tier-tls-or-auth-weak",
+                                severity="HIGH",
+                                standard="NSA PP-26-4956 / Plan B REX-004 (Redis/Valkey)",
+                                location=f"{rel}:{lineno}",
+                                summary="Redis/Valkey TLS listener disables mandatory client certificate auth (`tls-auth-clients no/optional`).",
+                                remediation="Enforce `tls-auth-clients yes`, `port 0`, and `tls-protocols \"TLSv1.3\"` (`redis_valkey_p384_tls13.conf`).",
+                                matched_token="tls-auth-clients=no",
+                            )
+                        )
+                    if _REDIS_TLS_REPL_CLUSTER_OFF_RE.match(act):
+                        findings.append(
+                            AuditFinding(
+                                rule_id="data-tier-tls-or-auth-weak",
+                                severity="HIGH",
+                                standard="NSA PP-26-4956 Action 2 / Plan B REX-004 (Redis/Valkey)",
+                                location=f"{rel}:{lineno}",
+                                summary="Redis/Valkey disables TLS for replication or cluster bus (`tls-replication no` / `tls-cluster no`).",
+                                remediation="Enforce `tls-replication yes` and `tls-cluster yes` (`redis_valkey_p384_tls13.conf`).",
+                                matched_token="redis-tls-repl-or-cluster-off",
+                            )
+                        )
+                    if _KAFKA_EMPTY_HOST_VERIFY_RE.match(act):
+                        findings.append(
+                            AuditFinding(
+                                rule_id="data-tier-tls-or-auth-weak",
+                                severity="HIGH",
+                                standard="RFC 6125 / Plan B REX-004 (Apache Kafka)",
+                                location=f"{rel}:{lineno}",
+                                summary="Apache Kafka disables TLS hostname verification (`ssl.endpoint.identification.algorithm` empty/none/false), exposing brokers/clients to MITM.",
+                                remediation="Enforce `ssl.endpoint.identification.algorithm=HTTPS` with TLS 1.3 P-384 (`kafka_broker_p384_tls13.properties`).",
+                                matched_token="kafka-empty-hostname-verification",
+                            )
+                        )
+                    if _KAFKA_PLAINTEXT_IB_RE.match(act):
+                        findings.append(
+                            AuditFinding(
+                                rule_id="data-tier-tls-or-auth-weak",
+                                severity="HIGH",
+                                standard="NSA PP-26-4956 Action 2 / Plan B REX-004 (Apache Kafka)",
+                                location=f"{rel}:{lineno}",
+                                summary="Apache Kafka inter-broker replication uses cleartext `PLAINTEXT` / `SASL_PLAINTEXT`.",
+                                remediation="Enforce `inter.broker.listener.name=SSL` + `listener.security.protocol.map=SSL:SSL,CONTROLLER:SSL` with `ssl.enabled.protocols=TLSv1.3` (`kafka_broker_p384_tls13.properties`).",
+                                matched_token="kafka-plaintext-interbroker",
+                            )
+                        )
+                    if _KAFKA_PLAINTEXT_LISTENER_RE.match(act):
+                        findings.append(
+                            AuditFinding(
+                                rule_id="data-tier-tls-or-auth-weak",
+                                severity="HIGH",
+                                standard="NSA PP-26-4956 Action 2 / Plan B REX-004 (Apache Kafka)",
+                                location=f"{rel}:{lineno}",
+                                summary="Apache Kafka exposes a cleartext `PLAINTEXT://` or `SASL_PLAINTEXT://` broker listener.",
+                                remediation="Replace cleartext listeners with `SSL://` (or `SASL_SSL://`) and TLS 1.3 P-384 (`kafka_broker_p384_tls13.properties`).",
+                                matched_token="kafka-plaintext-listener",
+                            )
+                        )
+                    if _KAFKA_PROTO_MAP_WEAK_RE.match(act):
+                        findings.append(
+                            AuditFinding(
+                                rule_id="data-tier-tls-or-auth-weak",
+                                severity="HIGH",
+                                standard="NSA PP-26-4956 Action 2 / Plan B REX-004 (Apache Kafka)",
+                                location=f"{rel}:{lineno}",
+                                summary="Apache Kafka `listener.security.protocol.map` maps one or more broker/controller listeners to cleartext `PLAINTEXT`/`SASL_PLAINTEXT`.",
+                                remediation="Map all broker & KRaft controller listeners strictly to `SSL` or `SASL_SSL` (`kafka_broker_p384_tls13.properties`).",
+                                matched_token="kafka-plaintext-protocol-map",
+                            )
+                        )
+                    if _KAFKA_NO_CLIENT_AUTH_RE.match(act):
+                        findings.append(
+                            AuditFinding(
+                                rule_id="data-tier-tls-or-auth-weak",
+                                severity="HIGH",
+                                standard="NSA PP-26-4956 / Plan B REX-004 (Apache Kafka)",
+                                location=f"{rel}:{lineno}",
+                                summary="Apache Kafka disables mandatory mTLS client authentication (`ssl.client.auth=none|requested`).",
+                                remediation="Enforce `ssl.client.auth=required` with PEM P-384 certificates (`kafka_broker_p384_tls13.properties`).",
+                                matched_token="kafka-client-auth-none",
+                            )
+                        )
+                if has_redis_tls_port and not has_redis_port_zero and not has_redis_explicit_cleartext_port:
+                    findings.append(
+                        AuditFinding(
+                            rule_id="data-tier-tls-or-auth-weak",
+                            severity="HIGH",
+                            standard="NSA PP-26-4956 Action 2 / Plan B REX-004 (Redis/Valkey)",
+                            location=f"{rel}:{first_redis_tls_port_lineno or 1}",
+                            summary="Redis/Valkey configures `tls-port` without explicit `port 0`, leaving the default cleartext TCP port 6379 open.",
+                            remediation="Add explicit `port 0` alongside `tls-port 6379` (`redis_valkey_p384_tls13.conf`).",
+                            matched_token="redis-implicit-cleartext-port",
+                        )
+                    )
 
     # REX-002: Apply audited `.cryptoshieldignore` & inline suppressions (NEVER suppressing secret/key-leak rules!)
     active_findings: List[AuditFinding] = []

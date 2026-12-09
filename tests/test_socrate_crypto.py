@@ -1500,11 +1500,14 @@ class TestIndustryPlanBSolution(unittest.TestCase):
         with tempfile.TemporaryDirectory() as td:
             out = Path(td) / "plan_b"
             manifest = generate_industry_plan_b_kit(out)
-            self.assertEqual(manifest["file_count"], 25)
+            self.assertEqual(manifest["file_count"], 28)
             self.assertTrue((out / "b1_webpki_proxies/traefik_p384_tls13.yaml").is_file())
             self.assertTrue((out / "b1_webpki_proxies/aws_alb_tls13_pq_policy.tf").is_file())
             self.assertTrue((out / "b1_webpki_proxies/aws_cloudfront_tls13_policy.tf").is_file())
             self.assertTrue((out / "b1_webpki_proxies/openssl35_rfc10024_hybrid.cnf").is_file())
+            self.assertTrue((out / "b1_webpki_proxies/postgresql_p384_tls13.conf").is_file())
+            self.assertTrue((out / "b1_webpki_proxies/redis_valkey_p384_tls13.conf").is_file())
+            self.assertTrue((out / "b1_webpki_proxies/kafka_broker_p384_tls13.properties").is_file())
             self.assertTrue((out / "b2_bn254_zk/circom_to_bls12_381_or_stark.sh").is_file())
             self.assertTrue((out / "b3_vpn_ipsec/strongswan_rfc8784_ppk_swanctl.conf").is_file())
             self.assertTrue((out / "b3_vpn_ipsec/rosenpass_wireguard_hybrid.toml").is_file())
@@ -4224,7 +4227,8 @@ class TestUserRexAndHourlyLoopV230(unittest.TestCase):
                 environment="Kubernetes / Helm 3",
             )
             self.assertFalse(d1)
-            self.assertEqual(item1["rex_id"], "REX-006")
+            expected_new_id = f"REX-{len(base['items']) + 1:03d}"
+            self.assertEqual(item1["rex_id"], expected_new_id)
             b2, item2, d2 = submit_rex_item(
                 b1,
                 category="FALSE_POSITIVE",
@@ -4236,7 +4240,7 @@ class TestUserRexAndHourlyLoopV230(unittest.TestCase):
             self.assertEqual(item2["reports_count"], 2)
             self.assertEqual(item2["severity"], "HIGH")
             self.assertGreater(item2["priority_score"], item1["priority_score"])
-            b3, resolved = resolve_rex_item(b2, rex_id="REX-006", resolution_note="Added Helm comment stripping.", resolved_in_tag="v2.3.1")
+            b3, resolved = resolve_rex_item(b2, rex_id=expected_new_id, resolution_note="Added Helm comment stripping.", resolved_in_tag="v2.3.1")
             self.assertEqual(resolved["status"], "RESOLVED")
             save_rex_backlog(b3, p)
 
@@ -4606,13 +4610,13 @@ class TestPlanBWaveB5CustodyRex003(unittest.TestCase):
         self.assertEqual(rex003["status"], "RESOLVED")
         self.assertEqual(rex003["resolved_in_tag"], "v2.4.0-planb-wave-b5")
 
-        # 2. Verify B5 kit templates (25 files total, 0 self-audit findings, valid JSON/bash)
+        # 2. Verify B5 kit templates (>=25 files total, 0 self-audit findings, valid JSON/bash)
         with tempfile.TemporaryDirectory() as td:
             root = Path(td)
             kit_out = root / "plan_b"
             manifest = generate_industry_plan_b_kit(kit_out)
-            self.assertEqual(manifest["kit_version"], "2.4.0-planb-wave-b5")
-            self.assertEqual(manifest["file_count"], 25)
+            self.assertTrue(manifest["kit_version"].startswith("2."))
+            self.assertGreaterEqual(manifest["file_count"], 25)
             b5_dir = kit_out / "b5_secp256k1_custody"
             b5_rep = audit_config_directory(b5_dir)
             self.assertEqual(b5_rep["finding_count"], 0, f"Unexpected B5 findings: {b5_rep['findings']}")
@@ -4775,6 +4779,305 @@ class TestPlanBWaveB5CustodyRex003(unittest.TestCase):
         # LOW-2: default REX backlog keeps REX-003 synced as RESOLVED
         def_rex = build_default_rex_backlog()
         self.assertEqual(next(it for it in def_rex["items"] if it["rex_id"] == "REX-003")["status"], "RESOLVED")
+
+
+class TestRex004DataTierTls13PostgreSqlRedisKafka(unittest.TestCase):
+    """REX-004 (v2.5.0): PostgreSQL, Redis/Valkey & Apache Kafka TLS 1.3 P-384 + RFC 10024 Templates & Auditor."""
+
+    def test_rex004_templates_auditor_dryrun_diffs_and_zero_false_positives(self) -> None:
+        from socrate_crypto.industry_plan_b import (
+            generate_industry_plan_b_kit,
+            generate_industry_remediation_plan,
+        )
+        from socrate_crypto.standard_matcher import match_standard_algorithm
+        from socrate_crypto.tls_pki_auditor import audit_config_directory
+        from socrate_crypto.user_rex import build_default_rex_backlog, load_rex_backlog
+
+        # 1. REX-004 RESOLVED in both tracked SHA-256 backlog and default backlog seed; REX-005 & REX-006 remain OPEN
+        for bl in (load_rex_backlog(ROOT / "reports/user_rex_backlog.json"), build_default_rex_backlog()):
+            by_id = {it["rex_id"]: it for it in bl["items"]}
+            self.assertEqual(by_id["REX-004"]["status"], "RESOLVED")
+            self.assertEqual(by_id["REX-004"]["resolved_in_tag"], "v2.5.0-rex004-data-tier-tls13")
+            self.assertEqual(by_id["REX-005"]["status"], "OPEN")
+            self.assertEqual(by_id["REX-006"]["status"], "OPEN")
+
+        with tempfile.TemporaryDirectory() as td:
+            root = Path(td)
+            kit_out = root / "plan_b"
+            manifest = generate_industry_plan_b_kit(kit_out)
+            self.assertEqual(manifest["kit_version"], "2.5.0-rex004-data-tier-tls13")
+            self.assertEqual(manifest["file_count"], 28)
+
+            # 2. All 11 B1 templates (including PostgreSQL, Redis/Valkey, Kafka) MUST self-audit with 0 findings
+            b1_dir = kit_out / "b1_webpki_proxies"
+            b1_audit = audit_config_directory(b1_dir)
+            self.assertEqual(b1_audit["finding_count"], 0, f"Unexpected B1 findings: {b1_audit['findings']}")
+
+            # 3. Positive detection + safe dry-run remediation diffs across legacy PostgreSQL, Redis/Valkey & Kafka
+            legacy_dir = root / "legacy_data_tier"
+            legacy_dir.mkdir()
+            pg_orig = (
+                "ssl = off # temporary dev override\n"
+                "ssl_min_protocol_version = 'TLSv1.2'\n"
+                "ssl_max_protocol_version = 'TLSv1.2'\n"
+                "ssl_ecdh_curve = 'prime256v1'\n"
+                "password_encryption = 'md5'\n"
+            )
+            redis_orig = (
+                "port 6379\n"
+                "tls-port 6380\n"
+                'tls-protocols "TLSv1.2 TLSv1.3" # legacy\n'
+                "tls-auth-clients optional\n"
+                "tls-replication no\n"
+                "tls-cluster no\n"
+            )
+            kafka_orig = (
+                "listeners=PLAINTEXT://0.0.0.0:9092\n"
+                "security.inter.broker.protocol=SASL_PLAINTEXT\n"
+                "ssl.protocol=TLSv1.2\n"
+                "ssl.enabled.protocols=TLSv1.2,TLSv1.3\n"
+                "ssl.endpoint.identification.algorithm=\n"
+                "ssl.client.auth=requested\n"
+            )
+            (legacy_dir / "postgresql.conf").write_text(pg_orig, encoding="utf-8")
+            (legacy_dir / "redis.conf").write_text(redis_orig, encoding="utf-8")
+            (legacy_dir / "kafka_broker.properties").write_text(kafka_orig, encoding="utf-8")
+
+            audit_res = audit_config_directory(legacy_dir)
+            tokens = {f["matched_token"] for f in audit_res["findings"] if f["rule_id"] == "data-tier-tls-or-auth-weak"}
+            for expected_tok in (
+                "ssl=off",
+                "pg-password-encryption-md5",
+                "redis-cleartext-port-with-tls",
+                "tls-auth-clients=no",
+                "redis-tls-repl-or-cluster-off",
+                "kafka-empty-hostname-verification",
+                "kafka-plaintext-interbroker",
+                "kafka-plaintext-listener",
+                "kafka-client-auth-none",
+            ):
+                self.assertIn(expected_tok, tokens, f"Missing REX-004 token {expected_tok} in {tokens}")
+
+            plan = generate_industry_remediation_plan(legacy_dir)
+            self.assertEqual(plan["dry_run_patch_diffs_count"], 3)
+            diffs_by_file = {d["file"]: d["unified_diff"] for d in plan["dry_run_patch_diffs"]}
+            self.assertIn("+ssl = on # temporary dev override", diffs_by_file["postgresql.conf"])
+            self.assertIn("+ssl_min_protocol_version = 'TLSv1.3'", diffs_by_file["postgresql.conf"])
+            self.assertIn("+ssl_max_protocol_version = 'TLSv1.3'", diffs_by_file["postgresql.conf"])
+            self.assertIn("+ssl_ecdh_curve = 'secp384r1'", diffs_by_file["postgresql.conf"])
+            self.assertIn("+password_encryption = 'scram-sha-256'", diffs_by_file["postgresql.conf"])
+            self.assertIn("+port 0", diffs_by_file["redis.conf"])
+            self.assertIn('+tls-protocols "TLSv1.3" # legacy', diffs_by_file["redis.conf"])
+            self.assertIn("+tls-auth-clients yes", diffs_by_file["redis.conf"])
+            self.assertIn("+tls-replication yes", diffs_by_file["redis.conf"])
+            self.assertIn("+tls-cluster yes", diffs_by_file["redis.conf"])
+            self.assertIn("+security.inter.broker.protocol=SASL_SSL", diffs_by_file["kafka_broker.properties"])
+            self.assertIn("+ssl.protocol=TLSv1.3", diffs_by_file["kafka_broker.properties"])
+            self.assertIn("+ssl.enabled.protocols=TLSv1.3", diffs_by_file["kafka_broker.properties"])
+            self.assertIn("+ssl.endpoint.identification.algorithm=HTTPS", diffs_by_file["kafka_broker.properties"])
+            self.assertIn("+ssl.client.auth=required", diffs_by_file["kafka_broker.properties"])
+            # Dry-run MUST never mutate files on disk
+            self.assertEqual((legacy_dir / "postgresql.conf").read_text(encoding="utf-8"), pg_orig)
+            self.assertEqual((legacy_dir / "redis.conf").read_text(encoding="utf-8"), redis_orig)
+            self.assertEqual((legacy_dir / "kafka_broker.properties").read_text(encoding="utf-8"), kafka_orig)
+
+            # 4. Zero false positives on generic non-PG `ssl = off` & Java `.properties` `!` comments (incl. TLSv1.2 / secp256r1)
+            clean_dir = root / "clean_data_tier"
+            clean_dir.mkdir()
+            (clean_dir / "generic_app.conf").write_text("feature_flag = true\nssl = off\n", encoding="utf-8")
+            (clean_dir / "commented.properties").write_text(
+                "! ssl.client.auth=none\n"
+                "! security.inter.broker.protocol=PLAINTEXT\n"
+                "! ssl.endpoint.identification.algorithm=\n"
+                "! ssl.protocol=TLSv1.2\n"
+                "! ssl.enabled.protocols=TLSv1.2,TLSv1.3\n"
+                "! old curve secp256r1\n"
+                "ssl.protocol=TLSv1.3\n"
+                "ssl.enabled.protocols=TLSv1.3\n"
+                "ssl.client.auth=required\n"
+                "ssl.endpoint.identification.algorithm=HTTPS\n",
+                encoding="utf-8",
+            )
+            clean_audit = audit_config_directory(clean_dir)
+            self.assertEqual(clean_audit["finding_count"], 0, f"Unexpected FPs: {clean_audit['findings']}")
+
+        # 5. Standard Matcher links all 3 REX-004 templates & resolves every data-tier alias to Workstream B1
+        for alias in (
+            "ssl=off",
+            "pg-password-encryption-md5",
+            "pg-hba-cleartext-host",
+            "pg-hba-weak-auth",
+            "pg-empty-min-tls-protocol",
+            "tls-auth-clients=no",
+            "redis-cleartext-port-with-tls",
+            "redis-implicit-cleartext-port",
+            "redis-empty-tls-protocols",
+            "redis-tls-repl-or-cluster-off",
+            "kafka-empty-hostname-verification",
+            "kafka-plaintext-interbroker",
+            "kafka-plaintext-listener",
+            "kafka-plaintext-protocol-map",
+            "kafka-client-auth-none",
+        ):
+            hit = match_standard_algorithm(alias)
+            self.assertIsNotNone(hit, f"StandardMatcher missed REX-004 alias: {alias}")
+            self.assertEqual(hit["canonical_name"], "TLS-LEGACY-1.0-1.2")
+            self.assertEqual(hit["plan_b_workstream"], "B1")
+            for tmpl in (
+                "patches/industry_plan_b/b1_webpki_proxies/postgresql_p384_tls13.conf",
+                "patches/industry_plan_b/b1_webpki_proxies/redis_valkey_p384_tls13.conf",
+                "patches/industry_plan_b/b1_webpki_proxies/kafka_broker_p384_tls13.properties",
+            ):
+                self.assertIn(tmpl, hit["patch_kit_artifacts"])
+
+    def test_rex004_redteam_loop1_regressions_h1_to_h5_m1_to_m4_l1_to_l3(self) -> None:
+        """Lock all REX-004 Loop 1 Red-Team findings (HIGH-1..5, MEDIUM-1..4, LOW-1..3)."""
+        from socrate_crypto.industry_plan_b import generate_industry_remediation_plan
+        from socrate_crypto.tls_pki_auditor import audit_config_directory
+
+        # HIGH-1: Kafka template MUST NOT set mutually exclusive inter.broker.listener.name + security.inter.broker.protocol
+        kafka_tmpl = (ROOT / "patches/industry_plan_b/b1_webpki_proxies/kafka_broker_p384_tls13.properties").read_text(encoding="utf-8")
+        self.assertIn("inter.broker.listener.name=SSL", kafka_tmpl)
+        self.assertNotIn("\nsecurity.inter.broker.protocol=", kafka_tmpl)
+        self.assertIn("listener.security.protocol.map=SSL:SSL,CONTROLLER:SSL", kafka_tmpl)
+
+        # HIGH-2: PostgreSQL template MUST honestly disclose PG 16/17 classical P-384 vs PG 18+ ssl_groups ML-KEM & restart
+        pg_tmpl = (ROOT / "patches/industry_plan_b/b1_webpki_proxies/postgresql_p384_tls13.conf").read_text(encoding="utf-8")
+        self.assertIn("PostgreSQL 18+", pg_tmpl)
+        self.assertIn("ssl_groups", pg_tmpl)
+        self.assertIn("PGC_POSTMASTER", pg_tmpl)
+
+        # LOW-1: Redis template distinguishes tls-session-caching vs -SessionTicket & notes clientAuth EKU
+        redis_tmpl = (ROOT / "patches/industry_plan_b/b1_webpki_proxies/redis_valkey_p384_tls13.conf").read_text(encoding="utf-8")
+        self.assertIn("-SessionTicket", redis_tmpl)
+        self.assertIn("clientAuth", redis_tmpl)
+
+        with tempfile.TemporaryDirectory() as td:
+            root = Path(td)
+
+            # HIGH-3: pg_hba.conf cleartext host/hostnossl & weak trust/md5/password detection + clean hostssl scram-sha-256 = 0
+            hba_dir = root / "hba"
+            hba_dir.mkdir()
+            (hba_dir / "pg_hba.conf").write_text(
+                "host all all 0.0.0.0/0 trust\n"
+                "hostnossl all all 10.0.0.0 255.0.0.0 password\n"
+                "hostssl all all 10.0.0.0/8 md5\n"
+                "hostssl all all 10.1.0.0/16 scram-sha-256 clientcert=verify-full\n",
+                encoding="utf-8",
+            )
+            hba_res = audit_config_directory(hba_dir)
+            hba_toks = [f["matched_token"] for f in hba_res["findings"] if f["rule_id"] == "data-tier-tls-or-auth-weak"]
+            self.assertEqual(hba_toks.count("pg-hba-cleartext-host"), 2)
+            self.assertEqual(hba_toks.count("pg-hba-weak-auth"), 3)
+
+            # HIGH-4: Kafka colon separators, KRaft protocol map, per-listener overrides, and quoted values
+            k_dir = root / "kafka_evasion"
+            k_dir.mkdir()
+            (k_dir / "broker.properties").write_text(
+                "listeners: PLAINTEXT://0.0.0.0:9092\n"
+                'security.inter.broker.protocol: "PLAINTEXT"\n'
+                'ssl.protocol="TLSv1.2"\n'
+                'ssl.client.auth: "none"\n'
+                "listener.security.protocol.map=INTERNAL:PLAINTEXT,CONTROLLER:PLAINTEXT,EXT:SASL_PLAINTEXT\n"
+                "listener.name.external.ssl.client.auth=none\n"
+                "listener.name.external.ssl.endpoint.identification.algorithm=\n",
+                encoding="utf-8",
+            )
+            k_audit = audit_config_directory(k_dir)
+            k_toks = {f["matched_token"] for f in k_audit["findings"] if f["rule_id"] == "data-tier-tls-or-auth-weak"}
+            self.assertIn("kafka-plaintext-listener", k_toks)
+            self.assertIn("kafka-plaintext-interbroker", k_toks)
+            self.assertIn("kafka-plaintext-protocol-map", k_toks)
+            self.assertIn("kafka-client-auth-none", k_toks)
+            self.assertIn("kafka-empty-hostname-verification", k_toks)
+            k_plan = generate_industry_remediation_plan(k_dir)
+            self.assertEqual(k_plan["dry_run_patch_diffs_count"], 1)
+            k_diff = k_plan["dry_run_patch_diffs"][0]["unified_diff"]
+            self.assertIn('+security.inter.broker.protocol: "SSL"', k_diff)
+            self.assertIn('+ssl.protocol="TLSv1.3"', k_diff)
+            self.assertIn('+ssl.client.auth: "required"', k_diff)
+            self.assertIn("+listener.security.protocol.map=INTERNAL:SSL,CONTROLLER:SSL,EXT:SASL_SSL", k_diff)
+            self.assertIn("+listener.name.external.ssl.client.auth=required", k_diff)
+            self.assertIn("+listener.name.external.ssl.endpoint.identification.algorithm=HTTPS", k_diff)
+
+            # HIGH-5 + LOW-3: PostgreSQL optional-`=`/no/f/n/X25519/empty-min-proto + Redis quoted port, implicit port & empty tls-protocols
+            pg_r_dir = root / "pg_redis_evasion"
+            pg_r_dir.mkdir()
+            (pg_r_dir / "postgresql.conf").write_text(
+                "ssl no\n"
+                "password_encryption md5\n"
+                "ssl_min_protocol_version ''\n"
+                "ssl_ecdh_curve 'X25519'\n",
+                encoding="utf-8",
+            )
+            (pg_r_dir / "redis_quoted.conf").write_text(
+                'port "6379"\n'
+                'tls-port "6380"\n'
+                'tls-protocols ""\n',
+                encoding="utf-8",
+            )
+            (pg_r_dir / "redis_implicit.conf").write_text(
+                "tls-port 6380\n"
+                'tls-protocols "TLSv1.3"\n'
+                "tls-auth-clients yes\n",
+                encoding="utf-8",
+            )
+            pr_audit = audit_config_directory(pg_r_dir)
+            pr_toks = {f["matched_token"] for f in pr_audit["findings"] if f["rule_id"] == "data-tier-tls-or-auth-weak"}
+            self.assertIn("ssl=off", pr_toks)
+            self.assertIn("pg-password-encryption-md5", pr_toks)
+            self.assertIn("pg-empty-min-tls-protocol", pr_toks)
+            self.assertIn("redis-cleartext-port-with-tls", pr_toks)
+            self.assertIn("redis-empty-tls-protocols", pr_toks)
+            self.assertIn("redis-implicit-cleartext-port", pr_toks)
+            pr_plan = generate_industry_remediation_plan(pg_r_dir)
+            pr_diffs = {d["file"]: d["unified_diff"] for d in pr_plan["dry_run_patch_diffs"]}
+            self.assertIn("+ssl on", pr_diffs["postgresql.conf"])
+            self.assertIn("+password_encryption scram-sha-256", pr_diffs["postgresql.conf"])
+            self.assertIn("+ssl_min_protocol_version 'TLSv1.3'", pr_diffs["postgresql.conf"])
+            self.assertIn("+ssl_ecdh_curve 'secp384r1'", pr_diffs["postgresql.conf"])
+            self.assertIn('+port "0"', pr_diffs["redis_quoted.conf"])
+            self.assertIn('+tls-protocols "TLSv1.3"', pr_diffs["redis_quoted.conf"])
+
+            # MEDIUM-2: Comment mentioning postgresql MUST NOT cause non-PG `ssl = off` dry-run rewrite!
+            cm_dir = root / "comment_poison"
+            cm_dir.mkdir()
+            (cm_dir / "my_service.conf").write_text("# Talks to postgresql backend\nssl = off\n", encoding="utf-8")
+            cm_plan = generate_industry_remediation_plan(cm_dir)
+            self.assertEqual(cm_plan["total_findings"], 0)
+            self.assertEqual(cm_plan["dry_run_patch_diffs_count"], 0)
+
+            # MEDIUM-3: `.env` and `.env.production` dotfiles MUST be scanned by REX-004 rules
+            env_dir = root / "env_scan"
+            env_dir.mkdir()
+            (env_dir / ".env").write_text("ssl.client.auth=none\n", encoding="utf-8")
+            (env_dir / ".env.production").write_text("security.inter.broker.protocol=PLAINTEXT\n", encoding="utf-8")
+            env_audit = audit_config_directory(env_dir)
+            env_toks = {f["matched_token"] for f in env_audit["findings"] if f["rule_id"] == "data-tier-tls-or-auth-weak"}
+            self.assertEqual(env_toks, {"kafka-client-auth-none", "kafka-plaintext-interbroker"})
+
+            # MEDIUM-4: PostgreSQL `password_encryption = md5` routes strictly to Workstream B1 (NOT B4)
+            md5_dir = root / "pg_md5_ws"
+            md5_dir.mkdir()
+            (md5_dir / "postgresql.conf").write_text("password_encryption = 'md5'\n", encoding="utf-8")
+            md5_plan = generate_industry_remediation_plan(md5_dir)
+            ws_map = {w["workstream"]: w["findings"] for w in md5_plan["workstreams"]}
+            self.assertGreaterEqual(ws_map["B1"], 1)
+            self.assertEqual(ws_map["B4"], 0)
+
+            # L2-MEDIUM-1: Empty/commented YAML Kafka hostname verification MUST emit valid YAML `: HTTPS` (space after `:`)
+            yaml_dir = root / "kafka_yaml"
+            yaml_dir.mkdir()
+            (yaml_dir / "kafka.yaml").write_text(
+                "ssl.endpoint.identification.algorithm:\n"
+                "listener.name.ext.ssl.endpoint.identification.algorithm: # disabled in dev\n",
+                encoding="utf-8",
+            )
+            yaml_plan = generate_industry_remediation_plan(yaml_dir)
+            self.assertEqual(yaml_plan["dry_run_patch_diffs_count"], 1)
+            y_diff = yaml_plan["dry_run_patch_diffs"][0]["unified_diff"]
+            self.assertIn("+ssl.endpoint.identification.algorithm: HTTPS", y_diff)
+            self.assertIn("+listener.name.ext.ssl.endpoint.identification.algorithm: HTTPS # disabled in dev", y_diff)
 
 
 class TestSkillSelftests(unittest.TestCase):

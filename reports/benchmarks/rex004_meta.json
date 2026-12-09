@@ -1,0 +1,25 @@
+{
+  "proposal_bullets": [
+    "Closes User REX-004 & Extends Plan B Workstream B1 to Data-Tier Services (`patches/industry_plan_b/b1_webpki_proxies/`, 28 Plan B templates total): Ships drop-in TLS 1.3 P-384 hardened configs for PostgreSQL 16/17+ (`postgresql_p384_tls13.conf`, noting classical P-384 ECDHE on PG 16/17 vs PG 18+ `ssl_groups` / PQ sidecar for native RFC 10024 ML-KEM), Redis 7.2+ / Valkey 8+ (`redis_valkey_p384_tls13.conf`), and Apache Kafka 3.7+/4.0+ KRaft (`kafka_broker_p384_tls13.properties` with `listener.security.protocol.map=SSL:SSL,CONTROLLER:SSL` and `inter.broker.listener.name=SSL` only), all passing self-audit with 0 findings.",
+    "Context-Gated Data-Tier Auditor (`tls_pki_auditor.py`, rule `data-tier-tls-or-auth-weak`): Detects PostgreSQL `ssl = off/false/no/0/f/n`, empty `ssl_min_protocol_version`, `password_encryption = md5`, and `pg_hba.conf` cleartext `host`/`hostnossl` + `trust`/`password`/`md5`; Redis/Valkey explicit & implicit cleartext `port` alongside `tls-port`, empty `tls-protocols`, `tls-auth-clients no/optional`, and `tls-replication/cluster no`; and Kafka `:`/`=` properties/YAML/dotenv, `listener.name.<n>.ssl.*` overrides, `listener.security.protocol.map` cleartext mappings, empty/none/false hostname verification, and `ssl.client.auth=none|requested`, while stripping Java `.properties` `!` comments globally to prevent false positives.",
+    "Directive-Anchored Safe Dry-Run Remediation (`industry_plan_b.py` Rule 11 + `standard_matcher.py`): Generates read-only unified diffs preserving quotes, `:`/`=` separators, inline comments, and CRLF across `.conf`/`.properties`/`.yaml` files (including Redis `port <N>` -> `port 0` when `tls-port` is configured, PostgreSQL optional-`=` & weak curves, and Kafka protocol-map/per-listener TLS upgrades) with 100% Workstream B1 Standard Matcher catalog linkage.",
+    "Multi-Layer Verification Gate: Validated via live GCP e2-micro Spot VM (`runux-crypto-fw-vm`) SHA-256 sealed benchmark, Python suite (`-W error::SyntaxWarning`), `10/10` Rust `#![no_std]` kernel tests, `5/5` constructive Lean 4.36.0 proofs, `10/10` Leak-Resilience Gate, and independent multi-loop Red-Team security audit."
+  ],
+  "patch_templates": [
+    {
+      "path": "patches/industry_plan_b/b1_webpki_proxies/postgresql_p384_tls13.conf",
+      "standard": "NSA PP-26-4956 Action 2 / RFC 8446 / SCRAM-SHA-256 (PG 18+ ssl_groups ML-KEM)",
+      "purpose": "PostgreSQL 16/17+ conf.d drop-in enforcing TLS 1.3-only, secp384r1 ECDH, server cipher preference, and scram-sha-256 auth with honest PG 16/17 vs PG 18+ ML-KEM guidance (0 self-audit findings)."
+    },
+    {
+      "path": "patches/industry_plan_b/b1_webpki_proxies/redis_valkey_p384_tls13.conf",
+      "standard": "NSA PP-26-4956 Action 2 / RFC 8446 / OpenSSL 3.5+ RFC 10024 / mTLS",
+      "purpose": "Redis 7.2+ / Valkey 8+ include drop-in disabling cleartext TCP (`port 0`), enforcing TLS 1.3 256-bit AEAD, mandatory mTLS, and TLS replication/cluster bus (0 self-audit findings)."
+    },
+    {
+      "path": "patches/industry_plan_b/b1_webpki_proxies/kafka_broker_p384_tls13.properties",
+      "standard": "NSA PP-26-4956 Action 2 / RFC 6125 / RFC 8446 / JDK 24+ JEP 496 ML-KEM",
+      "purpose": "Apache Kafka 3.7+/4.0+ KRaft broker drop-in enforcing SSL-only listeners, KRaft CONTROLLER TLS map, TLS 1.3 256-bit AEAD, required mTLS, HTTPS hostname checks, and vault-mounted PEM keystores (0 self-audit findings)."
+    }
+  ]
+}

@@ -2,7 +2,7 @@
   "schema_version": "1.0.0",
   "epistemic_tag": "COMMUNITY_TELEMETRY",
   "cadence": "HOURLY_CONTINUOUS_IMPROVEMENT_LOOP",
-  "updated_utc": "2026-12-09T18:12:13Z",
+  "updated_utc": "2026-12-09T19:22:20Z",
   "items": [
     {
       "rex_id": "REX-001",
@@ -60,7 +60,7 @@
       "epistemic_tag": "COMMUNITY_TELEMETRY",
       "category": "MISSING_STACK_TEMPLATE",
       "severity": "HIGH",
-      "status": "OPEN",
+      "status": "RESOLVED",
       "title": "PostgreSQL, Redis, and Kafka TLS 1.3 P-384 + RFC 10024 hybrid config templates",
       "summary": "Enterprise backend teams deploying Plan B beyond reverse proxies request drop-in TLS 1.3 P-384 hardened configs for PostgreSQL, Redis, and Kafka brokers.",
       "environment": "Linux / Kubernetes / Data-Tier Services",
@@ -68,9 +68,9 @@
       "reports_count": 3,
       "priority_score": 52,
       "created_utc": "2026-12-09T16:55:00Z",
-      "updated_utc": "2026-12-09T18:12:12Z",
-      "resolved_in_tag": "",
-      "resolution_note": ""
+      "updated_utc": "2026-12-09T19:22:20Z",
+      "resolved_in_tag": "v2.5.0-rex004-data-tier-tls13",
+      "resolution_note": "Shipped drop-in TLS 1.3 P-384 + RFC 10024 hybrid templates for PostgreSQL, Redis/Valkey, and Apache Kafka under patches/industry_plan_b/b1_webpki_proxies/ (28 templates total), plus context-gated data-tier auditor rules, safe dry-run diffs, and Standard Matcher catalog links."
     },
     {
       "rex_id": "REX-005",
@@ -107,5 +107,5 @@
       "resolution_note": ""
     }
   ],
-  "integrity_sha256": "d1091be3a40cedf9a57f17d4f6f6c2aa9f8d9bbd6a9e9f532ed7613a1021bcbf"
+  "integrity_sha256": "4707a1482aa930d131b3b080621bd196ad0054cb154d7bdfd9c135361a08a705"
 }

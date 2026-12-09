@@ -1,5 +1,5 @@
 {
-  "kit_version": "2.4.0-planb-wave-b5",
+  "kit_version": "2.5.0-rex004-data-tier-tls13",
   "scope": "Plan B General Industry Quick-Win Non-PQC & Hybrid Protection Suite (Workstreams B1-B5)",
   "epistemic_basis": "OFFICIAL_POLICY (Chrome 164 Mar 15 2027, NSA PP-26-4956, NIST IR 8547, RFC 8784, RFC 8725, RFC 10024, EIP-2537, BIP-360 P2MR)",
   "workstreams": {
@@ -12,7 +12,10 @@
       "Traefik v3",
       "AWS ALB Terraform TLS 1.3 + ACM P-384",
       "AWS CloudFront Terraform TLSv1.3_2025 + ACM P-384",
-      "OpenSSL 3.5+ RFC 10024 PQ/T Hybrid System Config"
+      "OpenSSL 3.5+ RFC 10024 PQ/T Hybrid System Config",
+      "PostgreSQL 16/17+ TLS 1.3 P-384 + SCRAM-SHA-256",
+      "Redis 7.2+ / Valkey 8+ TLS 1.3 P-384 + mTLS",
+      "Apache Kafka 3.7+/4.0+ KRaft Broker TLS 1.3 P-384 + mTLS"
     ],
     "B2_P0_BN254_ZK": [
       "gnark BLS12-381 EIP-2537",
@@ -39,7 +42,7 @@
       "Offline Read-Only Custody Sweep Dry-Run Planner Shell Helper"
     ]
   },
-  "file_count": 25,
+  "file_count": 28,
   "files": [
     "b1_webpki_proxies/Caddyfile.p384_tls13",
     "b1_webpki_proxies/apache_p384_tls13.conf",
@@ -48,7 +51,10 @@
     "b1_webpki_proxies/envoy_p384_tls13.yaml",
     "b1_webpki_proxies/haproxy_p384_tls13.cfg",
     "b1_webpki_proxies/k8s_ingress_p384_tls13.yaml",
+    "b1_webpki_proxies/kafka_broker_p384_tls13.properties",
     "b1_webpki_proxies/openssl35_rfc10024_hybrid.cnf",
+    "b1_webpki_proxies/postgresql_p384_tls13.conf",
+    "b1_webpki_proxies/redis_valkey_p384_tls13.conf",
     "b1_webpki_proxies/traefik_p384_tls13.yaml",
     "b2_bn254_zk/StarkBridgeSettlementAdapter.sol",
     "b2_bn254_zk/circom_to_bls12_381_or_stark.sh",
