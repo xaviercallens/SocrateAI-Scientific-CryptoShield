@@ -53,9 +53,9 @@ CONFIG_AUDIT_RULES: Sequence[Tuple[str, str, str, str, str, str]] = (
         "ecc-bn254-pairing-critical",
         "CRITICAL",
         "NSA PP-26-4956 / Botrel ePrint 2026/2831",
-        r"\b(?:bn254|alt_bn128|bn128|ecAdd|ecMul|ecPairing)\b",
-        "BN254 / alt_bn128 pairing curve detected (STNFS 2^95.4 scalar ops; ~60-78b effective warning).",
-        "Migrate zk-SNARK circuits and contracts off BN254 to EIP-2537 or hash-based STARK verifiers.",
+        r"\b(?:bn254|bn_254|bn256|bn_256|ark[-_]bn254|alt[-_]?bn128|optimized_bn128|bn128|ecAdd|ecMul|ecPairing)\b",
+        "BN254 / alt_bn128 / bn256 / ark_bn254 pairing curve detected (STNFS 2^95.4 scalar ops; ~60-78b effective warning).",
+        "Migrate zk-SNARK circuits and contracts off BN254 to EIP-2537 BLS12-381 or hash-based STARK verifiers.",
     ),
     (
         "ecc-p256-standalone",

@@ -270,7 +270,21 @@ def build_wave_report_html(
     sm = local_b.get("standard_matcher", {})
     jepa = local_b.get("jepa_sec_micro_inference", {})
     planb = local_b.get("plan_b_wave_b1_dry_run_audit", {})
+    planb2 = local_b.get("plan_b_wave_b2_bn254_zk_audit")
     rust_t = local_b.get("rust_runux_crypto_fw_tests", {})
+
+    b2_bench_row = ""
+    if isinstance(planb2, dict):
+        b2_bench_row = (
+            "    <tr>\n"
+            "      <td><strong>Plan B B2 BN254/ZK Auditor</strong></td>\n"
+            "      <td>Solidity 0x08/Pairing + Rust ark_bn254/bn256 + snarkjs + EIP-2537</td>\n"
+            f"      <td>{_esc(planb2.get('p50_ms', 0))} ms</td>\n"
+            f"      <td>{_esc(planb2.get('p95_ms', 0))} ms</td>\n"
+            f"      <td>{_esc(planb2.get('p99_ms', 0))} ms</td>\n"
+            f"      <td>{_esc(planb2.get('finding_count', 0))} findings, +{_esc(planb2.get('eip2537_stnfs_gain_bits', 25.0))}b STNFS gain</td>\n"
+            "    </tr>\n"
+        )
 
     # Real Lean 4 modules scanned directly from `lean/*.lean`
     lean_mods, total_thms, total_sorries = _scan_real_lean_modules(ROOT / "lean")
@@ -647,7 +661,7 @@ def build_wave_report_html(
 </div>
 
 <h2>2. Plan B Emergency Cryptographic Proposal ({_esc(wave_code)})</h2>
-<p>This emergency wave hardens general-industry WebPKI, CDN edge termination, and host-level OpenSSL 3.5+ stacks against legacy protocol downgrade, Chrome 164 P-256 CA distrust, and forbidden non-AEAD symmetric ciphers (<code>AES-ECB</code>, <code>3DES</code>, <code>RC4</code>) without requiring disruptive application rewrites:</p>
+<p>This emergency Plan B wave delivers turnkey cryptographic hardening, static/runtime exposure detection, and safe migration artifacts deployable immediately without disruptive full-stack rewrites:</p>
 <ul>
   {proposal_html}
 </ul>
@@ -689,7 +703,7 @@ def build_wave_report_html(
       <td>{_esc(planb.get('p99_ms', 0))} ms</td>
       <td>{_esc(planb.get('total_findings', 0))} findings ({_esc(planb.get('p0_findings', 0))} P0), {_esc(planb.get('dry_run_patch_diffs_count', 0))} diffs</td>
     </tr>
-    <tr>
+{b2_bench_row}    <tr>
       <td><strong>Rust <code>runux-crypto-fw</code></strong></td>
       <td><code>cargo test</code> (zero-unsafe <code>#![no_std]</code> policy core + host)</td>
       <td colspan="3">Wall-clock: {_esc(rust_t.get('elapsed_ms', 0))} ms</td>
@@ -837,6 +851,36 @@ def _default_wave_b1_metadata() -> Tuple[List[str], List[Dict[str, str]]]:
     return bullets, templates
 
 
+def _load_wave_meta_json(meta_path: Path) -> Tuple[List[str], List[Dict[str, str]]]:
+    """Fail-closed loader & schema validator for `--wave-meta-json`."""
+    if not meta_path.is_file():
+        raise ValueError(f"wave-meta-json file not found: {meta_path}")
+    try:
+        meta_doc = json.loads(meta_path.read_text(encoding="utf-8"))
+    except (OSError, json.JSONDecodeError) as exc:
+        raise ValueError(f"Invalid wave-meta-json ({meta_path}): {exc}") from exc
+    if not isinstance(meta_doc, dict):
+        raise ValueError("wave-meta-json root must be a JSON object")
+
+    raw_bullets = meta_doc.get("proposal_bullets")
+    if not isinstance(raw_bullets, list) or not all(isinstance(b, str) and b.strip() for b in raw_bullets):
+        raise ValueError("wave-meta-json 'proposal_bullets' must be a list of non-empty strings")
+
+    raw_templates = meta_doc.get("patch_templates", [])
+    if not isinstance(raw_templates, list):
+        raise ValueError("wave-meta-json 'patch_templates' must be a list of objects")
+    templates: List[Dict[str, str]] = []
+    for idx, item in enumerate(raw_templates):
+        if not isinstance(item, dict):
+            raise ValueError(f"wave-meta-json 'patch_templates[{idx}]' must be an object")
+        for req_k in ("path", "standard", "purpose"):
+            val = item.get(req_k)
+            if not isinstance(val, str) or not val.strip():
+                raise ValueError(f"wave-meta-json 'patch_templates[{idx}].{req_k}' must be a non-empty string")
+        templates.append({"path": item["path"], "standard": item["standard"], "purpose": item["purpose"]})
+    return list(raw_bullets), templates
+
+
 def main(argv: Optional[List[str]] = None) -> int:
     parser = argparse.ArgumentParser(description="Generate a professional Cryptographic Wave Validation PDF")
     parser.add_argument("--benchmark-json", required=True, help="Path to SHA-256-sealed benchmark JSON")
@@ -859,17 +903,19 @@ def main(argv: Optional[List[str]] = None) -> int:
     if not bench_path.is_file():
         print(f"ERROR: benchmark JSON not found: {bench_path}", file=sys.stderr)
         return 1
-    benchmark = json.loads(bench_path.read_text(encoding="utf-8"))
     try:
+        benchmark = json.loads(bench_path.read_text(encoding="utf-8"))
         verified_sha = verify_benchmark_integrity(benchmark)
-    except ValueError as exc:
+    except (OSError, json.JSONDecodeError, ValueError) as exc:
         print(f"ERROR: {exc}", file=sys.stderr)
         return 1
 
     if args.wave_meta_json:
-        meta_doc = json.loads(Path(args.wave_meta_json).read_text(encoding="utf-8"))
-        proposal_bullets = list(meta_doc.get("proposal_bullets", []))
-        patch_templates = list(meta_doc.get("patch_templates", []))
+        try:
+            proposal_bullets, patch_templates = _load_wave_meta_json(Path(args.wave_meta_json))
+        except ValueError as exc:
+            print(f"ERROR: {exc}", file=sys.stderr)
+            return 2
     elif str(args.wave_code).startswith("Wave-B1"):
         proposal_bullets, patch_templates = _default_wave_b1_metadata()
     else:

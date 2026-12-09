@@ -1,5 +1,5 @@
 {
-  "kit_version": "1.5.0-planb-wave-b1",
+  "kit_version": "1.5.1-planb-wave-b2",
   "scope": "Plan B General Industry Quick-Win Non-PQC & Hybrid Protection Suite (Workstreams B1-B5)",
   "epistemic_basis": "OFFICIAL_POLICY (Chrome 164 Mar 15 2027, NSA PP-26-4956, NIST IR 8547, RFC 8784, RFC 10024, EIP-2537)",
   "workstreams": {
@@ -16,7 +16,8 @@
     ],
     "B2_P0_BN254_ZK": [
       "gnark BLS12-381 EIP-2537",
-      "Hash-Based STARK Settlement Adapter"
+      "Hash-Based STARK Settlement Adapter",
+      "Circom/snarkjs/Arkworks -> BLS12-381 / STARK Dry-Run Exit Helper"
     ],
     "B3_P1_VPN_IPsec": [
       "Libreswan RFC 8784 Mandatory PPK",
@@ -32,7 +33,7 @@
       "Offline Custody Sweep & Safe/EIP-7702 Planner (CLI industry-plan)"
     ]
   },
-  "file_count": 17,
+  "file_count": 18,
   "files": [
     "b1_webpki_proxies/Caddyfile.p384_tls13",
     "b1_webpki_proxies/apache_p384_tls13.conf",
@@ -44,6 +45,7 @@
     "b1_webpki_proxies/openssl35_rfc10024_hybrid.cnf",
     "b1_webpki_proxies/traefik_p384_tls13.yaml",
     "b2_bn254_zk/StarkBridgeSettlementAdapter.sol",
+    "b2_bn254_zk/circom_to_bls12_381_or_stark.sh",
     "b2_bn254_zk/gnark_bls12_381_migration.go",
     "b3_vpn_ipsec/libreswan_rfc8784_ppk.conf",
     "b3_vpn_ipsec/wireguard_psk_rotator.sh",

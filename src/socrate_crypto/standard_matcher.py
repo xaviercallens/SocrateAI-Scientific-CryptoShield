@@ -328,7 +328,12 @@ STANDARD_ALGORITHM_CATALOG: Tuple[StandardAlgorithmMatch, ...] = (
     StandardAlgorithmMatch(
         canonical_name="BN254",
         category="Pairing/ZK",
-        aliases=("bn254", "alt_bn128", "bn128", "bn256", "evm-0x06", "evm-0x07", "evm-0x08", "ecpairing-0x08"),
+        aliases=(
+            "bn254", "bn_254", "alt_bn128", "altbn128", "bn128", "optimized_bn128", "bn256", "bn_256",
+            "ark_bn254", "ark-bn254", "py_ecc.bn128", "py_ecc.optimized_bn128",
+            "snarkjs-groth16", "snarkjs.groth16", "snarkjs-plonk", "snarkjs.plonk", "snarkjs.fflonk",
+            "evm-0x06", "evm-0x07", "evm-0x08", "ecpairing-0x08",
+        ),
         standard_ids={
             "evm_precompiles": "0x06 (ecAdd), 0x07 (ecMul), 0x08 (ecPairing) — EIP-196/197",
             "paper": "Botrel ePrint 2026/2831 (STNFS = 95.4 bits)",
@@ -346,6 +351,7 @@ STANDARD_ALGORITHM_CATALOG: Tuple[StandardAlgorithmMatch, ...] = (
             "patches/wave2/p0_bn254_migration/EIP2537BLS12381Verifier.sol",
             "patches/industry_plan_b/b2_bn254_zk/gnark_bls12_381_migration.go",
             "patches/industry_plan_b/b2_bn254_zk/StarkBridgeSettlementAdapter.sol",
+            "patches/industry_plan_b/b2_bn254_zk/circom_to_bls12_381_or_stark.sh",
         ),
         rationale="#1 highest-risk deployed elliptic curve (88.0/100 CRITICAL): 95.4-bit classical STNFS margin per Botrel ePrint 2026/2831.",
     ),

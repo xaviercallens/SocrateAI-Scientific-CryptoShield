@@ -405,10 +405,30 @@ _BN254_RULES: List[Tuple[str, str, str, re.Pattern[str]]] = [
     (
         "bn254-curve-identifier",
         "CRITICAL",
-        "Legacy BN254 / alt_bn128 / bn128 curve identifier detected.",
-        re.compile(r"(?<![A-Za-z0-9_])(?:alt_bn128|bn254|bn128|bn_254)(?![A-Za-z0-9_])", re.IGNORECASE),
+        "Legacy BN254 / alt_bn128 / bn128 / bn256 / ark_bn254 curve identifier detected.",
+        re.compile(
+            r"(?<![A-Za-z0-9])(?:alt[-_]?bn128|optimized_bn128|bn254|bn128|bn_254|bn256|bn_256|ark[-_]bn254)(?![A-Za-z0-9])",
+            re.IGNORECASE,
+        ),
+    ),
+    (
+        "bn254-zk-toolchain-default",
+        "HIGH",
+        "ZK toolchain defaulting to BN254/alt_bn128 detected (snarkjs Groth16/Plonk/FFLONK, Circom default prime, or ZoKrates Pairing.pairingProd*).",
+        re.compile(
+            r"(?:(?<![A-Za-z0-9_])snarkjs\.(?:groth16|plonk|fflonk|zKey)\b"
+            r"|(?<![A-Za-z0-9_])(?:from|require\s*\()\s*['\"]snarkjs['\"]"
+            r"|(?<![A-Za-z0-9_])Pairing\.pairing(?:Prod[234])?\s*\()",
+            re.IGNORECASE,
+        ),
     ),
 ]
+
+_FILE_MIGRATED_TO_BLS_OR_STARK_RE = re.compile(
+    r"(?:bls12[-_]?381|bls12381|BLS12_PAIRING_CHECK|Goldilocks|BabyBear|Plonky3|SP1Verifier)",
+    re.IGNORECASE,
+)
+_CIRCOM_PRAGMA_RE = re.compile(r"\bpragma\s+circom\b", re.IGNORECASE)
 
 _EIP2537_PATTERN = re.compile(
     r"(?:\baddress\s*\(\s*(?:uint160\s*\(\s*)?(?:0x0*[b-f]|0x1[01]|1[1-7])\s*\)?\s*\)"
@@ -459,7 +479,8 @@ def audit_bn254_directory(target_dir: Path) -> Dict[str, Any]:
         code_no_strings = strip_code_comments(raw, ext=ext, blank_strings=True)
         rel = str(path.relative_to(target_dir))
 
-        if _EIP2537_PATTERN.search(code_no_strings):
+        file_has_eip2537 = bool(_EIP2537_PATTERN.search(code_no_strings))
+        if file_has_eip2537:
             eip2537_detected = True
         if _STARK_PATTERN.search(code_no_strings):
             stark_detected = True
@@ -470,6 +491,7 @@ def audit_bn254_directory(target_dir: Path) -> Dict[str, Any]:
             for start_off, snippet, target in _iter_evm_call_targets(code_no_strings):
                 if _EIP2537_PRECOMPILE_ARG_RE.match(target):
                     eip2537_detected = True
+                    file_has_eip2537 = True
                 elif _BN254_PAIRING_ARG_RE.match(target):
                     lineno = code_no_strings.count("\n", 0, start_off) + 1
                     key = ("bn254-precompile-ecpairing", rel, lineno)
@@ -510,13 +532,22 @@ def audit_bn254_directory(target_dir: Path) -> Dict[str, Any]:
                         )
 
         # 2. Address casts, bare 20-byte literals, hardcoded primes, and curve identifiers
+        file_has_explicit_bls_or_stark = file_has_eip2537 or bool(
+            _FILE_MIGRATED_TO_BLS_OR_STARK_RE.search(code_no_strings if ext in {".sol", ".yul"} else code)
+        )
+        file_has_hard_bn254 = any(key[1] == rel for key in seen_hits)
         for rule_id, severity, summary, pat in _BN254_RULES:
+            if rule_id == "bn254-zk-toolchain-default" and file_has_explicit_bls_or_stark and not file_has_hard_bn254:
+                # Avoid false-flagging clean snarkjs/Pairing files already explicitly migrated to BLS12-381 / EIP-2537 / STARK
+                continue
             for m in pat.finditer(code):
                 lineno = code.count("\n", 0, m.start()) + 1
                 key = (rule_id, rel, lineno)
                 if key in seen_hits:
                     continue
                 seen_hits.add(key)
+                if rule_id != "bn254-zk-toolchain-default":
+                    file_has_hard_bn254 = True
                 token = " ".join(m.group(0).split())[:80]
                 findings.append(
                     {
@@ -532,6 +563,26 @@ def audit_bn254_directory(target_dir: Path) -> Dict[str, Any]:
                         ),
                     }
                 )
+
+        # 3. Circom circuits without explicit BLS12-381/STARK prime note default to BN254 unless `--prime bls12381` is used
+        if ext == ".circom" and not file_has_explicit_bls_or_stark:
+            cm = _CIRCOM_PRAGMA_RE.search(code)
+            if cm:
+                lineno = code.count("\n", 0, cm.start()) + 1
+                key = ("bn254-zk-toolchain-default", rel, lineno)
+                if key not in seen_hits:
+                    seen_hits.add(key)
+                    findings.append(
+                        {
+                            "rule_id": "bn254-zk-toolchain-default",
+                            "severity": "HIGH",
+                            "location": f"{rel}:{lineno}",
+                            "matched_token": "pragma circom (default BN254 prime)",
+                            "summary": "Circom circuit defaults to BN254 prime unless explicitly compiled with `--prime bls12381` or migrated to STARK.",
+                            "epistemic_tier": "PEER_REVIEWED",
+                            "remediation": "Recompile with `circom <circuit.circom> --prime bls12381` (EIP-2537) or migrate to hash-based STARK/FRI.",
+                        }
+                    )
 
     bn254_exposed = len(findings) > 0
     if bn254_exposed:
