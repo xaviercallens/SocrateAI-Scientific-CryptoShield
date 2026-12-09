@@ -26,7 +26,7 @@ from pathlib import Path
 from typing import Any, Dict, List, Optional, Sequence, Tuple
 
 from .bn254_migration import audit_bn254_directory
-from .secp256k1_custody import audit_secp256k1_custody_manifest
+from .secp256k1_custody import audit_secp256k1_custody_file, audit_secp256k1_custody_manifest
 from .standard_matcher import (
     match_standard_algorithm,
     match_worst_case_standards,
@@ -1283,6 +1283,135 @@ spec:
 """
 
 # ---------------------------------------------------------------------------
+# Workstream B5 [P1 / Wave B5 / REX-003]: Bitcoin BIP-360 P2MR & Safe Custody
+# ---------------------------------------------------------------------------
+
+BTC_BIP360_P2MR_READINESS_CHECKLIST_YAML = """# Plan B [P1.3 / Wave B5 / REX-003] — Bitcoin Zero-Hardfork Custody & BIP-360 P2MR Readiness Checklist
+# Addresses arXiv:2603.28846 (PEER_REVIEWED: <500k physical qubits in minutes for exposed public keys)
+# WITHOUT requiring a Bitcoin L1 hardfork. Operates strictly offline; zero private keys stored here.
+apiVersion: custody.socrateai.io/v1alpha1
+kind: BitcoinCustodyHardeningPolicy
+metadata:
+  name: enterprise-btc-zero-hardfork-bip360-readiness
+spec:
+  epistemic_basis:
+    quantum_model: PEER_REVIEWED (arXiv:2603.28846)
+    policy_tracking: OFFICIAL_POLICY (BIP-360 P2MR / FIPS 186-5 Hedged ECDSA)
+  immediate_day1_controls:
+    forbid_address_reuse: true
+    sweep_p2pk_outputs_immediately: true
+    sweep_p2tr_cold_storage_to_hash_hidden: true
+    allowed_cold_storage_scripts:
+      - P2WPKH
+      - P2WSH
+      - P2MR
+    require_full_utxo_sweep_to_fresh_change: true
+  hardware_signer_requirements:
+    airgapped_psbt_verification: true
+    hedged_ecdsa_rfc6979_plus_csprng: true
+    post_sign_self_verify: true
+    constant_time_scalar_ladder: true
+    min_multisig_threshold: 2
+    min_multisig_signers: 3
+  bip360_p2mr_migration_readiness:
+    track_segwit_v2_bech32m_z_prefix: true
+    require_no_keypath_spend_for_long_term_cold: true
+    dry_run_audit_command: "python3 -m socrate_crypto.cli audit-custody --manifest custody_manifest.json"
+"""
+
+SAFE_MULTISIG_COMMIT_REVEAL_POLICY_JSON = """{
+  "policy_id": "socrate-planb-b5-safe-commit-reveal-v2.4",
+  "scope": "Ethereum Cold Treasury & Multisig Zero-Hardfork Hardening (Wave B5 / REX-003)",
+  "epistemic_basis": "PEER_REVIEWED (arXiv:2603.28846) + OFFICIAL_POLICY (EIP-7702 risk analysis)",
+  "allowed_vault_account_types": [
+    "SAFE_COMMIT_REVEAL",
+    "ERC4337_COMMIT_REVEAL"
+  ],
+  "forbid_eip7702_delegated_eoa_for_cold_storage": true,
+  "eip7702_rationale": "An EIP-7702 delegated EOA permanently retains its underlying EOA master key (exposed via type-0x04 authorization) and can re-delegate away from commit-reveal code.",
+  "commit_reveal_guardrails": {
+    "commit_reveal_enabled": true,
+    "min_guardian_threshold": 2,
+    "min_reveal_delay_seconds": 3600,
+    "single_use_guardian_pause_token": true,
+    "min_cancel_guardians": 2,
+    "require_m_of_n_guardian_key_rotation": true
+  },
+  "spend_path_protections": {
+    "private_mempool_bundle_required_for_eoa_sweep": true,
+    "forbid_eoa_address_reuse": true,
+    "require_non_zero_20byte_hex_addresses": true,
+    "reference_vault_contract": "patches/wave2/p1_secp256k1_custody/CommitRevealCustodyVault.sol"
+  }
+}
+"""
+
+SECP256K1_CUSTODY_SWEEP_DRYRUN_SH = """#!/usr/bin/env bash
+set -euo pipefail
+# Plan B [P1.3 / Wave B5 / REX-003] — Offline Read-Only Custody Sweep Planner (DRY-RUN ONLY)
+# Never touches private keys, never connects to live blockchain RPCs, and validates manifest paths fail-closed.
+# Usage: bash secp256k1_custody_sweep_dryrun.sh --manifest <CUSTODY_MANIFEST.json>
+
+MANIFEST=""
+
+usage() {
+  echo "Usage: $0 --manifest <CUSTODY_MANIFEST.json>" >&2
+  exit 2
+}
+
+while [[ $# -gt 0 ]]; do
+  case "$1" in
+    --manifest)
+      [[ $# -ge 2 && -n "${2:-}" ]] || usage
+      MANIFEST="$2"
+      shift 2
+      ;;
+    *)
+      usage
+      ;;
+  esac
+done
+
+if [[ -z "$MANIFEST" || "$MANIFEST" == -* || "$MANIFEST" == *$'\\n'* || "$MANIFEST" == *$'\\r'* ]]; then
+  echo "ERROR: --manifest must be a safe non-empty file path (no leading '-' or newlines)" >&2
+  exit 2
+fi
+
+if [[ -L "$MANIFEST" || ! -f "$MANIFEST" ]]; then
+  echo "ERROR: --manifest must be an existing regular non-symlink JSON file: $MANIFEST" >&2
+  exit 2
+fi
+
+# Defense-in-depth ancestor symlink rejection directly in bash (HIGH-1)
+CHK_DIR="$(dirname -- "$MANIFEST")"
+while [[ "$CHK_DIR" != "/" && "$CHK_DIR" != "." ]]; do
+  if [[ -L "$CHK_DIR" ]]; then
+    echo "ERROR: Refusing symlinked ancestor directory in --manifest path: $CHK_DIR" >&2
+    exit 2
+  fi
+  NEXT_DIR="$(dirname -- "$CHK_DIR")"
+  [[ "$NEXT_DIR" == "$CHK_DIR" ]] && break
+  CHK_DIR="$NEXT_DIR"
+done
+
+SCRIPT_DIR="$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")" && pwd)"
+REPO_SRC="$(cd -- "$SCRIPT_DIR/../../.." && pwd)/src"
+if ! python3 -c "import socrate_crypto" >/dev/null 2>&1; then
+  if [[ -d "$REPO_SRC/socrate_crypto" ]]; then
+    export PYTHONPATH="${REPO_SRC}${PYTHONPATH:+:$PYTHONPATH}"
+  else
+    echo "ERROR: socrate_crypto Python package not found (set PYTHONPATH=src or install package)" >&2
+    exit 1
+  fi
+fi
+
+echo "=== Plan B [Wave B5 / REX-003] Offline Read-Only Custody Audit (Zero RPC / Zero Private Keys) ==="
+# Fail closed on ANY non-zero exit code from audit-custody (never swallow rc=1 errors!)
+python3 -m socrate_crypto.cli audit-custody --manifest "$MANIFEST"
+echo "[DRY-RUN] Review immediate_sweep_queue & readiness_summary above; execute sweeps strictly on air-gapped hardware signers."
+"""
+
+# ---------------------------------------------------------------------------
 # Industry Patch Kit Generator (`patches/industry_plan_b/`)
 # ---------------------------------------------------------------------------
 
@@ -1311,6 +1440,9 @@ def generate_industry_plan_b_kit(out_dir: Path) -> Dict[str, Any]:
         "b4_ssh_jwt_supplychain/cosign_dual_sign_workflow.yml": COSIGN_DUAL_SIGN_WORKFLOW_YML,
         "b4_ssh_jwt_supplychain/sshd_pqc_hybrid_p384.conf": SSHD_PQC_HYBRID_P384_CONF,
         "b4_ssh_jwt_supplychain/oidc_jwks_es384_policy.yaml": OIDC_JWKS_ES384_POLICY_YAML,
+        "b5_secp256k1_custody/btc_bip360_p2mr_readiness_checklist.yaml": BTC_BIP360_P2MR_READINESS_CHECKLIST_YAML,
+        "b5_secp256k1_custody/safe_multisig_commit_reveal_policy.json": SAFE_MULTISIG_COMMIT_REVEAL_POLICY_JSON,
+        "b5_secp256k1_custody/secp256k1_custody_sweep_dryrun.sh": SECP256K1_CUSTODY_SWEEP_DRYRUN_SH,
     }
 
     written: List[str] = []
@@ -1323,9 +1455,9 @@ def generate_industry_plan_b_kit(out_dir: Path) -> Dict[str, Any]:
         written.append(rel)
 
     manifest = {
-        "kit_version": "2.2.0-planb-wave-b4",
+        "kit_version": "2.4.0-planb-wave-b5",
         "scope": "Plan B General Industry Quick-Win Non-PQC & Hybrid Protection Suite (Workstreams B1-B5)",
-        "epistemic_basis": "OFFICIAL_POLICY (Chrome 164 Mar 15 2027, NSA PP-26-4956, NIST IR 8547, RFC 8784, RFC 8725, RFC 10024, EIP-2537)",
+        "epistemic_basis": "OFFICIAL_POLICY (Chrome 164 Mar 15 2027, NSA PP-26-4956, NIST IR 8547, RFC 8784, RFC 8725, RFC 10024, EIP-2537, BIP-360 P2MR)",
         "workstreams": {
             "B1_P0_WebPKI_Proxies": [
                 "Caddy", "HAProxy", "Envoy", "Apache HTTPD",
@@ -1353,7 +1485,11 @@ def generate_industry_plan_b_kit(out_dir: Path) -> Dict[str, Any]:
                 "step-ssh P-384 CA",
                 "Cosign Fail-Closed Dual-Sign Workflow",
             ],
-            "B5_P1_secp256k1_Custody": ["Offline Custody Sweep & Safe/EIP-7702 Planner (CLI industry-plan)"],
+            "B5_P1_secp256k1_Custody": [
+                "Bitcoin Zero-Hardfork & BIP-360 P2MR Readiness Checklist YAML",
+                "Gnosis Safe / ERC-4337 Standalone Commit-Reveal Policy JSON",
+                "Offline Read-Only Custody Sweep Dry-Run Planner Shell Helper",
+            ],
         },
         "file_count": len(written),
         "files": sorted(written),
@@ -1875,32 +2011,38 @@ def generate_industry_remediation_plan(
 
     custody_plan: Optional[Dict[str, Any]] = None
     if custody_manifest is not None:
-        if not custody_manifest.is_file():
-            raise ValueError(f"custody_manifest not found: {custody_manifest}")
-        raw_cust = json.loads(custody_manifest.read_text(encoding="utf-8"))
-        cust_rep = audit_secp256k1_custody_manifest(raw_cust)
+        # LOW-2: Invoke audit_secp256k1_custody_file directly so ancestor-symlink checks run before any file stat
+        try:
+            cust_rep = audit_secp256k1_custody_file(custody_manifest)
+        except FileNotFoundError as exc:
+            raise ValueError(f"custody_manifest not found: {custody_manifest}") from exc
         exposed = [a for a in cust_rep.get("accounts", []) if a.get("pubkey_exposed_on_chain")]
-        workstream_hits["B5"]["findings"] += len(exposed)
-        workstream_hits["B5"]["p1_findings"] += len(exposed)
-        if exposed:
+        # HIGH-3: Include ALL CRITICAL/HIGH actionable custody accounts (incl. misconfigured SAFE_COMMIT_REVEAL/SAFE_MULTISIG!)
+        actionable = list(cust_rep.get("immediate_sweep_queue", []))
+        workstream_hits["B5"]["findings"] += len(actionable)
+        workstream_hits["B5"]["p1_findings"] += len(actionable)
+        if actionable:
             workstream_hits["B5"]["actions"].add(
-                "Day-1 sweep of exposed P2PK/P2TR/reused accounts to fresh hash-hidden P2WPKH/EOAs + CommitRevealCustodyVault"
+                "Day-1 sweep of exposed P2PK/P2TR/reused accounts & harden misconfigured Safe/CommitReveal vaults to hash-hidden P2WPKH/P2MR + standalone CommitRevealCustodyVault"
             )
-            for _ in exposed:
-                _record_std_match(match_standard_algorithm("secp256k1"), "secp256k1-exposed-pubkey")
+            for _ in actionable:
+                _record_std_match(match_standard_algorithm("secp256k1"), "secp256k1-custody-action-required")
         custody_plan = {
             "accounts_total": len(cust_rep.get("accounts", [])),
             "exposed_accounts": len(exposed),
-            "exposed_usd": cust_rep.get("total_exposed_usd", 0.0),
+            "actionable_accounts": len(actionable),
+            "exposed_usd": cust_rep.get("exposed_balance_usd", 0.0),
+            "readiness_summary": cust_rep.get("readiness_summary", {}),
             "immediate_sweep_queue": [
                 {
                     "chain": a.get("chain"),
                     "address": a.get("address"),
                     "type": a.get("script_or_account_type"),
+                    "rule_id": a.get("rule_id"),
                     "balance_usd": a.get("balance_usd"),
                     "risk_level": a.get("risk_level"),
                 }
-                for a in exposed
+                for a in actionable
             ],
         }
 

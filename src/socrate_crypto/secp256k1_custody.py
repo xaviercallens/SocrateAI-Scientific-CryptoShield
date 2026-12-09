@@ -17,9 +17,13 @@ import re
 from pathlib import Path
 from typing import Any, Dict, List, Optional
 
+from .threat_feed import read_regular_file_bounded, strict_json_loads
+from .user_rex import reject_symlink_components
+
+MAX_CUSTODY_MANIFEST_BYTES = 2 * 1024 * 1024  # 2 MiB hard read cap
 ALLOWED_CHAINS = {"bitcoin", "ethereum"}
 
-_BTC_HASH_HIDDEN_SCRIPTS = {"P2WPKH", "P2WSH", "P2PKH", "P2SH"}
+_BTC_HASH_HIDDEN_SCRIPTS = {"P2WPKH", "P2WSH", "P2PKH", "P2SH", "P2MR"}
 _BTC_SCRIPT_RISK_RANK = {
     "P2PK": 4,
     "P2TR": 3,
@@ -28,6 +32,7 @@ _BTC_SCRIPT_RISK_RANK = {
     "P2SH": 2,
     "P2WPKH": 1,
     "P2WSH": 1,
+    "P2MR": 1,
 }
 
 # Contract-only commit-reveal vaults (NO underlying EOA secp256k1 master key)
@@ -36,18 +41,113 @@ _ETH_CONTRACT_COMMIT_REVEAL_TYPES = {
     "ERC4337_COMMIT_REVEAL",
 }
 _ETH_STANDARD_TYPES = {"EOA", "SAFE_MULTISIG", "SMART_ACCOUNT"}
+_ETH_ADDR_RE = re.compile(r"\A0x[0-9a-fA-F]{40}\Z")
+_ETH_ZERO_ADDR = "0x" + ("0" * 40)
 
-# Strict BIP-173 / BIP-350 Bech32/Bech32m charset (excludes 1, b, i, o) — checked on single-case input
+# Strict BIP-173 / BIP-350 / BIP-360 Bech32 & Bech32m checksum + 5-to-8 witness program decoder (HIGH-2)
 _BECH32_CHARS = "qpzry9x8gf2tvdw0s3jn54khce6mua7l"
-_BTC_P2TR_RE = re.compile(rf"^(?:bc1p|tb1p|bcrt1p)[{_BECH32_CHARS}]{{58}}$")
-_BTC_P2WPKH_RE = re.compile(rf"^(?:bc1q|tb1q|bcrt1q)[{_BECH32_CHARS}]{{38}}$")
-_BTC_P2WSH_RE = re.compile(rf"^(?:bc1q|tb1q|bcrt1q)[{_BECH32_CHARS}]{{58}}$")
+_BECH32_CHAR_MAP = {ch: idx for idx, ch in enumerate(_BECH32_CHARS)}
+_BECH32_CONST = 1
+_BECH32M_CONST = 0x2BC830A3
+_BECH32_GEN = (0x3B6A57B2, 0x26508E6D, 0x1EA119FA, 0x3D4233DD, 0x2A1462B3)
+_ALLOWED_BTC_HRPS = frozenset({"bc", "tb", "bcrt"})
 # Strict Base58Check charset (excludes 0, O, I, l)
 _BASE58_CHARS = "123456789ABCDEFGHJKLMNPQRSTUVWXYZabcdefghijkmnopqrstuvwxyz"
-_BTC_P2PKH_RE = re.compile(rf"^(?:1|m|n)[{_BASE58_CHARS}]{{25,34}}$")
-_BTC_P2SH_RE = re.compile(rf"^(?:3|2)[{_BASE58_CHARS}]{{25,34}}$")
+_BTC_P2PKH_RE = re.compile(rf"\A(?:1|m|n)[{_BASE58_CHARS}]{{25,34}}\Z")
+_BTC_P2SH_RE = re.compile(rf"\A(?:3|2)[{_BASE58_CHARS}]{{25,34}}\Z")
 # Raw SEC1 compressed (33B) or uncompressed (65B) secp256k1 public key hex (P2PK)
-_BTC_RAW_P2PK_RE = re.compile(r"^(?:0[23][0-9a-fA-F]{64}|04[0-9a-fA-F]{128})$")
+_BTC_RAW_P2PK_RE = re.compile(r"\A(?:0[23][0-9a-fA-F]{64}|04[0-9a-fA-F]{128})\Z")
+
+
+def _bech32_polymod(values: List[int]) -> int:
+    chk = 1
+    for v in values:
+        top = chk >> 25
+        chk = ((chk & 0x1FFFFFF) << 5) ^ v
+        for i in range(5):
+            if (top >> i) & 1:
+                chk ^= _BECH32_GEN[i]
+    return chk
+
+
+def _bech32_hrp_expand(hrp: str) -> List[int]:
+    return [ord(x) >> 5 for x in hrp] + [0] + [ord(x) & 31 for x in hrp]
+
+
+def _convertbits(data: List[int], frombits: int, tobits: int, pad: bool) -> Optional[List[int]]:
+    acc = 0
+    bits = 0
+    ret: List[int] = []
+    maxv = (1 << tobits) - 1
+    max_acc = (1 << (frombits + tobits - 1)) - 1
+    for value in data:
+        if value < 0 or (value >> frombits):
+            return None
+        acc = ((acc << frombits) | value) & max_acc
+        bits += frombits
+        while bits >= tobits:
+            bits -= tobits
+            ret.append((acc >> bits) & maxv)
+    if pad:
+        if bits:
+            ret.append((acc << (tobits - bits)) & maxv)
+    elif bits >= frombits or ((acc << (tobits - bits)) & maxv):
+        return None
+    return ret
+
+
+def encode_segwit_test_address(hrp: str, witver: int, witprog: bytes) -> str:
+    """Encode a validly checksummed BIP-173 (v0 Bech32) / BIP-350/360 (v1-v2 Bech32m) SegWit address."""
+    if hrp not in _ALLOWED_BTC_HRPS:
+        raise ValueError(f"Unsupported HRP: {hrp!r}")
+    if not (0 <= witver <= 16):
+        raise ValueError(f"Invalid witness version: {witver!r}")
+    five_bit = _convertbits(list(witprog), 8, 5, True)
+    if five_bit is None:
+        raise ValueError("Invalid witness program bytes")
+    data = [witver] + five_bit
+    const = _BECH32_CONST if witver == 0 else _BECH32M_CONST
+    polymod = _bech32_polymod(_bech32_hrp_expand(hrp) + data + [0, 0, 0, 0, 0, 0]) ^ const
+    checksum = [(polymod >> 5 * (5 - i)) & 31 for i in range(6)]
+    return f"{hrp}1{''.join(_BECH32_CHARS[d] for d in data + checksum)}"
+
+
+def _decode_btc_segwit_script(addr: str) -> str:
+    """Validate BIP-173/BIP-350/BIP-360 Bech32/Bech32m checksum & 5-to-8 zero-padding strictly."""
+    if addr != addr.lower() and addr != addr.upper():
+        return "INVALID_MIXED_CASE_BECH32"
+    low = addr.lower()
+    pos = low.rfind("1")
+    if pos < 1 or pos + 7 > len(low) or len(low) > 90:
+        return "INVALID_BECH32"
+    hrp = low[:pos]
+    if hrp not in _ALLOWED_BTC_HRPS:
+        return "INVALID_BECH32"
+    data_part = low[pos + 1 :]
+    if any(ch not in _BECH32_CHAR_MAP for ch in data_part):
+        return "INVALID_BECH32"
+    data = [_BECH32_CHAR_MAP[ch] for ch in data_part]
+    spec = _bech32_polymod(_bech32_hrp_expand(hrp) + data)
+    witver = data[0]
+    if witver == 0 and spec != _BECH32_CONST:
+        return "INVALID_BECH32"
+    if witver > 0 and spec != _BECH32M_CONST:
+        return "INVALID_BECH32"
+    decoded = _convertbits(data[1:-6], 5, 8, False)
+    if decoded is None:
+        return "INVALID_BECH32"
+    prog_len = len(decoded)
+    if witver == 0:
+        if prog_len == 20:
+            return "P2WPKH"
+        if prog_len == 32:
+            return "P2WSH"
+        return "INVALID_BECH32"
+    if witver == 1 and prog_len == 32:
+        return "P2TR"
+    if witver == 2 and prog_len == 32:
+        return "P2MR"
+    return "INVALID_BECH32"
 
 
 def _parse_strict_bool(val: Any, field: str, default: bool = False) -> bool:
@@ -69,7 +169,10 @@ def _parse_nonneg_float(val: Any, field: str, default: float = 0.0) -> float:
         return default
     if isinstance(val, bool):
         raise ValueError(f"Field '{field}' must be numeric, not bool")
-    num = float(val)
+    try:
+        num = float(val)
+    except (TypeError, ValueError) as exc:
+        raise ValueError(f"Field '{field}' must be numeric (got {val!r})") from exc
     if not math.isfinite(num) or num < 0.0:
         raise ValueError(f"Field '{field}' must be a finite non-negative number (got {val!r})")
     return num
@@ -85,27 +188,20 @@ def _parse_nonneg_int(val: Any, field: str, default: int = 0) -> int:
     return val
 
 
+def _has_disallowed_addr_chars(raw: str) -> bool:
+    return any(ch.isspace() or ord(ch) < 32 or ord(ch) == 127 for ch in raw)
+
+
 def _infer_btc_script_from_address(address: str) -> Optional[str]:
-    addr = address.strip()
-    if not addr:
+    if not address or _has_disallowed_addr_chars(address):
         return None
-    if _BTC_RAW_P2PK_RE.match(addr):
+    if _BTC_RAW_P2PK_RE.match(address):
         return "P2PK"
-    # BIP-173 / BIP-350 forbid mixed-case Bech32/Bech32m strings
-    if addr.lower().startswith(("bc1", "tb1", "bcrt1")):
-        if addr != addr.lower() and addr != addr.upper():
-            return "INVALID_MIXED_CASE_BECH32"
-        low = addr.lower()
-        if _BTC_P2TR_RE.match(low):
-            return "P2TR"
-        if _BTC_P2WPKH_RE.match(low):
-            return "P2WPKH"
-        if _BTC_P2WSH_RE.match(low):
-            return "P2WSH"
-        return "INVALID_BECH32"
-    if _BTC_P2PKH_RE.match(addr):
+    if address.lower().startswith(("bc1", "tb1", "bcrt1")):
+        return _decode_btc_segwit_script(address)
+    if _BTC_P2PKH_RE.match(address):
         return "P2PKH"
-    if _BTC_P2SH_RE.match(addr):
+    if _BTC_P2SH_RE.match(address):
         return "P2SH"
     return None
 
@@ -115,7 +211,9 @@ def _audit_single_entry(entry: Any, index: int) -> Dict[str, Any]:
         raise ValueError(f"Entry {index} must be a JSON object/dict")
 
     chain = str(entry.get("chain", "")).strip().lower()
-    address = str(entry.get("address", f"entry-{index}")).strip()
+    raw_addr = entry.get("address", f"entry-{index}")
+    address_malformed_chars = not isinstance(raw_addr, str) or not raw_addr or _has_disallowed_addr_chars(raw_addr)
+    address = raw_addr if isinstance(raw_addr, str) else f"entry-{index}"
     balance_usd = _parse_nonneg_float(entry.get("balance_usd"), "balance_usd", 0.0)
     tx_out_count = _parse_nonneg_int(entry.get("tx_out_count"), "tx_out_count", 0)
     spent_before = _parse_strict_bool(entry.get("spent_before"), "spent_before", False) or tx_out_count > 0
@@ -136,6 +234,18 @@ def _audit_single_entry(entry: Any, index: int) -> Dict[str, Any]:
 
     if chain == "bitcoin":
         declared = str(entry.get("script_type", "")).strip().upper()
+        if address_malformed_chars:
+            return {
+                "chain": "bitcoin",
+                "address": repr(raw_addr),
+                "script_or_account_type": declared or "UNKNOWN",
+                "balance_usd": balance_usd,
+                "pubkey_exposed_on_chain": True,
+                "risk_level": "HIGH",
+                "rule_id": "btc-malformed-address-fail-closed",
+                "summary": "Bitcoin address is non-string, empty, or contains whitespace/control characters; fail-closed HIGH classification.",
+                "remediation": "Provide a clean, exact Bitcoin address with no whitespace or control characters.",
+            }
         inferred = _infer_btc_script_from_address(address)
 
         # Reject malformed/mixed-case Bech32 immediately (fail closed)
@@ -231,6 +341,23 @@ def _audit_single_entry(entry: Any, index: int) -> Dict[str, Any]:
                     ),
                     "remediation": "Sweep remaining balance to a fresh never-spent P2WPKH/P2WSH address; enforce zero address reuse.",
                 }
+            if script_type == "P2MR":
+                return {
+                    "chain": "bitcoin",
+                    "address": address,
+                    "script_or_account_type": "P2MR",
+                    "balance_usd": balance_usd,
+                    "pubkey_exposed_on_chain": False,
+                    "risk_level": "LOW",
+                    "rule_id": "btc-bip360-p2mr-hash-hidden",
+                    "summary": (
+                        "Fresh never-spent BIP-360 P2MR (Pay-to-Merkle-Root) commits strictly to a script-tree "
+                        "Merkle root with zero exposed Taproot key-path pubkey"
+                        + mismatch_note
+                        + "."
+                    ),
+                    "remediation": "Maintain strict zero address reuse; sweep entire UTXO to a fresh P2MR/P2WSH output on spend.",
+                }
             is_segwit = script_type in {"P2WPKH", "P2WSH"}
             return {
                 "chain": "bitcoin",
@@ -264,8 +391,20 @@ def _audit_single_entry(entry: Any, index: int) -> Dict[str, Any]:
             "remediation": "Classify script explicitly (P2WPKH/P2WSH/P2PKH/P2SH/P2TR/P2PK) and migrate cold storage to fresh P2WPKH/P2WSH.",
         }
 
-    # Ethereum custody classification
+    # Ethereum custody classification — fail closed on malformed, whitespace/newline, or zero Ethereum addresses (Wave B5 / MEDIUM-1)
     acct_type = str(entry.get("account_type", "EOA")).strip().upper()
+    if address_malformed_chars or not _ETH_ADDR_RE.match(address) or address.lower() == _ETH_ZERO_ADDR:
+        return {
+            "chain": "ethereum",
+            "address": address if not address_malformed_chars else repr(raw_addr),
+            "script_or_account_type": acct_type or "UNKNOWN",
+            "balance_usd": balance_usd,
+            "pubkey_exposed_on_chain": True,
+            "risk_level": "HIGH",
+            "rule_id": "eth-malformed-address-fail-closed",
+            "summary": f"Ethereum address is malformed, contains whitespace/control chars, or is the zero address; fail-closed HIGH classification.",
+            "remediation": "Provide a valid non-zero 20-byte 0x-prefixed Ethereum address before certifying custody safety.",
+        }
     commit_reveal = _parse_strict_bool(entry.get("commit_reveal_enabled"), "commit_reveal_enabled", False)
     guardian_threshold = _parse_nonneg_int(entry.get("guardian_threshold"), "guardian_threshold", 0)
     min_delay_sec = _parse_nonneg_int(entry.get("min_reveal_delay_seconds"), "min_reveal_delay_seconds", 0)
@@ -422,11 +561,33 @@ def audit_secp256k1_custody_manifest(manifest: Dict[str, Any]) -> Dict[str, Any]
         key=lambda x: (sev_order[x["risk_level"]], -x["balance_usd"]),
     )
 
+    readiness_summary = {
+        "btc_p2tr_or_p2pk_count": sum(
+            1 for r in results if r["rule_id"] in {"btc-p2pk-raw-pubkey-exposed", "btc-p2tr-taproot-pubkey-exposed"}
+        ),
+        "btc_hash_hidden_count": sum(
+            1 for r in results if r["chain"] == "bitcoin" and not r["pubkey_exposed_on_chain"]
+        ),
+        "btc_bip360_p2mr_count": sum(
+            1 for r in results if r["rule_id"] == "btc-bip360-p2mr-hash-hidden"
+        ),
+        "eth_eip7702_delegated_eoa_count": sum(
+            1 for r in results if r["rule_id"] == "eth-eip7702-master-key-redelegation-risk"
+        ),
+        "eth_commit_reveal_protected_count": sum(
+            1 for r in results if r["rule_id"] == "eth-commit-reveal-vault-protected"
+        ),
+        "eth_exposed_eoa_count": sum(
+            1 for r in results if r["rule_id"] == "eth-eoa-pubkey-recovered-on-chain"
+        ),
+        "zero_hardfork_actions_needed": len(sweep_queue),
+    }
+
     return {
         "epistemic_basis": {
             "quantum_threshold": "PEER_REVIEWED (Google QAI / Stanford / EF arXiv:2603.28846: <500k phys. Q in minutes)",
             "glv_structure": "VERIFIED_MATH (lean/CMjZero.lean: 6-fold secp256k1 GLV orbit)",
-            "policy_tracking": "OFFICIAL_POLICY (Bitcoin BIP-360 / Ethereum EIP-7702)",
+            "policy_tracking": "OFFICIAL_POLICY (Bitcoin BIP-360 P2MR / Ethereum EIP-7702 & Safe Commit-Reveal)",
         },
         "custody_posture": posture,
         "account_count": len(results),
@@ -436,13 +597,16 @@ def audit_secp256k1_custody_manifest(manifest: Dict[str, Any]) -> Dict[str, Any]
         "exposed_balance_share_pct": exposed_share_pct,
         "immediate_sweep_queue_count": len(sweep_queue),
         "immediate_sweep_queue": sweep_queue,
+        "readiness_summary": readiness_summary,
         "accounts": results,
     }
 
 
 def audit_secp256k1_custody_file(path: Path) -> Dict[str, Any]:
-    """Load and audit a JSON custody manifest file."""
-    data = json.loads(path.read_text(encoding="utf-8"))
+    """Load and audit a JSON custody manifest file (ancestor symlink guard, 2 MiB cap, strict JSON)."""
+    reject_symlink_components(path)
+    raw_bytes = read_regular_file_bounded(path, MAX_CUSTODY_MANIFEST_BYTES)
+    data = strict_json_loads(raw_bytes.decode("utf-8"))
     return audit_secp256k1_custody_manifest(data)
 
 
