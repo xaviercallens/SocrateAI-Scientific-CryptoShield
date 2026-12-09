@@ -23,7 +23,7 @@ import re
 import subprocess
 import tempfile
 from pathlib import Path
-from typing import Any, Dict, List, Optional, Tuple
+from typing import Any, Dict, List, Optional, Sequence, Tuple
 
 from .bn254_migration import audit_bn254_directory
 from .secp256k1_custody import audit_secp256k1_custody_manifest
@@ -814,9 +814,27 @@ from typing import Any, Dict, FrozenSet, Optional, Tuple
 
 ALLOWED_HMAC_ALGS: FrozenSet[str] = frozenset({"HS384", "HS512"})
 ALLOWED_ASYMMETRIC_ALGS: FrozenSet[str] = frozenset({"ES384", "PS384"})
+FORBIDDEN_HEADER_PARAMS_LOWER: FrozenSet[str] = frozenset({"crit", "jwk", "jku", "x5u", "x5c", "b64", "enc", "zip"})
+FORBIDDEN_JSON_KEYS: FrozenSet[str] = frozenset({"__proto__", "constructor", "prototype"})
 MAX_TTL_SECONDS = 900
 CLOCK_SKEW_SECONDS = 60
 _B64URL_RE = re.compile(r"^[A-Za-z0-9_-]+$")
+
+
+def _json_loads_strict(raw_text: str) -> Any:
+    """Strictly parse JSON rejecting duplicate object keys and prototype-pollution keys at all depths."""
+
+    def _no_dupes_hook(pairs: Any) -> Dict[str, Any]:
+        obj: Dict[str, Any] = {}
+        for k, v in pairs:
+            if k in FORBIDDEN_JSON_KEYS:
+                raise ValueError(f"Forbidden JSON key '{k}' rejected fail-closed")
+            if k in obj:
+                raise ValueError(f"Duplicate JSON key '{k}' rejected fail-closed")
+            obj[k] = v
+        return obj
+
+    return json.loads(raw_text, object_pairs_hook=_no_dupes_hook)
 
 
 def _b64url_decode_strict(segment: str) -> bytes:
@@ -844,24 +862,36 @@ def _validate_structure_and_claims(
         raise ValueError("expected_iss must be a non-empty string")
     if not isinstance(expected_aud, str) or not expected_aud.strip():
         raise ValueError("expected_aud must be a non-empty string")
+    if now_ts is not None and (not isinstance(now_ts, int) or isinstance(now_ts, bool)):
+        raise ValueError("now_ts must be an integer timestamp")
 
     parts = token.split(".")
     if len(parts) != 3 or any(not p for p in parts):
         raise ValueError("Malformed compact JWS token")
 
-    header = json.loads(_b64url_decode_strict(parts[0]).decode("utf-8"))
-    claims = json.loads(_b64url_decode_strict(parts[1]).decode("utf-8"))
+    header = _json_loads_strict(_b64url_decode_strict(parts[0]).decode("utf-8"))
+    claims = _json_loads_strict(_b64url_decode_strict(parts[1]).decode("utf-8"))
     _ = _b64url_decode_strict(parts[2])
     if not isinstance(header, dict) or not isinstance(claims, dict):
         raise ValueError("JWT header and claims must be JSON objects")
 
+    for hdr_key in header:
+        if hdr_key.lower() in FORBIDDEN_HEADER_PARAMS_LOWER:
+            raise ValueError(f"Forbidden JWT header parameter '{hdr_key}' rejected fail-closed (RFC 8725 / RFC 7797)")
+    if "kid" in header:
+        kid = header["kid"]
+        if not isinstance(kid, str) or not kid.strip() or any(ord(ch) < 32 for ch in kid):
+            raise ValueError("JWT header 'kid' must be a non-empty printable string")
+    if "typ" in header:
+        typ = header["typ"]
+        if not isinstance(typ, str) or not typ.strip():
+            raise ValueError("JWT header 'typ' must be a non-empty string")
+
     alg = header.get("alg")
     if not isinstance(alg, str) or alg not in allowed_algs:
         raise ValueError(f"Disallowed JWT algorithm '{alg}'; required one of {sorted(allowed_algs)}")
-    if "crit" in header:
-        raise ValueError("Unsupported critical header extensions rejected fail-closed")
 
-    now = int(time.time()) if now_ts is None else int(now_ts)
+    now = int(time.time()) if now_ts is None else now_ts
     exp = claims.get("exp")
     iat = claims.get("iat")
     if not isinstance(exp, int) or isinstance(exp, bool) or not isinstance(iat, int) or isinstance(iat, bool):
@@ -932,13 +962,15 @@ def validate_asymmetric_jwt_policy_precheck(
     }
 '''
 
-JWT_ES384_HS384_GUARD_MJS = """// Plan B [P1.2] — Zero-Dependency Fail-Closed JWT Policy & HMAC Guard (Node.js 20+ ESM)
+JWT_ES384_HS384_GUARD_MJS = r"""// Plan B [P1.2] — Zero-Dependency Fail-Closed JWT Policy & HMAC Guard (Node.js 20+ ESM)
 // Strictly separates verifyHmacJwt (HS384 >=48B / HS512 >=64B ONLY) from
 // validateAsymmetricJwtPolicyPrecheck (ES384 / PS384 ONLY) to eliminate algorithm confusion.
 import crypto from "node:crypto";
 
 export const ALLOWED_HMAC_ALGS = new Set(["HS384", "HS512"]);
 export const ALLOWED_ASYMMETRIC_ALGS = new Set(["ES384", "PS384"]);
+const FORBIDDEN_HEADER_PARAMS_LOWER = new Set(["crit", "jwk", "jku", "x5u", "x5c", "b64", "enc", "zip"]);
+const FORBIDDEN_JSON_KEYS = new Set(["__proto__", "constructor", "prototype"]);
 export const MAX_TTL_SECONDS = 900;
 export const CLOCK_SKEW_SECONDS = 60;
 const B64URL_RE = /^[A-Za-z0-9_-]+$/;
@@ -958,26 +990,116 @@ function isPlainObject(v) {
   return v !== null && typeof v === "object" && !Array.isArray(v);
 }
 
+// Strict RFC 8259 JSON parser rejecting duplicate object keys and prototype-pollution keys at all depths.
+function parseJsonStrictNoDupes(src) {
+  let i = 0;
+  const n = src.length;
+  function skipWs() {
+    while (i < n && (src[i] === " " || src[i] === "\t" || src[i] === "\n" || src[i] === "\r")) i++;
+  }
+  function parseString() {
+    if (src[i] !== '"') throw new Error("Expected JSON string");
+    const start = i++;
+    while (i < n) {
+      const ch = src[i++];
+      if (ch === "\\") {
+        if (i >= n) throw new Error("Unterminated escape in JSON string");
+        if (src[i] === "u") i += 5;
+        else i += 1;
+      } else if (ch === '"') {
+        return JSON.parse(src.slice(start, i));
+      }
+    }
+    throw new Error("Unterminated JSON string");
+  }
+  function parseValue(depth) {
+    if (depth > 32) throw new Error("JSON nesting depth exceeded");
+    skipWs();
+    if (i >= n) throw new Error("Unexpected end of JSON");
+    const ch = src[i];
+    if (ch === "{") {
+      i++;
+      skipWs();
+      const obj = Object.create(null);
+      const seen = new Set();
+      if (src[i] === "}") { i++; return obj; }
+      while (true) {
+        skipWs();
+        const key = parseString();
+        if (FORBIDDEN_JSON_KEYS.has(key)) throw new Error(`Forbidden JSON key '${key}' rejected fail-closed`);
+        if (seen.has(key)) throw new Error(`Duplicate JSON key '${key}' rejected fail-closed`);
+        seen.add(key);
+        skipWs();
+        if (src[i] !== ":") throw new Error("Expected ':' in JSON object");
+        i++;
+        obj[key] = parseValue(depth + 1);
+        skipWs();
+        if (src[i] === "}") { i++; return obj; }
+        if (src[i] !== ",") throw new Error("Expected ',' or '}' in JSON object");
+        i++;
+      }
+    }
+    if (ch === "[") {
+      i++;
+      skipWs();
+      const arr = [];
+      if (src[i] === "]") { i++; return arr; }
+      while (true) {
+        arr.push(parseValue(depth + 1));
+        skipWs();
+        if (src[i] === "]") { i++; return arr; }
+        if (src[i] !== ",") throw new Error("Expected ',' or ']' in JSON array");
+        i++;
+      }
+    }
+    if (ch === '"') return parseString();
+    const m = /^(?:true|false|null|-?(?:0|[1-9]\d*)(?:\.\d+)?(?:[eE][+-]?\d+)?)/.exec(src.slice(i));
+    if (!m) throw new Error("Invalid JSON token");
+    i += m[0].length;
+    return JSON.parse(m[0]);
+  }
+  const val = parseValue(0);
+  skipWs();
+  if (i !== n) throw new Error("Trailing characters in JSON");
+  return val;
+}
+
 function validateStructureAndClaims(token, allowedAlgs, expectedIss, expectedAud, nowSec) {
   if (typeof token !== "string") throw new Error("Token must be a string");
   if (typeof expectedIss !== "string" || !expectedIss.trim()) throw new Error("expectedIss must be a non-empty string");
   if (typeof expectedAud !== "string" || !expectedAud.trim()) throw new Error("expectedAud must be a non-empty string");
 
+  const now = nowSec === undefined ? Math.floor(Date.now() / 1000) : nowSec;
+  if (!Number.isSafeInteger(now)) throw new Error("nowSec must be a finite safe integer");
+
   const parts = token.split(".");
   if (parts.length !== 3 || parts.some((p) => !p)) throw new Error("Malformed compact JWS token");
 
-  const header = JSON.parse(b64urlDecodeStrict(parts[0]).toString("utf8"));
-  const claims = JSON.parse(b64urlDecodeStrict(parts[1]).toString("utf8"));
+  const header = parseJsonStrictNoDupes(b64urlDecodeStrict(parts[0]).toString("utf8"));
+  const claims = parseJsonStrictNoDupes(b64urlDecodeStrict(parts[1]).toString("utf8"));
   const sigBytes = b64urlDecodeStrict(parts[2]);
   if (!isPlainObject(header) || !isPlainObject(claims)) {
     throw new Error("JWT header and claims must be plain JSON objects");
   }
+  for (const hdrKey of Object.keys(header)) {
+    if (FORBIDDEN_HEADER_PARAMS_LOWER.has(hdrKey.toLowerCase())) {
+      throw new Error(`Forbidden JWT header parameter '${hdrKey}' rejected fail-closed (RFC 8725 / RFC 7797)`);
+    }
+  }
+  if ("kid" in header) {
+    if (typeof header.kid !== "string" || !header.kid.trim() || /[\x00-\x1f]/.test(header.kid)) {
+      throw new Error("JWT header 'kid' must be a non-empty printable string");
+    }
+  }
+  if ("typ" in header) {
+    if (typeof header.typ !== "string" || !header.typ.trim()) {
+      throw new Error("JWT header 'typ' must be a non-empty string");
+    }
+  }
   if (typeof header.alg !== "string" || !allowedAlgs.has(header.alg)) {
     throw new Error(`Disallowed JWT alg '${header.alg}'; required one of ${[...allowedAlgs].join(",")}`);
   }
-  if ("crit" in header) throw new Error("Unsupported crit header rejected fail-closed");
 
-  const now = nowSec ?? Math.floor(Date.now() / 1000);
   if (!Number.isInteger(claims.exp) || !Number.isInteger(claims.iat)) {
     throw new Error("JWT requires integer exp and iat");
   }
@@ -1039,13 +1161,13 @@ echo "=== Plan B [P1.2] Short-Lived P-384 SSH CA Plan ==="
 if [[ "$APPLY" != "true" ]]; then
   echo "[DRY-RUN] Commands to initialize an SSH CA and issue P-384 host (720h) & user (8h) certificates:"
   echo "  1) step ca init --ssh --name 'Enterprise-P384-SSH-CA' --dns ca.internal --address :9000 --provisioner admin@example.com"
-  echo "  2) ssh-keygen -t ecdsa -b 384 -f /etc/ssh/ssh_host_ecdsa_key -N ''"
-  echo "  3) step ssh certificate --host --kty EC --crv P-384 --not-after 720h host.internal /etc/ssh/ssh_host_ecdsa_key.pub"
+  echo "  2) ssh-keygen -t ecdsa -b 384 -f /etc/ssh/ssh_host_ecdsa_p384_key -N ''"
+  echo "  3) step ssh certificate --host --kty EC --crv P-384 --not-after 720h host.internal /etc/ssh/ssh_host_ecdsa_p384_key.pub"
   echo "  4) step ssh certificate --kty EC --crv P-384 --not-after 8h alice@example.com id_ecdsa_p384"
-  echo "  5) Configure /etc/ssh/sshd_config:"
-  echo "       HostKey /etc/ssh/ssh_host_ecdsa_key"
-  echo "       HostCertificate /etc/ssh/ssh_host_ecdsa_key-cert.pub"
-  echo "       TrustedUserCAKeys /etc/ssh/ssh_user_key.pub"
+  echo "  5) Export CA user pubkey to /etc/ssh/ssh_user_ca_p384.pub and deploy 00-socrate-planb-pqc.conf (first-match-wins):"
+  echo "       HostKey /etc/ssh/ssh_host_ecdsa_p384_key"
+  echo "       HostCertificate /etc/ssh/ssh_host_ecdsa_p384_key-cert.pub"
+  echo "       TrustedUserCAKeys /etc/ssh/ssh_user_ca_p384.pub"
   echo "       HostKeyAlgorithms ecdsa-sha2-nistp384-cert-v01@openssh.com,ecdsa-sha2-nistp384"
   echo "  6) Audit live daemon: ssh-audit -j localhost | grep ecdsa-sha2-nistp384"
   exit 0
@@ -1087,6 +1209,79 @@ jobs:
           cosign sign-blob --yes --key "$KMS_P384_KEY_URI" --output-signature "${ARTIFACT}.p384.sig" "$ARTIFACT"
 """
 
+SSHD_PQC_HYBRID_P384_CONF = """# Plan B [P1.2 / Wave B4] — OpenSSH 9.9+/10.0+ Post-Quantum Hybrid KEX + P-384 Short-Lived Certificate Drop-In
+# IMPORTANT (OpenSSH first-match-wins): Deploy to `/etc/ssh/sshd_config.d/00-socrate-planb-pqc.conf` (prefix `00-`,
+# NOT `99-`) so earlier distro/cloud drop-ins (e.g., `50-cloud-init.conf`) cannot silently override these directives!
+# OpenSSH version note: `mlkem768x25519-sha256` and unqualified `sntrup761x25519-sha512` require OpenSSH 9.9+.
+# For OpenSSH 9.0–9.8 (where unknown KEX names cause `sshd -t` to fail), use:
+#   KexAlgorithms sntrup761x25519-sha512@openssh.com,ecdh-sha2-nistp384
+# Always validate via `sshd -t` before reloading!
+
+KexAlgorithms mlkem768x25519-sha256,sntrup761x25519-sha512,sntrup761x25519-sha512@openssh.com,ecdh-sha2-nistp384
+Ciphers aes256-gcm@openssh.com,chacha20-poly1305@openssh.com
+MACs hmac-sha2-512-etm@openssh.com,hmac-sha2-256-etm@openssh.com
+
+# PREREQUISITE: Provision these exact P-384 key/cert/CA files via `step_ssh_p384_ca.sh` BEFORE reloading `sshd`
+# (missing HostKey/HostCertificate/TrustedUserCAKeys paths will cause `sshd -t` to fail closed):
+HostKey /etc/ssh/ssh_host_ecdsa_p384_key
+HostCertificate /etc/ssh/ssh_host_ecdsa_p384_key-cert.pub
+TrustedUserCAKeys /etc/ssh/ssh_user_ca_p384.pub
+
+HostKeyAlgorithms ecdsa-sha2-nistp384-cert-v01@openssh.com,ecdsa-sha2-nistp384,rsa-sha2-512-cert-v01@openssh.com,rsa-sha2-512
+PubkeyAcceptedAlgorithms ecdsa-sha2-nistp384-cert-v01@openssh.com,ecdsa-sha2-nistp384,rsa-sha2-512-cert-v01@openssh.com,rsa-sha2-512
+CASignatureAlgorithms ecdsa-sha2-nistp384,rsa-sha2-512
+RequiredRSASize 3072
+
+StrictModes yes
+PermitRootLogin prohibit-password
+PasswordAuthentication no
+KbdInteractiveAuthentication no
+# Note: `AllowTcpForwarding no` disables ProxyJump (`ssh -J`) and port-forwarding tunnels; omit on bastion/jump hosts.
+AllowTcpForwarding no
+X11Forwarding no
+"""
+
+OIDC_JWKS_ES384_POLICY_YAML = """# Plan B [P1.2 / Wave B4] — Fail-Closed OIDC / API Gateway JWKS Policy (RFC 8725 / NSA PP-26-4956)
+# Strict asymmetric allowlist-only verification profile for Envoy JWT, Keycloak, Kong, Istio, and OIDC gateways.
+# Eliminates algorithm confusion, unauthenticated token bypass, shared-HMAC blast radius (Scenario #8),
+# and inline header key-injection (RFC 8725 §3.11). For single-trust-domain internal HMAC, use jwt_es384_hs384_guard.py.
+apiVersion: security.socrateai.io/v1alpha1
+kind: OidcJwksPolicy
+metadata:
+  name: enterprise-es384-fail-closed-jwks
+spec:
+  mode: FAIL_CLOSED_ASYMMETRIC_ALLOWLIST_ONLY
+  external_jwks_allowed_algorithms:
+    - ES384
+    - PS384
+  disallow_symmetric_hmac_on_external_jwks: true
+  min_rsa_modulus_bits: 3072
+  min_ec_curve: P-384
+  reject_unlisted_algorithms: true
+  reject_header_parameters:
+    - crit
+    - jwk
+    - jku
+    - x5u
+    - x5c
+  token_lifetime:
+    require_exp: true
+    require_iat: true
+    require_iss: true
+    require_aud: true
+    max_ttl_seconds: 900
+    max_clock_skew_seconds: 60
+  jwks_transport:
+    https_only: true
+    min_tls_version: TLSv1.3
+    allowed_tls_groups:
+      - X25519MLKEM768
+      - SecP384r1MLKEM1024
+      - secp384r1
+    cache_ttl_seconds: 300
+    max_keys_per_jwks: 16
+"""
+
 # ---------------------------------------------------------------------------
 # Industry Patch Kit Generator (`patches/industry_plan_b/`)
 # ---------------------------------------------------------------------------
@@ -1114,6 +1309,8 @@ def generate_industry_plan_b_kit(out_dir: Path) -> Dict[str, Any]:
         "b4_ssh_jwt_supplychain/jwt_es384_hs384_guard.mjs": JWT_ES384_HS384_GUARD_MJS,
         "b4_ssh_jwt_supplychain/step_ssh_p384_ca.sh": STEP_SSH_P384_CA_SH,
         "b4_ssh_jwt_supplychain/cosign_dual_sign_workflow.yml": COSIGN_DUAL_SIGN_WORKFLOW_YML,
+        "b4_ssh_jwt_supplychain/sshd_pqc_hybrid_p384.conf": SSHD_PQC_HYBRID_P384_CONF,
+        "b4_ssh_jwt_supplychain/oidc_jwks_es384_policy.yaml": OIDC_JWKS_ES384_POLICY_YAML,
     }
 
     written: List[str] = []
@@ -1126,9 +1323,9 @@ def generate_industry_plan_b_kit(out_dir: Path) -> Dict[str, Any]:
         written.append(rel)
 
     manifest = {
-        "kit_version": "2.1.0-planb-wave-b3",
+        "kit_version": "2.2.0-planb-wave-b4",
         "scope": "Plan B General Industry Quick-Win Non-PQC & Hybrid Protection Suite (Workstreams B1-B5)",
-        "epistemic_basis": "OFFICIAL_POLICY (Chrome 164 Mar 15 2027, NSA PP-26-4956, NIST IR 8547, RFC 8784, RFC 10024, EIP-2537)",
+        "epistemic_basis": "OFFICIAL_POLICY (Chrome 164 Mar 15 2027, NSA PP-26-4956, NIST IR 8547, RFC 8784, RFC 8725, RFC 10024, EIP-2537)",
         "workstreams": {
             "B1_P0_WebPKI_Proxies": [
                 "Caddy", "HAProxy", "Envoy", "Apache HTTPD",
@@ -1148,7 +1345,14 @@ def generate_industry_plan_b_kit(out_dir: Path) -> Dict[str, Any]:
                 "Rosenpass Post-Quantum Hybrid PSK Sidecar for WireGuard",
                 "WireGuard Coordinated PSK Rotator",
             ],
-            "B4_P1_SSH_JWT_SupplyChain": ["Python HS384/HS512/ES384 Guard", "Node.js HS384/HS512/ES384 Guard", "step-ssh P-384 CA", "Cosign Fail-Closed Dual-Sign Workflow"],
+            "B4_P1_SSH_JWT_SupplyChain": [
+                "Python HS384/HS512/ES384 Guard (RFC 8725 §3.11 header-injection reject)",
+                "Node.js HS384/HS512/ES384 Guard (RFC 8725 §3.11 header-injection reject)",
+                "OpenSSH 9.9+/10.0+ ML-KEM-768 Hybrid KEX + P-384 Cert Drop-In",
+                "Fail-Closed OIDC / API Gateway ES384/PS384 JWKS Policy YAML",
+                "step-ssh P-384 CA",
+                "Cosign Fail-Closed Dual-Sign Workflow",
+            ],
             "B5_P1_secp256k1_Custody": ["Offline Custody Sweep & Safe/EIP-7702 Planner (CLI industry-plan)"],
         },
         "file_count": len(written),
@@ -1180,9 +1384,42 @@ _WEAK_VPN_DH_TOKEN_RE = re.compile(
     re.IGNORECASE,
 )
 _SSH_ALG_DIRECTIVE_RE = re.compile(
-    r"^(\s*(?:HostKeyAlgorithms|PubkeyAcceptedAlgorithms|PubkeyAcceptedKeyTypes|CASignatureAlgorithms)\s+)(.+)$",
+    r"^(\s*(?:HostKeyAlgorithms|PubkeyAcceptedAlgorithms|PubkeyAcceptedKeyTypes|CASignatureAlgorithms)(?:\s*=\s*|\s+))(.+)$",
     re.IGNORECASE,
 )
+_SSH_KEX_DIRECTIVE_RE = re.compile(r"^(\s*KexAlgorithms(?:\s*=\s*|\s+))(.+)$", re.IGNORECASE)
+_SSH_CIPHERS_DIRECTIVE_RE = re.compile(r"^(\s*Ciphers(?:\s*=\s*|\s+))(.+)$", re.IGNORECASE)
+_SSH_MACS_DIRECTIVE_RE = re.compile(r"^(\s*MACs(?:\s*=\s*|\s+))(.+)$", re.IGNORECASE)
+_SSH_WEAK_SIG_TOKENS = frozenset({
+    "ssh-rsa", "ssh-dss", "ecdsa-sha2-nistp256", "ssh-ed25519",
+})
+_SSH_WEAK_CERT_SIG_TOKENS = frozenset({
+    "ecdsa-sha2-nistp256-cert-v01@openssh.com",
+    "ssh-ed25519-cert-v01@openssh.com",
+    "ssh-rsa-cert-v01@openssh.com",
+    "ssh-dss-cert-v01@openssh.com",
+})
+_SSH_WEAK_KEX_TOKENS = frozenset({
+    "diffie-hellman-group1-sha1",
+    "diffie-hellman-group14-sha1",
+    "diffie-hellman-group14-sha256",
+    "diffie-hellman-group-exchange-sha1",
+    "diffie-hellman-group-exchange-sha256",
+    "ecdh-sha2-nistp256",
+    "curve25519-sha256",
+    "curve25519-sha256@libssh.org",
+})
+_SSH_WEAK_CIPHER_TOKENS = frozenset({
+    "aes128-cbc", "aes192-cbc", "aes256-cbc", "3des-cbc", "blowfish-cbc", "cast128-cbc",
+    "arcfour", "arcfour128", "arcfour256", "rijndael-cbc@lysator.liu.se",
+    "aes128-ctr", "aes192-ctr", "aes128-gcm@openssh.com",
+})
+_SSH_WEAK_MAC_TOKENS = frozenset({
+    "hmac-sha1", "hmac-sha1-96", "hmac-sha1-96-etm@openssh.com", "hmac-sha1-etm@openssh.com",
+    "hmac-md5", "hmac-md5-96", "hmac-md5-96-etm@openssh.com", "hmac-md5-etm@openssh.com",
+    "umac-64@openssh.com", "umac-64-etm@openssh.com", "umac-128@openssh.com",
+    "hmac-sha2-256", "hmac-sha2-512",
+})
 _TRAEFIK_MIN_VER_RE = re.compile(
     r"^(\s*minVersion\s*[:=]\s*)(['\"]?)(VersionTLS1[012])(\2,?\s*)$",
     re.IGNORECASE,
@@ -1220,7 +1457,12 @@ _RULE_TO_WORKSTREAM: Dict[str, Tuple[str, str, str]] = {
     "bn254-hardcoded-field-prime": ("B2", "P0", "Eliminate hardcoded BN254 field modulus; recompile onto BLS12-381 or hash-based STARK"),
     # B3 [P1] VPN / IKE / DH
     "crypto-deprecated-dh-ike": ("B3", "P1", "Strip IKE groups 22-24 & MODP<=2048/ffdhe2048; enable RFC 8784 mandatory PPK / WireGuard PSK"),
-    # B4 [P1] SSH / JWT / Hash / Keys
+    # B4 [P1] SSH / JWT / Hash / Keys / Supply Chain
+    "jwt-unsafe-alg-policy": ("B4", "P0", "Fail-closed reject `alg: none` & unverified JWTs; enforce ES384/PS384 or internal HS384/HS512 via jwt_es384_hs384_guard"),
+    "jwt-legacy-256-alg": ("B4", "P1", "Upgrade legacy RS256/HS256/PS256 JWTs to ES384/PS384 (RSA>=3072) or internal HS384 (>=48B) / HS512 (>=64B) with TTL <= 900s"),
+    "ssh-legacy-cipher-or-mac": ("B4", "P1", "Enforce OpenSSH 256-bit AEAD ciphers (`aes256-gcm@openssh.com`) & ETM MACs (`hmac-sha2-512-etm@openssh.com`) + ML-KEM-768 hybrid KEX"),
+    "supplychain-unpinned-crypto-action": ("B4", "P1", "Pin all signing/release GitHub Actions to full 40-char commit SHAs (see cosign_dual_sign_workflow.yml)"),
+    "supplychain-cosign-missing-secondary-kms": ("B4", "P1", "Add mandatory secondary P-384 HSM/KMS `--key` signature alongside keyless Sigstore OIDC"),
     "crypto-weak-hash": ("B4", "P1", "Upgrade MD5/SHA-1 to SHA-384/SHA-512 (CNSA 2.0)"),
     "sec-hardcoded-private-key": ("B4", "P1", "Revoke exposed key immediately; move signing to KMS/HSM/step-ca/Cosign"),
     # B5 [P1] secp256k1 Custody
@@ -1307,7 +1549,54 @@ def _rewrite_proposal_dh_list(raw_val: str, target_dh: str, sep: str) -> Tuple[s
     return ",".join(out_proposals), changed
 
 
-def _rewrite_config_line_safely(raw_line: str, *, is_swanctl_file: bool = False) -> Tuple[str, List[str]]:
+def _rewrite_ssh_token_list(
+    raw_list: str,
+    weak_tokens: frozenset,
+    replacements: Sequence[str],
+    cert_weak_tokens: Optional[frozenset] = None,
+    cert_replacement: Optional[str] = None,
+) -> Tuple[str, bool]:
+    """Safely rewrite comma-separated OpenSSH algorithm directives (unwraps quotes, skips `-` negations, preserves `+`/`^`, deduplicates)."""
+    stripped = raw_list.strip()
+    if not stripped:
+        return raw_list, False
+    quote_ch = ""
+    if len(stripped) >= 2 and ((stripped[0] == '"' and stripped[-1] == '"') or (stripped[0] == "'" and stripped[-1] == "'")):
+        quote_ch = stripped[0]
+        inner = stripped[1:-1].strip()
+    else:
+        inner = stripped
+    if not inner or inner.startswith("-"):
+        return raw_list, False
+    prefix_op = "+" if inner.startswith("+") else "^" if inner.startswith("^") else ""
+    tokens = [t.strip() for t in inner[len(prefix_op):].split(",") if t.strip()]
+    new_tokens: List[str] = []
+    changed = False
+    for tok in tokens:
+        t_low = tok.lower()
+        if cert_weak_tokens is not None and cert_replacement is not None and t_low in cert_weak_tokens:
+            changed = True
+            if cert_replacement not in new_tokens:
+                new_tokens.append(cert_replacement)
+        elif t_low in weak_tokens:
+            changed = True
+            for repl in replacements:
+                if repl not in new_tokens:
+                    new_tokens.append(repl)
+        elif tok not in new_tokens:
+            new_tokens.append(tok)
+    if not changed:
+        return raw_list, False
+    rebuilt = f"{prefix_op}{','.join(new_tokens)}"
+    return f"{quote_ch}{rebuilt}{quote_ch}", True
+
+
+def _rewrite_config_line_safely(
+    raw_line: str,
+    *,
+    is_swanctl_file: bool = False,
+    is_ssh_file: bool = False,
+) -> Tuple[str, List[str]]:
     """Apply conservative, directive-anchored Plan B rewrites preserving comments, CRLF, and unrelated flags."""
     code, comment, eol = _split_line_and_comment(raw_line)
     if not code.strip():
@@ -1368,26 +1657,54 @@ def _rewrite_config_line_safely(raw_line: str, *, is_swanctl_file: bool = False)
             updated = f"{m.group(1)}{val2}"
             notes.append("Replace deprecated/P-256 DH group in Libreswan ike/esp/phase2alg with deduplicated dh20")
 
-    # 6. OpenSSH algorithm directives ONLY: skip negation tokens (`-ssh-rsa`) & deduplicate lists!
+    # 6A. OpenSSH signature algorithm directives ONLY: skip `-` negations & deduplicate lists!
     m = _SSH_ALG_DIRECTIVE_RE.match(updated)
     if m:
-        raw_list = m.group(2).strip()
-        if not raw_list.startswith("-"):
-            prefix_op = "+" if raw_list.startswith("+") else "^" if raw_list.startswith("^") else ""
-            tokens = [t.strip() for t in raw_list[len(prefix_op):].split(",") if t.strip()]
-            new_tokens: List[str] = []
-            changed_ssh = False
-            for tok in tokens:
-                if tok in ("ssh-rsa", "ssh-dss"):
-                    changed_ssh = True
-                    repl = "ecdsa-sha2-nistp384"
-                    if repl not in new_tokens:
-                        new_tokens.append(repl)
-                elif tok not in new_tokens:
-                    new_tokens.append(tok)
-            if changed_ssh:
-                updated = f"{m.group(1)}{prefix_op}{','.join(new_tokens)}"
-                notes.append("Replace deprecated ssh-rsa/ssh-dss with deduplicated ecdsa-sha2-nistp384")
+        rewritten_list, changed_ssh = _rewrite_ssh_token_list(
+            m.group(2),
+            _SSH_WEAK_SIG_TOKENS,
+            ("ecdsa-sha2-nistp384",),
+            cert_weak_tokens=_SSH_WEAK_CERT_SIG_TOKENS,
+            cert_replacement="ecdsa-sha2-nistp384-cert-v01@openssh.com",
+        )
+        if changed_ssh:
+            updated = f"{m.group(1)}{rewritten_list}"
+            notes.append("Replace deprecated/256-bit OpenSSH signature algorithms with deduplicated ecdsa-sha2-nistp384")
+
+    # 6B. OpenSSH KexAlgorithms: upgrade weak/standalone KEX to ML-KEM-768 hybrid + sntrup761 + P-384
+    m = _SSH_KEX_DIRECTIVE_RE.match(updated)
+    if m:
+        rewritten_list, changed_kex = _rewrite_ssh_token_list(
+            m.group(2),
+            _SSH_WEAK_KEX_TOKENS,
+            ("mlkem768x25519-sha256", "sntrup761x25519-sha512", "ecdh-sha2-nistp384"),
+        )
+        if changed_kex:
+            updated = f"{m.group(1)}{rewritten_list}"
+            notes.append("Upgrade OpenSSH KexAlgorithms to ML-KEM-768 hybrid + sntrup761 + ecdh-sha2-nistp384")
+
+    # 6C & 6D. OpenSSH Ciphers & MACs (strictly context-gated to SSH files to avoid touching TLS/proxy configs!)
+    if is_ssh_file:
+        m = _SSH_CIPHERS_DIRECTIVE_RE.match(updated)
+        if m:
+            rewritten_list, changed_c = _rewrite_ssh_token_list(
+                m.group(2),
+                _SSH_WEAK_CIPHER_TOKENS,
+                ("aes256-gcm@openssh.com", "chacha20-poly1305@openssh.com"),
+            )
+            if changed_c:
+                updated = f"{m.group(1)}{rewritten_list}"
+                notes.append("Enforce OpenSSH CNSA 2.0 256-bit AEAD ciphers (aes256-gcm@openssh.com, chacha20-poly1305@openssh.com)")
+        m = _SSH_MACS_DIRECTIVE_RE.match(updated)
+        if m:
+            rewritten_list, changed_m = _rewrite_ssh_token_list(
+                m.group(2),
+                _SSH_WEAK_MAC_TOKENS,
+                ("hmac-sha2-512-etm@openssh.com", "hmac-sha2-256-etm@openssh.com"),
+            )
+            if changed_m:
+                updated = f"{m.group(1)}{rewritten_list}"
+                notes.append("Enforce OpenSSH Encrypt-then-MAC (hmac-sha2-512-etm@openssh.com, hmac-sha2-256-etm@openssh.com)")
 
     # 7. Traefik v3 YAML/TOML minVersion: VersionTLS10/11/12 -> VersionTLS13 (preserves quotes, commas, comments)
     m = _TRAEFIK_MIN_VER_RE.match(updated)
@@ -1453,6 +1770,11 @@ _RULE_TO_STANDARD_FALLBACK: Dict[str, str] = {
     "bn254-zk-toolchain-default": "bn254",
     "bn254-hardcoded-field-prime": "bn254",
     "crypto-deprecated-dh-ike": "modp2048",
+    "jwt-unsafe-alg-policy": "jwt-none",
+    "jwt-legacy-256-alg": "rs256",
+    "ssh-legacy-cipher-or-mac": "ssh-legacy-cipher-or-mac",
+    "supplychain-unpinned-crypto-action": "unpinned-crypto-action",
+    "supplychain-cosign-missing-secondary-kms": "cosign-keyless-only",
     "crypto-weak-hash": "sha-1",
     "sec-hardcoded-private-key": "compromised-private-key",
     "ecc-secp256k1-standalone": "secp256k1",
@@ -1464,6 +1786,12 @@ def _match_finding_to_standard(finding: Dict[str, Any]) -> Optional[Dict[str, An
     rid = str(finding.get("rule_id", "") or "")
     if rid == "sec-hardcoded-private-key":
         return match_standard_algorithm("compromised-private-key")
+    if rid == "jwt-unsafe-alg-policy":
+        return match_standard_algorithm("jwt-none")
+    if rid == "ssh-legacy-cipher-or-mac":
+        return match_standard_algorithm("ssh-legacy-cipher-or-mac")
+    if rid in ("supplychain-unpinned-crypto-action", "supplychain-cosign-missing-secondary-kms"):
+        return match_standard_algorithm("unpinned-crypto-action")
     raw_tok = str(finding.get("matched_token", "") or "").strip()
     tokens: List[str] = []
     if raw_tok:
@@ -1606,10 +1934,33 @@ def generate_industry_remediation_plan(
             bool(re.search(r"\bconnections\s*\{", full_orig, re.IGNORECASE))
             and bool(re.search(r"\b(?:proposals|esp_proposals|ike_proposals|ppk_required|ppk_id)\s*=", full_orig, re.IGNORECASE))
         )
+        rel_parts_lower = [p.lower() for p in rel.parts]
+        has_ssh_rel_part = any(
+            part in {"ssh", "sshd", "sshd_config.d", "ssh_config.d"} or "sshd" in part
+            for part in rel_parts_lower[:-1]
+        ) or path.name.lower().startswith(("sshd", "ssh_config", "ssh-"))
+        is_ssh = path.name.lower() in {"sshd_config", "ssh_config"} or (
+            path.suffix.lower() in {".conf", ".cfg"}
+            and (
+                has_ssh_rel_part
+                or "@openssh.com" in full_orig.lower()
+                or bool(
+                    re.search(
+                        r"^\s*(?:KexAlgorithms|HostKeyAlgorithms|PubkeyAcceptedAlgorithms|PubkeyAcceptedKeyTypes|CASignatureAlgorithms|TrustedUserCAKeys|AuthorizedKeysFile|PermitRootLogin)(?:\s*=\s*|\s+)",
+                        full_orig,
+                        re.IGNORECASE | re.MULTILINE,
+                    )
+                )
+            )
+        )
         new_lines: List[str] = []
         applied_notes: List[str] = []
         for line in orig_lines:
-            rewritten, line_notes = _rewrite_config_line_safely(line, is_swanctl_file=is_swanctl)
+            rewritten, line_notes = _rewrite_config_line_safely(
+                line,
+                is_swanctl_file=is_swanctl,
+                is_ssh_file=is_ssh,
+            )
             new_lines.append(rewritten)
             for n in line_notes:
                 if n not in applied_notes:

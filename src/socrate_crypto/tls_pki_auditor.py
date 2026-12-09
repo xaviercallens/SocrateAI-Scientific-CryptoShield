@@ -105,9 +105,25 @@ CONFIG_AUDIT_RULES: Sequence[Tuple[str, str, str, str, str, str]] = (
         "crypto-deprecated-dh-ike",
         "HIGH",
         "NSA PP-26-4956 Action 2 / RFC 8784",
-        r"(?:\b(?:modp(?:768|1024|1536|2048)|modp1024s160|modp2048s(?:224|256)|ffdhe2048|ecp(?:192|224)|dh_group_(?:1|2|5|14|2[234])|diffie-hellman-group(?:1|2|5|14)-sha\d+|diffie-hellman-group-exchange-sha1|ssh-dss|ssh-rsa)\b|\bkeyexchange\s*=\s*ikev1\b|\bikev2\s*=\s*(?:no|never|permit|propose)\b|\bppk\s*=\s*(?:no|never|permit)\b|\bppk_required\s*=\s*(?:no|false|0)\b)",
-        "Deprecated Diffie-Hellman / IKE group (incl. IKEv1, RFC 5114 groups 22-24, weak/disabled RFC 8784 PPK) or legacy SSH RSA/DSA algorithm detected.",
-        "Disable IKEv1 & deprecated DH/IKE/SSH algorithms; enforce IKEv2 ECP-384 (dh20) + mandatory RFC 8784 PPK (`ppk=insist` / `ppk_required = yes`) or WireGuard + Rosenpass PQ-PSK.",
+        r"(?:\b(?:modp(?:768|1024|1536|2048)|modp1024s160|modp2048s(?:224|256)|ffdhe2048|ecp(?:192|224)|dh_group_(?:1|2|5|14|2[234])|diffie-hellman-group(?:1|2|5|14)-sha\d+|diffie-hellman-group-exchange-sha(?:1|256)|ssh-dss|ssh-rsa)\b|\bkeyexchange\s*=\s*ikev1\b|\bikev2\s*=\s*(?:no|never|permit|propose)\b|\bppk\s*=\s*(?:no|never|permit)\b|\bppk_required\s*=\s*(?:no|false|0)\b)",
+        "Deprecated Diffie-Hellman / IKE group (incl. IKEv1, RFC 5114 groups 22-24, weak/disabled RFC 8784 PPK) or legacy SSH RSA/DSA/DH-GEX algorithm detected.",
+        "Disable IKEv1 & deprecated DH/IKE/SSH algorithms; enforce IKEv2 ECP-384 (dh20) + mandatory RFC 8784 PPK, or OpenSSH mlkem768x25519-sha256 + ecdsa-sha2-nistp384.",
+    ),
+    (
+        "jwt-unsafe-alg-policy",
+        "CRITICAL",
+        "RFC 8725 §3.1 / Plan B B4",
+        r"(?:['\"]?alg['\"]?\s*:\s*(?:['\"]none['\"]|\bnone\b)|['\"]?alg['\"]?\s*=\s*['\"]none['\"]|['\"]?verify_?signature['\"]?\s*[:=]\s*['\"]?false['\"]?\b|\bjwt\.decode\((?:[^()]|\([^()]*\))*(?:\bverify\s*=\s*False\b|\bcomplete\s*:\s*true\b)|(?<![A-Za-z0-9_])['\"]?algorithms['\"]?\s*[:=]\s*[\[\(\{][^\]\)\}]*['\"]none['\"])",
+        "Unauthenticated JWT `alg: none` or disabled signature verification (`verify_signature: false` / unverified decode) detected.",
+        "Fail closed: reject `none`, enforce ES384/PS384 (RSA>=3072) or internal HS384 (>=48B) / HS512 (>=64B), and reject inline `jwk`/`jku`/`x5u`/`x5c` headers.",
+    ),
+    (
+        "jwt-legacy-256-alg",
+        "HIGH",
+        "RFC 8725 / NSA PP-26-4956 / Plan B B4",
+        r"\b(?:RS256|HS256|PS256)\b",
+        "Legacy 256-bit JWS/JWT signing algorithm (`RS256`/`HS256`/`PS256`) detected.",
+        "Upgrade external OIDC/JWKS tokens to `ES384`/`PS384` (RSA>=3072) or single-domain internal tokens to `HS384` (>=48B) / `HS512` (>=64B) with TTL <= 900s.",
     ),
     (
         "tls-legacy-protocol",
@@ -1236,12 +1252,30 @@ def audit_config_directory(target_dir: Path, ignore_dirs: Optional[Sequence[str]
             word_arr_buf = []
             word_arr_ctx = ""
 
+        _JWT_DENY_INLINE_RE = re.compile(
+            r"['\"]?(?:(?:blocked|forbidden|denied|disallowed|rejected)_[a-z0-9_]*(?:alg|algs|algorithm|algorithms)|[a-z0-9_]*(?:alg|algs|algorithm|algorithms)_(?:blocked|forbidden|denied|disallowed|rejected))['\"]?\s*[:=]\s*[\[\(][^\]\)]*[\]\)]",
+            re.IGNORECASE,
+        )
+        _JWT_DENY_YAML_START_RE = re.compile(
+            r"^(\s*)['\"]?(?:(?:blocked|forbidden|denied|disallowed|rejected)_[a-z0-9_]*(?:alg|algs|algorithm|algorithms)|[a-z0-9_]*(?:alg|algs|algorithm|algorithms)_(?:blocked|forbidden|denied|disallowed|rejected))['\"]?\s*:\s*$",
+            re.IGNORECASE,
+        )
+        _JWT_DENY_ARR_START_RE = re.compile(
+            r"['\"]?(?:(?:blocked|forbidden|denied|disallowed|rejected)_[a-z0-9_]*(?:alg|algs|algorithm|algorithms)|[a-z0-9_]*(?:alg|algs|algorithm|algorithms)_(?:blocked|forbidden|denied|disallowed|rejected))['\"]?\s*[:=]\s*\[\s*$",
+            re.IGNORECASE,
+        )
+        _SSH_MAC_NEGATION_RE = re.compile(r"^\s*MACs(?:\s*=\s*|\s+)['\"]?-", re.IGNORECASE)
+        yaml_deny_indent: Optional[int] = None
+        in_json_deny_arr = False
+
         prev_line_ctx = ""
         for lineno, line in enumerate(all_lines, start=1):
             if lineno in public_pem_body_lines:
                 _flush_b64_run()
                 _flush_word_arr()
                 prev_line_ctx = ""
+                yaml_deny_indent = None
+                in_json_deny_arr = False
                 continue
 
             stripped_line = line.strip()
@@ -1269,18 +1303,53 @@ def audit_config_directory(target_dir: Path, ignore_dirs: Optional[Sequence[str]
             if active and rfc10024_re.search(active):
                 rfc10024_hybrid_found = True
 
+            # M3 fix: Track dedicated multiline YAML/JSON algorithm deny-list blocks ONLY (never blind unrelated keys!)
+            in_multiline_jwt_deny = False
+            if active and active.strip():
+                cur_indent = len(active) - len(active.lstrip(" \t"))
+                if yaml_deny_indent is not None:
+                    if cur_indent >= yaml_deny_indent and active.lstrip(" \t").startswith("-"):
+                        in_multiline_jwt_deny = True
+                    else:
+                        yaml_deny_indent = None
+                if in_json_deny_arr:
+                    if "]" in active:
+                        in_json_deny_arr = False
+                        if re.match(r"^\s*\]\s*,?\s*$", active):
+                            in_multiline_jwt_deny = True
+                    elif re.match(r"^\s*['\"][A-Za-z0-9_-]+['\"]\s*,?\s*$", active):
+                        in_multiline_jwt_deny = True
+                    else:
+                        in_json_deny_arr = False
+                if not in_multiline_jwt_deny:
+                    ym = _JWT_DENY_YAML_START_RE.match(active)
+                    if ym:
+                        yaml_deny_indent = len(ym.group(1))
+                    elif _JWT_DENY_ARR_START_RE.search(active):
+                        in_json_deny_arr = True
+
             # Scan line in bounded overlapping chunks so >65 KiB minified lines CANNOT evade detection
             # while active-only rules strictly use already-comment-stripped `active` (Loop 3 LOW-1)!
             seen_rule_tokens: set = set()
             is_sol = path.suffix.lower() == ".sol"
             if active:
                 for active_chunk in _iter_line_chunks(active):
+                    # C1 fix: Mask ONLY the exact RHS value span of dedicated algorithm deny-lists
+                    jwt_masked_chunk = _JWT_DENY_INLINE_RE.sub("", active_chunk)
                     for rule_id, sev, std, rx, summary, remediation in compiled_rules:
                         if rule_id == "sec-hardcoded-private-key" or is_sol:
                             continue
                         if rule_id == "tls-legacy-protocol" and cf_origin_tls12_only_re.match(active_chunk):
                             continue
-                        for m in rx.finditer(active_chunk):
+                        if rule_id == "crypto-weak-hash" and _SSH_MAC_NEGATION_RE.match(active_chunk):
+                            continue
+                        if rule_id in ("jwt-unsafe-alg-policy", "jwt-legacy-256-alg"):
+                            if in_multiline_jwt_deny:
+                                continue
+                            scan_target = jwt_masked_chunk
+                        else:
+                            scan_target = active_chunk
+                        for m in rx.finditer(scan_target):
                             dedup = (rule_id, m.group(0))
                             if dedup in seen_rule_tokens:
                                 continue
@@ -1525,6 +1594,187 @@ def audit_config_directory(target_dir: Path, ignore_dirs: Optional[Sequence[str]
                                 matched_token=p256m.group(0),
                             )
                         )
+
+            # Wave B4 H1 + L2-M2 multiline checks: jwt.decode(nested_call(), verify=False / complete: true) & multiline algorithms: [..., "none"]
+            _JWT_MULTILINE_UNSAFE_RE = re.compile(
+                r"(?:\bjwt\.decode\(\s*(?:[^()]|\([^()]*\)){0,240}?(?:\bverify\s*=\s*False\b|\bcomplete\s*:\s*true\b|['\"]verify_?signature['\"]\s*:\s*['\"]?false['\"]?\b)|(?<![A-Za-z0-9_])['\"]?algorithms['\"]?\s*[:=]\s*[\[\(\{][^\]\)\}]{0,240}?['\"]none['\"])",
+                re.IGNORECASE | re.DOTALL,
+            )
+            if not any(f.rule_id == "jwt-unsafe-alg-policy" and f.location.startswith(f"{rel}:") for f in findings):
+                ml_jwt = _JWT_MULTILINE_UNSAFE_RE.search(_JWT_DENY_INLINE_RE.sub("", full_active))
+                if ml_jwt is not None:
+                    hit_lineno = active_lines[0][0]
+                    for ln, act in active_lines:
+                        if "jwt.decode(" in act.lower() or "algorithms" in act.lower():
+                            hit_lineno = ln
+                            break
+                    findings.append(
+                        AuditFinding(
+                            rule_id="jwt-unsafe-alg-policy",
+                            severity="CRITICAL",
+                            standard="RFC 8725 §3.1 / Plan B B4",
+                            location=f"{rel}:{hit_lineno}",
+                            summary="Unauthenticated multiline JWT decode or `algorithms` allowlist permitting `none` detected.",
+                            remediation="Fail closed: reject `none` and verify JWT signatures with strict ES384/PS384 or internal HS384/HS512 allowlist (`jwt_es384_hs384_guard`).",
+                            matched_token="jwt-none",
+                        )
+                    )
+
+            # Wave B4 context-gated OpenSSH legacy cipher / non-ETM MAC checks (H2, M2: `=` syntax, quoted lists, sshd_config.d)
+            rel_parts_lower = [p.lower() for p in rel.parts]
+            has_ssh_path_part = any(
+                part in {"ssh", "sshd", "sshd_config.d", "ssh_config.d"} or "sshd" in part
+                for part in rel_parts_lower[:-1]
+            ) or path.name.lower().startswith(("sshd", "ssh_config", "ssh-"))
+            is_ssh_cfg_ctx = (
+                path.name.lower() in {"sshd_config", "ssh_config"}
+                or (
+                    path.suffix.lower() in {".conf", ".cfg"}
+                    and (
+                        has_ssh_path_part
+                        or "@openssh.com" in full_active.lower()
+                        or bool(
+                            re.search(
+                                r"^\s*(?:KexAlgorithms|HostKeyAlgorithms|PubkeyAcceptedAlgorithms|PubkeyAcceptedKeyTypes|CASignatureAlgorithms|TrustedUserCAKeys|AuthorizedKeysFile|PermitRootLogin)(?:\s*=\s*|\s+)",
+                                full_active,
+                                re.IGNORECASE | re.MULTILINE,
+                            )
+                        )
+                    )
+                )
+            )
+            if is_ssh_cfg_ctx:
+                _SSH_CIPHERS_LINE_RE = re.compile(r"^\s*Ciphers(?:\s*=\s*|\s+)(.+)$", re.IGNORECASE)
+                _SSH_MACS_LINE_RE = re.compile(r"^\s*MACs(?:\s*=\s*|\s+)(.+)$", re.IGNORECASE)
+                _SSH_WEAK_CIPHER_RE = re.compile(
+                    r"\b(?:aes(?:128|192|256)-cbc|3des-cbc|blowfish-cbc|cast128-cbc|arcfour(?:128|256)?|rijndael-cbc@lysator\.liu\.se|aes(?:128|192)-ctr|aes128-gcm@openssh\.com)\b",
+                    re.IGNORECASE,
+                )
+                _SSH_WEAK_MAC_RE = re.compile(
+                    r"\b(?:hmac-md5(?:-96)?(?:-etm@openssh\.com)?|hmac-sha1-96(?:-etm@openssh\.com)?|hmac-sha1-etm@openssh\.com|umac-64(?:-etm)?@openssh\.com|umac-128(?!-etm\b)@openssh\.com|hmac-sha2-(?:256|512)(?!-etm\b)(?:@openssh\.com)?)\b",
+                    re.IGNORECASE,
+                )
+
+                def _unwrap_ssh_val(raw_val: str) -> str:
+                    v = raw_val.strip()
+                    if len(v) >= 2 and ((v[0] == '"' and v[-1] == '"') or (v[0] == "'" and v[-1] == "'")):
+                        return v[1:-1].strip()
+                    return v
+
+                for lineno, act in active_lines:
+                    cm = _SSH_CIPHERS_LINE_RE.match(act)
+                    if cm:
+                        cval = _unwrap_ssh_val(cm.group(1))
+                        if not cval.startswith("-"):
+                            for wcm in _SSH_WEAK_CIPHER_RE.finditer(cval):
+                                findings.append(
+                                    AuditFinding(
+                                        rule_id="ssh-legacy-cipher-or-mac",
+                                        severity="HIGH",
+                                        standard="OpenSSH / CVE-2023-48795 / CNSA 2.0 (Plan B B4)",
+                                        location=f"{rel}:{lineno}",
+                                        summary=f"Weak or non-CNSA-2.0 OpenSSH cipher ({wcm.group(0)}) enabled.",
+                                        remediation="Enforce 256-bit AEAD only: `Ciphers aes256-gcm@openssh.com,chacha20-poly1305@openssh.com`.",
+                                        matched_token=wcm.group(0),
+                                    )
+                                )
+                    mm = _SSH_MACS_LINE_RE.match(act)
+                    if mm:
+                        mval = _unwrap_ssh_val(mm.group(1))
+                        if not mval.startswith("-"):
+                            for wmm in _SSH_WEAK_MAC_RE.finditer(mval):
+                                findings.append(
+                                    AuditFinding(
+                                        rule_id="ssh-legacy-cipher-or-mac",
+                                        severity="HIGH",
+                                        standard="OpenSSH / CVE-2023-48795 Terrapin / CNSA 2.0 (Plan B B4)",
+                                        location=f"{rel}:{lineno}",
+                                        summary=f"Weak or non-ETM OpenSSH MAC ({wmm.group(0)}) enabled.",
+                                        remediation="Enforce strict Encrypt-then-MAC only: `MACs hmac-sha2-512-etm@openssh.com,hmac-sha2-256-etm@openssh.com`.",
+                                        matched_token=wmm.group(0),
+                                    )
+                                )
+
+            # Wave B4 context-gated GitHub Actions / Supply-Chain signing workflow checks (H3: docker://, run-only, cosign attest, cmd-scoped --key)
+            is_gha_signing_ctx = path.suffix.lower() in {".yml", ".yaml"} and (
+                bool(re.search(r"^\s*jobs\s*:", full_active, re.IGNORECASE | re.MULTILINE))
+                and bool(re.search(r"\b(?:cosign|sigstore|id-token\s*:\s*write|slsa)\b", full_active, re.IGNORECASE))
+            )
+            if is_gha_signing_ctx:
+                _GHA_USES_RE = re.compile(
+                    r"\buses\s*:\s*['\"]?([A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+(?:/[A-Za-z0-9_.-]+)*)@([^\s'\"#]+)['\"]?",
+                    re.IGNORECASE,
+                )
+                _GHA_DOCKER_USES_RE = re.compile(
+                    r"\buses\s*:\s*['\"]?(docker://[^\s'\"#]+)['\"]?",
+                    re.IGNORECASE,
+                )
+                _SHA40_RE = re.compile(r"^[0-9a-fA-F]{40}$")
+                _DOCKER_SHA256_RE = re.compile(r"@sha256:[0-9a-fA-F]{64}$", re.IGNORECASE)
+                for lineno, act in active_lines:
+                    dm_act = _GHA_DOCKER_USES_RE.search(act)
+                    if dm_act:
+                        img = dm_act.group(1)
+                        if not _DOCKER_SHA256_RE.search(img):
+                            findings.append(
+                                AuditFinding(
+                                    rule_id="supplychain-unpinned-crypto-action",
+                                    severity="HIGH",
+                                    standard="SLSA v1.0 / Plan B B4 Supply Chain",
+                                    location=f"{rel}:{lineno}",
+                                    summary=f"Docker release/signing GitHub Action `{img}` is not pinned to an immutable `@sha256:<64-hex>` digest.",
+                                    remediation="Pin Docker GitHub Actions to an immutable `@sha256:<64-hex>` digest (see `patches/industry_plan_b/b4_ssh_jwt_supplychain/cosign_dual_sign_workflow.yml`).",
+                                    matched_token=img,
+                                )
+                            )
+                        continue
+                    um = _GHA_USES_RE.search(act)
+                    if um and not _SHA40_RE.match(um.group(2)):
+                        findings.append(
+                            AuditFinding(
+                                rule_id="supplychain-unpinned-crypto-action",
+                                severity="HIGH",
+                                standard="SLSA v1.0 / Plan B B4 Supply Chain",
+                                location=f"{rel}:{lineno}",
+                                summary=f"Release/signing GitHub Action `{um.group(1)}@{um.group(2)}` is not pinned to an immutable 40-char commit SHA.",
+                                remediation="Pin all release/signing workflow actions to full 40-character commit SHAs (see `patches/industry_plan_b/b4_ssh_jwt_supplychain/cosign_dual_sign_workflow.yml`).",
+                                matched_token=f"{um.group(1)}@{um.group(2)}",
+                            )
+                        )
+
+                # Join backslash-continued shell lines to inspect actual `cosign sign/sign-blob/attest` invocations
+                joined_cmds: List[Tuple[int, str]] = []
+                idx_a = 0
+                while idx_a < len(active_lines):
+                    start_ln, buf = active_lines[idx_a]
+                    while buf.rstrip().endswith("\\") and idx_a + 1 < len(active_lines):
+                        idx_a += 1
+                        buf = buf.rstrip()[:-1] + " " + active_lines[idx_a][1].strip()
+                    joined_cmds.append((start_ln, buf))
+                    idx_a += 1
+
+                _COSIGN_SIGN_CMD_RE = re.compile(r"\bcosign\s+(?:sign(?:-blob)?|attest)\b", re.IGNORECASE)
+                _COSIGN_KEY_FLAG_RE = re.compile(
+                    r"(?:^|\s)(?:--key(?:\s+|=)|-k\s+)(?:\"[^\"]+\"|'[^']+'|(?![\"'])(?!$)[^\s\"';&|]+)"
+                )
+                _SHELL_SPLIT_RE = re.compile(r"\s*(?:&&|\|\||;)\s*")
+                cosign_sign_subcmds: List[Tuple[int, str]] = []
+                for ln, cmd in joined_cmds:
+                    for subcmd in _SHELL_SPLIT_RE.split(cmd):
+                        if _COSIGN_SIGN_CMD_RE.search(subcmd):
+                            cosign_sign_subcmds.append((ln, subcmd))
+                if cosign_sign_subcmds and not any(_COSIGN_KEY_FLAG_RE.search(subcmd) for _, subcmd in cosign_sign_subcmds):
+                    findings.append(
+                        AuditFinding(
+                            rule_id="supplychain-cosign-missing-secondary-kms",
+                            severity="MEDIUM",
+                            standard="Plan B B4 Fail-Closed Dual Signing",
+                            location=f"{rel}:{cosign_sign_subcmds[0][0]}",
+                            summary="Cosign keyless OIDC signing/attestation workflow has no secondary P-384 HSM/KMS signature (`--key`).",
+                            remediation="Enforce fail-closed dual signing (keyless Sigstore OIDC + mandatory P-384 KMS `--key` signature) to prevent silent downgrade.",
+                            matched_token="cosign-keyless-only",
+                        )
+                    )
 
     return {
         "epistemic_tag": "OFFICIAL_POLICY",

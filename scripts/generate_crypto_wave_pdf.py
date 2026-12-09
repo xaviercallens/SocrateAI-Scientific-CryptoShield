@@ -272,6 +272,7 @@ def build_wave_report_html(
     planb = local_b.get("plan_b_wave_b1_dry_run_audit", {})
     planb2 = local_b.get("plan_b_wave_b2_bn254_zk_audit")
     planb3 = local_b.get("plan_b_wave_b3_vpn_ipsec_audit")
+    planb4 = local_b.get("plan_b_wave_b4_ssh_jwt_supplychain_audit")
     rust_t = local_b.get("rust_runux_crypto_fw_tests", {})
 
     b2_bench_row = ""
@@ -295,6 +296,17 @@ def build_wave_report_html(
             f"      <td>{_esc(planb3.get('p95_ms', 0))} ms</td>\n"
             f"      <td>{_esc(planb3.get('p99_ms', 0))} ms</td>\n"
             f"      <td>{_esc(planb3.get('total_findings', 0))} findings, {_esc(planb3.get('dry_run_patch_diffs_count', 0))} diffs</td>\n"
+            "    </tr>\n"
+        )
+    if isinstance(planb4, dict):
+        b2_bench_row += (
+            "    <tr>\n"
+            "      <td><strong>Plan B B4 SSH/JWT/SupplyChain</strong></td>\n"
+            "      <td>OpenSSH KEX/CBC/MAC + JWT alg:none/RS256 + unpinned Cosign GHA</td>\n"
+            f"      <td>{_esc(planb4.get('p50_ms', 0))} ms</td>\n"
+            f"      <td>{_esc(planb4.get('p95_ms', 0))} ms</td>\n"
+            f"      <td>{_esc(planb4.get('p99_ms', 0))} ms</td>\n"
+            f"      <td>{_esc(planb4.get('total_findings', 0))} findings, {_esc(planb4.get('dry_run_patch_diffs_count', 0))} diffs</td>\n"
             "    </tr>\n"
         )
 
