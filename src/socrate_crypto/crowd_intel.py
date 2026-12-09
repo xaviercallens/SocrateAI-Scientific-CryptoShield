@@ -16,9 +16,15 @@ loop built purely on GitHub and verified cryptographic telemetry:
        (`<= 7500` chars) pre-filled GitHub Issue URL for human review, or optional authenticated
        submission via `_PinnedHTTPSConnection` (TLS 1.3, strict GitHub owner/repo validation).
   3. **Byzantine / Poisoning-Resistant Community Quorum Aggregator (`aggregate_crowd_reports_into_feed`)**:
-     - Deduplicates strictly to 1 report per `(attack_fingerprint, reporter_anon_id)` and requires
-       `>= min_quorum` (`>= 2`) distinct reporters (backed by GitHub PR provenance + maintainer
-       review in `.github/workflows/crowd-intel-merge.yml` against Sybil multi-file PRs).
+     - Quorum counts distinct *submitters*: the GitHub account that authored the pull request which
+       added each report, supplied by `.github/workflows/crowd-intel-merge.yml` from PR provenance
+       (`submitter_by_file`). The self-chosen `reporter_anon_id` is recorded but never counts towards
+       quorum, because anyone can mint any number of anonymous ids. One vote per
+       `(attack_fingerprint, submitter)`; `>= min_quorum` (`>= 2`) distinct submitters are required.
+     - Sybil resistance is therefore only as strong as GitHub account creation plus maintainer
+       review; it is not a proof of independent observation.
+     - Privacy: the report body is zero-PII, but submitting it (issue or pull request) publishes it
+       under your GitHub identity. Anyone can link your account to the attack fingerprint you shared.
      - Computes quorum `severity`, `workstream`, and `jepa_sec_prediction_energy` via majority /
        median across distinct reporters (a single rogue node cannot hijack severity or workstream).
      - Enforces a case/alias-normalized immutable protected allowlist (`PROTECTED_COMPLIANT_STANDARDS`
@@ -39,13 +45,14 @@ import ssl
 import statistics
 import urllib.parse
 from collections import Counter
-from datetime import datetime, timezone
+from datetime import datetime, timedelta, timezone
 from pathlib import Path
-from typing import Any, Dict, List, Optional, Sequence
+from typing import Any, Dict, List, Mapping, Optional, Sequence
 
 from .jepa_sec_gwaya import JepaSecTinyEngine
 from .standard_matcher import match_standard_algorithm
 from .threat_feed import (
+    DEFAULT_FEED_VALIDITY_DAYS,
     _PinnedHTTPSConnection,
     _assert_no_lone_surrogates,
     _format_http_host_header,
@@ -149,6 +156,31 @@ _BUCKET_RE = re.compile(r"^subnet-sha256:[a-f0-9]{16}$")
 _ISO_UTC_RE = re.compile(r"^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}Z$")
 _DATE_ONLY_RE = re.compile(r"^\d{4}-\d{2}-\d{2}$")
 _MODEL_ID_RE = re.compile(r"^[A-Za-z0-9._-]{3,64}$")
+# GitHub login syntax (no bot accounts: `name[bot]` does not match, so bots cannot vote)
+_GITHUB_LOGIN_RE = re.compile(r"^[A-Za-z0-9](?:[A-Za-z0-9]|-(?=[A-Za-z0-9])){0,38}$")
+_REPORT_FILE_RE = re.compile(r"^[A-Za-z0-9._-]{1,200}\.json$")
+
+SUBMISSION_IDENTITY_NOTICE = (
+    "The report body is zero-PII, but opening the issue or pull request publishes it under your "
+    "GitHub account. Your GitHub identity is what counts towards the community quorum, so it is "
+    "visible and linkable to this attack fingerprint."
+)
+
+
+def _validate_submitter_map(submitter_by_file: Optional[Mapping[str, str]]) -> Dict[str, str]:
+    """Validate `{report file name: GitHub login}` provenance and normalise logins to lower case."""
+    if submitter_by_file is None:
+        return {}
+    if not isinstance(submitter_by_file, Mapping):
+        raise ValueError("submitter_by_file must be a mapping {report file name: GitHub login}")
+    out: Dict[str, str] = {}
+    for fname, login in submitter_by_file.items():
+        if not isinstance(fname, str) or not _REPORT_FILE_RE.match(fname):
+            raise ValueError(f"Invalid report file name in submitter provenance: {fname!r}")
+        if not isinstance(login, str) or not _GITHUB_LOGIN_RE.match(login):
+            raise ValueError(f"Invalid GitHub login in submitter provenance for {fname!r}: {login!r}")
+        out[fname] = login.lower()
+    return out
 
 
 def _validate_repo_slug(repo_slug: str) -> str:
@@ -507,6 +539,7 @@ def build_github_issue_share_bundle(
         "body_markdown": body_md,
         "github_new_issue_url": issue_url,
         "pr_target_path": f"crowd_reports/{fp}_{report_doc['reporter_anon_id'][:8]}.json",
+        "submission_identity_notice": SUBMISSION_IDENTITY_NOTICE,
         "report": report_doc,
     }
 
@@ -592,14 +625,22 @@ def aggregate_crowd_reports_into_feed(
     min_quorum: int = 2,
     hmac_key: Optional[bytes] = None,
     write_update: bool = False,
+    submitter_by_file: Optional[Mapping[str, str]] = None,
+    allow_unattributed_reports: bool = False,
+    require_signed_base: bool = True,
 ) -> Dict[str, Any]:
     """Byzantine/poisoning-resistant quorum aggregator turning verified crowd reports into a sealed feed update.
 
     Defenses:
       - Rejects symlink `reports_dir` and non-regular report files.
-      - Deduplicates strictly to 1 vote per `(attack_fingerprint, reporter_anon_id)` (H1).
-      - Uses majority/median voting across distinct reporters for severity, workstream & energy (H1).
-      - Only promotes `affected_standards` confirmed by `>= min_quorum` distinct reporters (<= 16 cap) (C3).
+      - A vote belongs to the GitHub account that submitted the report (`submitter_by_file`, from PR
+        provenance). Reports without provenance do not vote unless `allow_unattributed_reports=True`
+        (local, single-operator use only: self-chosen anon ids are not Sybil-resistant).
+      - Deduplicates strictly to 1 vote per `(attack_fingerprint, submitter)` (H1).
+      - Uses majority/median voting across distinct submitters for severity, workstream & energy (H1).
+      - Only promotes `affected_standards` confirmed by `>= min_quorum` distinct submitters (<= 16 cap) (C3).
+      - The candidate feed carries `expires_utc` (now + DEFAULT_FEED_VALIDITY_DAYS). Without an HMAC key it
+        is unsigned and must be signed by the feed maintainer before release.
       - Always runs full `verify_threat_feed()` on the candidate feed even in dry-run (`write_update=False`) (C3).
       - Tags promoted community entries strictly as `COMMUNITY_TELEMETRY` (never `OFFICIAL_POLICY`) (H6).
     """
@@ -613,10 +654,12 @@ def aggregate_crowd_reports_into_feed(
         if item.name.startswith(".") or item.is_symlink() or not item.is_file() or item.suffix != ".json":
             raise ValueError(f"Forbidden entry in crowd_reports directory (flat .json files only): {item.name}")
 
-    base_feed, base_sum = load_threat_feed(feed_path, hmac_key=hmac_key)
+    provenance = _validate_submitter_map(submitter_by_file)
+    base_feed, base_sum = load_threat_feed(feed_path, hmac_key=hmac_key, require_signed=require_signed_base)
     by_fp: Dict[str, Dict[str, Dict[str, Any]]] = {}
     rejected_files: List[Dict[str, str]] = []
     duplicate_reporter_files = 0
+    unattributed_files: List[str] = []
     valid_count = 0
 
     for p in sorted(reports_dir.glob("*.json")):
@@ -630,12 +673,19 @@ def aggregate_crowd_reports_into_feed(
 
         valid_count += 1
         fp = ver["attack_fingerprint"]
-        rid = ver["reporter_anon_id"]
+        login = provenance.get(p.name)
+        if login is not None:
+            voter = f"github:{login}"
+        elif allow_unattributed_reports:
+            voter = f"anon:{ver['reporter_anon_id']}"
+        else:
+            unattributed_files.append(p.name)
+            continue  # No PR provenance: recorded, but never counts towards quorum
         fp_reporters = by_fp.setdefault(fp, {})
-        if rid in fp_reporters:
+        if voter in fp_reporters:
             duplicate_reporter_files += 1
-            continue  # Strictly 1 vote per (attack_fingerprint, reporter_anon_id)!
-        fp_reporters[rid] = {
+            continue  # Strictly 1 vote per (attack_fingerprint, submitter)!
+        fp_reporters[voter] = {
             "protocols": list(doc["protocols"]),
             "drop_reasons": list(doc["drop_reason_counts"].keys()),
             "affected_standards": [_validate_non_compliant_standard(s) for s in doc.get("affected_standards", [])],
@@ -683,9 +733,9 @@ def aggregate_crowd_reports_into_feed(
             "epistemic_tier": "COMMUNITY_TELEMETRY",
             "severity": maj_sev,
             "plan_b_workstream": maj_ws,
-            "title": f"CrowdShield Quorum Alert ({n_rep} shields): {', '.join(reasons_sorted[:3])}",
+            "title": f"CrowdShield Quorum Alert ({n_rep} distinct submitters): {', '.join(reasons_sorted[:3])}",
             "summary": (
-                f"Confirmed by {n_rep} independent CryptoShield nodes ({total_drops} total blocked events; "
+                f"Reported by {n_rep} distinct submitters ({total_drops} total blocked events; "
                 f"median JEPA-Sec advisory energy {median_energy:.3f}) across protocols {', '.join(protocols_all)}."
             ),
             "affected_standards": quorum_stds,
@@ -701,16 +751,20 @@ def aggregate_crowd_reports_into_feed(
     if promoted_entries:
         candidate = json.loads(json.dumps(base_feed))
         candidate["sequence_number"] = int(base_sum["sequence_number"]) + 1
-        candidate["published_utc"] = datetime.now(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
+        now_utc = datetime.now(timezone.utc).replace(microsecond=0)
+        candidate["published_utc"] = now_utc.strftime("%Y-%m-%dT%H:%M:%SZ")
+        candidate["expires_utc"] = (now_utc + timedelta(days=DEFAULT_FEED_VALIDITY_DAYS)).strftime("%Y-%m-%dT%H:%M:%SZ")
         candidate["entries"] = list(base_feed["entries"]) + promoted_entries
         updated_feed = seal_threat_feed(candidate, hmac_key=hmac_key)
         # C3: ALWAYS validate the sealed candidate feed even in dry-run (write_update=False)!
+        # Without an HMAC key the candidate is unsigned by design (maintainer signs it before release).
         verify_threat_feed(
             updated_feed,
             current_sequence=int(base_sum["sequence_number"]),
             current_sha256=str(base_sum["feed_sha256"]),
             expected_feed_id=str(base_sum["feed_id"]),
             hmac_key=hmac_key,
+            require_signed=hmac_key is not None,
         )
         if write_update:
             write_receipt = apply_threat_feed_update(
@@ -720,12 +774,17 @@ def aggregate_crowd_reports_into_feed(
                 current_sha256=str(base_sum["feed_sha256"]),
                 expected_feed_id=str(base_sum["feed_id"]),
                 hmac_key=hmac_key,
+                require_signed=hmac_key is not None,
                 allow_unsigned_downgrade=(hmac_key is None),
             )
 
     return {
         "valid_reports_scanned": valid_count,
         "duplicate_reporter_files_ignored": duplicate_reporter_files,
+        "quorum_basis": "ANON_ID_UNATTRIBUTED_LOCAL" if allow_unattributed_reports else "GITHUB_PR_SUBMITTER",
+        "unattributed_reports_ignored": len(unattributed_files),
+        "unattributed_report_files": unattributed_files,
+        "distinct_submitters": len({v for reps in by_fp.values() for v in reps}),
         "rejected_reports_count": len(rejected_files),
         "rejected_reports": rejected_files,
         "min_quorum": min_quorum,

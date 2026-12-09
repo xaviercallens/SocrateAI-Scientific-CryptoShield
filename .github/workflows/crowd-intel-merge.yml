@@ -6,6 +6,9 @@
 #      (blocks report overwrite/deletion and mixing with `feeds/`, `models/`, `src/`, `.github/`).
 #   2. Unconditional flat directory hygiene: no subdirectories, symlinks, hidden or non-.json files.
 #   3. Zero-PII, SHA-256 integrity, immutable protected-standard allowlist & quorum dry-run.
+#   4. Quorum counts distinct GitHub submitters from PR provenance (the author of the PR that added
+#      each report), never the self-chosen reporter_anon_id. Submitting a report therefore reveals
+#      the submitter's GitHub identity.
 name: CrowdShield Collective Threat-Intel Gate
 
 on:
@@ -17,6 +20,7 @@ on:
 
 permissions:
   contents: read
+  pull-requests: read
 
 jobs:
   verify-crowd-intel:
@@ -78,12 +82,61 @@ jobs:
           PYTHONPATH=src python3 -m socrate_crypto.cli threat-feed --feed feeds/cryptoshield_threat_feed_v1.json --verify --require-signed
           PYTHONPATH=src python3 -m socrate_crypto.cli jepa-sec --weights models/jepa_sec_micro_open_weights_v1.json
 
+      - name: Build submitter provenance (GitHub PR author per report file)
+        env:
+          GH_TOKEN: ${{ github.token }}
+          REPO: ${{ github.repository }}
+          EVENT_NAME: ${{ github.event_name }}
+          PR_AUTHOR: ${{ github.event.pull_request.user.login }}
+          BASE_SHA: ${{ github.event.pull_request.base.sha }}
+          HEAD_SHA: ${{ github.event.pull_request.head.sha }}
+        run: |
+          python3 - <<'PY'
+          import json, os, re, subprocess
+          from pathlib import Path
+          login_re = re.compile(r"^[A-Za-z0-9](?:[A-Za-z0-9]|-(?=[A-Za-z0-9])){0,38}$")
+          out = {}
+          cdir = Path("crowd_reports")
+          files = sorted(p.name for p in cdir.glob("*.json")) if cdir.is_dir() else []
+          new_files = set()
+          if os.environ.get("EVENT_NAME") == "pull_request":
+              diff = subprocess.check_output(
+                  ["git", "diff", "--name-status", "--diff-filter=A", f"{os.environ['BASE_SHA']}...{os.environ['HEAD_SHA']}", "--", "crowd_reports/"],
+                  text=True,
+              ).splitlines()
+              new_files = {ln.split("\t")[1][len("crowd_reports/"):] for ln in diff if ln.strip()}
+              author = os.environ.get("PR_AUTHOR", "")
+              for name in new_files:
+                  if login_re.match(author):
+                      out[name] = author
+          for name in files:
+              if name in new_files:
+                  continue
+              sha = subprocess.check_output(
+                  ["git", "log", "--diff-filter=A", "--format=%H", "-1", "--", f"crowd_reports/{name}"], text=True
+              ).strip()
+              if not sha:
+                  continue
+              proc = subprocess.run(
+                  ["gh", "api", f"repos/{os.environ['REPO']}/commits/{sha}/pulls",
+                   "--jq", "[.[] | select(.merged_at != null) | .user.login] | first // empty"],
+                  capture_output=True, text=True,
+              )
+              login = proc.stdout.strip()
+              if proc.returncode == 0 and login_re.match(login):
+                  out[name] = login
+          dest = Path(os.environ["RUNNER_TEMP"]) / "crowd_submitters.json"
+          dest.write_text(json.dumps(out, indent=2, sort_keys=True) + "\n", encoding="utf-8")
+          print(f"Attributed {len(out)}/{len(files)} crowd reports to {len(set(out.values()))} distinct GitHub submitters")
+          PY
+
       - name: Validate community crowd_reports (Zero-PII, SHA-256 & Byzantine Quorum Dry-Run)
         run: |
           if [ -d crowd_reports ] && find crowd_reports -maxdepth 1 -type f -name '*.json' | grep -q .; then
             PYTHONPATH=src python3 -m socrate_crypto.cli crowd-report \
               --aggregate crowd_reports \
               --into-feed feeds/cryptoshield_threat_feed_v1.json \
+              --submitters-json "$RUNNER_TEMP/crowd_submitters.json" \
               --min-quorum 2
           else
             echo "No community crowd_reports/*.json present in this PR."

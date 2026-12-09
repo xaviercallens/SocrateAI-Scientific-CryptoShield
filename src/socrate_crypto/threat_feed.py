@@ -15,7 +15,17 @@ Security & Epistemic Guarantees (Fail-Closed):
      idempotent re-apply when canonical SHA-256 matches), and rejects `feed_id` swaps.
   4. Strict epistemic separation on every advisory: `VERIFIED_MATH`, `PEER_REVIEWED`,
      `OFFICIAL_POLICY`, or `HYPOTHETICAL_STRESS_TEST`.
-  5. Pinned-IP SSRF-hardened HTTPS fetcher: HTTPS-only, rejects NAT64/multicast/private/
+  5. Freshness: feeds carry a signed `expires_utc`; expired feeds are rejected on every load
+     (freeze / indefinite-replay defence). Feeds without `expires_utc` (schema 1.0 feeds signed
+     before this field existed) are still readable, but `apply_threat_feed_update` refuses them
+     unless the caller opts in with `allow_legacy_no_expiry=True`.
+  6. Key set with rotation: signatures are checked against a pinned key set indexed by
+     `feed_signer_key_id` (`TRUSTED_FEED_KEYS`); revoked key ids (`REVOKED_FEED_KEY_IDS`) are
+     rejected. `require_signed=True` is the library default for verify, load, apply and fetch.
+  7. Optional post-quantum co-signature (ML-DSA-87 or SLH-DSA-SHA2-256s, verified by the system
+     OpenSSL when it supports them, i.e. OpenSSL >= 3.5). No PQ feed key is shipped yet, so this
+     is off by default; see `docs/detectors-and-feed.md`.
+  8. Pinned-IP SSRF-hardened HTTPS fetcher: HTTPS-only, rejects NAT64/multicast/private/
      loopback/link-local/reserved/unspecified/wrapped-IPv4 targets, connects directly to
      the validated IP (eliminating DNS rebinding TOCTOU & proxy-env hijack), disables
      redirects, enforces TLS 1.3 + certificate verification, and caps payloads at 2 MiB.
@@ -36,8 +46,10 @@ import stat
 import subprocess
 import tempfile
 import urllib.parse
+from datetime import datetime, timedelta, timezone
 from pathlib import Path
-from typing import Any, Dict, List, Optional, Tuple, Union
+from types import MappingProxyType
+from typing import Any, Dict, Iterable, List, Mapping, Optional, Tuple, Union
 
 from .secure_mem import ZeroizingSecretBuf
 
@@ -50,6 +62,26 @@ u0Jyl6qZFcL1jFXugTzYmnUYP8C8E29m/gGRRnGAv7ocEkx3gG9PRVZnziO0uXI/
 ydo22FsCWzyY6Umv/Mgt5VG15owTLInR
 -----END PUBLIC KEY-----
 """
+
+# Pinned key set, indexed by `feed_signer_key_id`. Rotation: a release adds the next key id here,
+# feeds are signed with it, and a later release moves the old id to REVOKED_FEED_KEY_IDS.
+TRUSTED_FEED_KEYS: Mapping[str, str] = MappingProxyType({FEED_SIGNER_KEY_ID: PINNED_FEED_PUBKEY_PEM})
+REVOKED_FEED_KEY_IDS: frozenset = frozenset()
+# Post-quantum co-signature keys (key_id -> PEM). Empty: no PQ feed key has been published yet.
+TRUSTED_FEED_PQ_KEYS: Mapping[str, str] = MappingProxyType({})
+PQ_COSIG_ALGS = ("ML-DSA-87", "SLH-DSA-SHA2-256s")
+MAX_FEED_VALIDITY_DAYS = 180  # a signed feed may not claim to stay fresh for longer than this
+DEFAULT_FEED_VALIDITY_DAYS = 30
+FEED_CLOCK_SKEW = timedelta(minutes=10)
+_UTC_FMT = "%Y-%m-%dT%H:%M:%SZ"
+
+LEGACY_NO_EXPIRY_UPGRADE_HINT = (
+    "this feed has no 'expires_utc' (a schema 1.0 feed signed before expiry was introduced). "
+    "It can still be read and verified, but it cannot be applied as an update, because nothing stops "
+    "an attacker from replaying it forever. Ask the feed publisher for a re-signed feed that carries "
+    "'expires_utc', or pass allow_legacy_no_expiry=True (CLI: --allow-legacy-no-expiry) to accept it "
+    "explicitly for this one update."
+)
 
 _NAT64_WELL_KNOWN = ipaddress.IPv6Network("64:ff9b::/96")
 _NAT64_LOCAL = ipaddress.IPv6Network("64:ff9b:1::/48")
@@ -192,7 +224,57 @@ _EXCLUDED_CANONICAL_FIELDS = frozenset({
     "feed_sig_alg",
     "feed_signature_b64",
     "feed_signer_key_id",
+    "feed_pq_sig_alg",
+    "feed_pq_signer_key_id",
+    "feed_pq_signature_b64",
 })
+
+
+def default_trusted_feed_keys() -> Dict[str, str]:
+    """Return a mutable copy of the pinned feed key set (key_id -> P-384 public key PEM)."""
+    return dict(TRUSTED_FEED_KEYS)
+
+
+def parse_feed_utc(value: Any, field: str) -> datetime:
+    """Parse a strict `YYYY-MM-DDTHH:MM:SSZ` UTC timestamp."""
+    if not isinstance(value, str) or len(value) != 20:
+        raise ValueError(f"{field} must be a strict UTC timestamp (YYYY-MM-DDTHH:MM:SSZ)")
+    try:
+        return datetime.strptime(value, _UTC_FMT).replace(tzinfo=timezone.utc)
+    except ValueError as exc:
+        raise ValueError(f"{field} must be a strict UTC timestamp (YYYY-MM-DDTHH:MM:SSZ): {value!r}") from exc
+
+
+def format_feed_utc(moment: datetime) -> str:
+    return moment.astimezone(timezone.utc).strftime(_UTC_FMT)
+
+
+def _valid_key_id(key_id: Any) -> bool:
+    return (
+        isinstance(key_id, str)
+        and bool(key_id.strip())
+        and key_id == key_id.strip()
+        and len(key_id) <= 128
+        and "|" not in key_id
+        and not any(ord(c) < 0x20 or ord(c) == 0x7F for c in key_id)
+    )
+
+
+def _resolve_signer_pubkey(
+    feed_doc: Dict[str, Any],
+    trusted_keys: Mapping[str, str],
+    revoked_key_ids: Iterable[str],
+) -> str:
+    """Pick the trusted public key named by the (signed) `feed_signer_key_id`, failing closed."""
+    key_id = feed_doc.get("feed_signer_key_id")
+    if not _valid_key_id(key_id):
+        raise ValueError("Threat feed signature has a missing or malformed feed_signer_key_id")
+    if key_id in set(revoked_key_ids):
+        raise ValueError(f"Threat feed is signed by revoked key id {key_id!r}")
+    pem = trusted_keys.get(key_id)
+    if not isinstance(pem, str) or "-----BEGIN PUBLIC KEY-----" not in pem:
+        raise ValueError(f"Threat feed is signed by unknown key id {key_id!r} (not in the pinned key set)")
+    return pem
 
 
 def canonical_feed_bytes(feed_doc: Dict[str, Any]) -> bytes:
@@ -364,6 +446,108 @@ def verify_feed_asymmetric_signature(feed_doc: Dict[str, Any], pinned_pubkey_pem
         return False
 
 
+def pq_cosignature_supported(sig_alg: str = "ML-DSA-87") -> bool:
+    """True when the system OpenSSL can sign/verify `sig_alg` (OpenSSL >= 3.5 ships ML-DSA and SLH-DSA)."""
+    if sig_alg not in PQ_COSIG_ALGS:
+        return False
+    try:
+        proc = subprocess.run(
+            ["openssl", "list", "-signature-algorithms"], capture_output=True, text=True, timeout=5
+        )
+    except (OSError, subprocess.SubprocessError):
+        return False
+    return proc.returncode == 0 and sig_alg.lower() in proc.stdout.lower()
+
+
+def canonical_pq_sign_bytes(feed_doc: Dict[str, Any], *, sig_alg: str, key_id: str) -> bytes:
+    """Domain-separated preimage for the optional post-quantum co-signature."""
+    if sig_alg not in PQ_COSIG_ALGS:
+        raise ValueError(f"Unsupported PQ co-signature algorithm: {sig_alg!r}")
+    if not _valid_key_id(key_id):
+        raise ValueError("Invalid key_id for PQ co-signature")
+    return f"CRYPTOSHIELD-FEED-V1-PQ|{sig_alg}|{key_id}|".encode("utf-8") + canonical_feed_bytes(feed_doc)
+
+
+def _openssl_key_is(key_path: Path, sig_alg: str, *, is_public: bool) -> bool:
+    cmd = ["openssl", "pkey"] + (["-pubin"] if is_public else []) + ["-in", str(key_path), "-text", "-noout"]
+    proc = subprocess.run(cmd, capture_output=True, text=True, timeout=5)
+    return proc.returncode == 0 and proc.stdout.lstrip().startswith(sig_alg)
+
+
+def sign_feed_pq_cosignature(
+    feed_doc: Dict[str, Any],
+    private_key_pem: str,
+    key_id: str,
+    sig_alg: str = "ML-DSA-87",
+) -> Dict[str, str]:
+    """Produce the optional ML-DSA-87 / SLH-DSA-SHA2-256s co-signature fields via the system OpenSSL."""
+    if not pq_cosignature_supported(sig_alg):
+        raise ValueError(f"System OpenSSL does not support {sig_alg} (needs OpenSSL >= 3.5)")
+    if not isinstance(private_key_pem, str) or "PRIVATE KEY" not in private_key_pem:
+        raise ValueError("private_key_pem must be a PEM private key string")
+    payload = canonical_pq_sign_bytes(feed_doc, sig_alg=sig_alg, key_id=key_id)
+    with tempfile.TemporaryDirectory(prefix="socrate_feed_pqsign_") as td:
+        tdir = Path(td)
+        priv_path, msg_path, sig_path = tdir / "k.pem", tdir / "m.bin", tdir / "s.bin"
+        fd = os.open(str(priv_path), os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600)
+        with os.fdopen(fd, "w", encoding="utf-8") as fh:
+            fh.write(private_key_pem)
+        msg_path.write_bytes(payload)
+        try:
+            if not _openssl_key_is(priv_path, sig_alg, is_public=False):
+                raise ValueError(f"PQ co-signing key is not {sig_alg}")
+            subprocess.run(
+                ["openssl", "pkeyutl", "-sign", "-rawin", "-inkey", str(priv_path), "-in", str(msg_path), "-out", str(sig_path)],
+                capture_output=True, timeout=30, check=True,
+            )
+            sig = sig_path.read_bytes()
+        finally:
+            priv_path.write_bytes(b"\x00" * max(1, priv_path.stat().st_size))
+            priv_path.unlink()
+    return {
+        "feed_pq_sig_alg": sig_alg,
+        "feed_pq_signer_key_id": key_id,
+        "feed_pq_signature_b64": base64.b64encode(sig).decode("ascii"),
+    }
+
+
+def verify_feed_pq_cosignature(feed_doc: Dict[str, Any], trusted_pq_keys: Mapping[str, str]) -> bool:
+    """Verify the optional PQ co-signature against a pinned PQ key set. False on any failure."""
+    sig_alg = feed_doc.get("feed_pq_sig_alg")
+    key_id = feed_doc.get("feed_pq_signer_key_id")
+    sig_b64 = feed_doc.get("feed_pq_signature_b64")
+    if sig_alg not in PQ_COSIG_ALGS or not _valid_key_id(key_id):
+        return False
+    pem = trusted_pq_keys.get(key_id)
+    if not isinstance(pem, str) or "-----BEGIN PUBLIC KEY-----" not in pem:
+        return False
+    if not isinstance(sig_b64, str) or not sig_b64 or len(sig_b64) > 48_000:
+        return False
+    try:
+        sig = base64.b64decode(sig_b64, validate=True)
+        payload = canonical_pq_sign_bytes(feed_doc, sig_alg=sig_alg, key_id=key_id)
+    except (ValueError, TypeError):
+        return False
+    if not pq_cosignature_supported(sig_alg):
+        return False
+    try:
+        with tempfile.TemporaryDirectory(prefix="socrate_feed_pqverify_") as td:
+            tdir = Path(td)
+            (tdir / "p.pem").write_text(pem, encoding="utf-8")
+            (tdir / "m.bin").write_bytes(payload)
+            (tdir / "s.bin").write_bytes(sig)
+            if not _openssl_key_is(tdir / "p.pem", sig_alg, is_public=True):
+                return False
+            proc = subprocess.run(
+                ["openssl", "pkeyutl", "-verify", "-rawin", "-pubin", "-inkey", str(tdir / "p.pem"),
+                 "-in", str(tdir / "m.bin"), "-sigfile", str(tdir / "s.bin")],
+                capture_output=True, timeout=30,
+            )
+            return proc.returncode == 0
+    except (OSError, subprocess.SubprocessError):
+        return False
+
+
 def seal_threat_feed(
     feed_doc: Dict[str, Any],
     hmac_key: Optional[Union[bytes, bytearray, ZeroizingSecretBuf]] = None,
@@ -386,9 +570,21 @@ def verify_threat_feed(
     expected_feed_id: Optional[str] = None,
     hmac_key: Optional[Union[bytes, bytearray, ZeroizingSecretBuf]] = None,
     pinned_pubkey_pem: Optional[str] = None,
-    require_signed: bool = False,
+    require_signed: bool = True,
+    trusted_keys: Optional[Mapping[str, str]] = None,
+    revoked_key_ids: Optional[Iterable[str]] = None,
+    trusted_pq_keys: Optional[Mapping[str, str]] = None,
+    require_pq_cosignature: bool = False,
+    now_utc: Optional[datetime] = None,
 ) -> Dict[str, Any]:
-    """Fail-closed validation of schema, epistemic tags, canonical SHA-256, HMAC/ECDSA-P384 signatures, feed_id & anti-rollback."""
+    """Fail-closed validation of schema, epistemic tags, canonical SHA-256, HMAC/ECDSA-P384 signatures,
+    key-set membership and revocation, freshness (`expires_utc`), feed_id and anti-rollback.
+
+    `require_signed` defaults to True: an unsigned feed (only a self-computed `feed_sha256`) is rejected
+    unless the caller explicitly passes `require_signed=False`. Signatures are checked against
+    `trusted_keys` (key_id -> PEM, default `TRUSTED_FEED_KEYS`); `pinned_pubkey_pem` is the older
+    single-key form and may not be combined with `trusted_keys`.
+    """
     if not isinstance(feed_doc, dict):
         raise ValueError("Threat feed must be a JSON object")
     _assert_no_lone_surrogates(feed_doc)
@@ -411,6 +607,26 @@ def verify_threat_feed(
     published_utc = feed_doc.get("published_utc")
     if not isinstance(published_utc, str) or not published_utc.strip() or len(published_utc) > 64:
         raise ValueError("Invalid or missing published_utc")
+
+    now = (now_utc or datetime.now(timezone.utc)).astimezone(timezone.utc)
+    expires_utc = feed_doc.get("expires_utc")
+    if expires_utc is not None:
+        pub_dt = parse_feed_utc(published_utc, "published_utc")
+        exp_dt = parse_feed_utc(expires_utc, "expires_utc")
+        if exp_dt <= pub_dt:
+            raise ValueError("expires_utc must be later than published_utc")
+        if exp_dt - pub_dt > timedelta(days=MAX_FEED_VALIDITY_DAYS):
+            raise ValueError(f"expires_utc is more than {MAX_FEED_VALIDITY_DAYS} days after published_utc")
+        if pub_dt > now + FEED_CLOCK_SKEW:
+            raise ValueError(f"published_utc {published_utc} is in the future (clock skew or forged feed)")
+        if now >= exp_dt:
+            raise ValueError(
+                f"Stale threat feed: expired at {expires_utc} (now {format_feed_utc(now)}); "
+                "refusing a frozen or replayed feed"
+            )
+        freshness = "FRESH"
+    else:
+        freshness = "NO_EXPIRY_LEGACY"
 
     entries = feed_doc.get("entries")
     if not isinstance(entries, list) or len(entries) == 0:
@@ -473,27 +689,62 @@ def verify_threat_feed(
             raise ValueError("Threat feed HMAC-SHA384 signature verification FAILED")
         hmac_verified = True
 
+    if pinned_pubkey_pem is not None and trusted_keys is not None:
+        raise ValueError("Pass either pinned_pubkey_pem (single key) or trusted_keys (key set), not both")
+    revoked = frozenset(REVOKED_FEED_KEY_IDS) | frozenset(revoked_key_ids or ())
+
     asymmetric_sig_verified = False
     has_any_sig_field = any(
         feed_doc.get(k) is not None for k in ("feed_signature_b64", "feed_sig_alg", "feed_signer_key_id")
     )
-    effective_pubkey: Optional[str] = pinned_pubkey_pem
-    if effective_pubkey is None and hmac_key is None and (require_signed or has_any_sig_field):
-        effective_pubkey = PINNED_FEED_PUBKEY_PEM
-
-    if effective_pubkey is not None:
+    check_asymmetric = (
+        pinned_pubkey_pem is not None
+        or has_any_sig_field
+        or (require_signed and hmac_key is None)
+    )
+    signer_key_id: Optional[str] = None
+    if check_asymmetric and not has_any_sig_field:
+        raise ValueError(
+            "Unsigned threat feed rejected: no feed_signature_b64 (signature required by default; "
+            "pass require_signed=False only for local, unsigned lab feeds)"
+        )
+    if check_asymmetric:
+        if pinned_pubkey_pem is not None:
+            signer_key_id = feed_doc.get("feed_signer_key_id")
+            if isinstance(signer_key_id, str) and signer_key_id in revoked:
+                raise ValueError(f"Threat feed is signed by revoked key id {signer_key_id!r}")
+            effective_pubkey = pinned_pubkey_pem
+        else:
+            key_set = TRUSTED_FEED_KEYS if trusted_keys is None else trusted_keys
+            effective_pubkey = _resolve_signer_pubkey(feed_doc, key_set, revoked)
+            signer_key_id = str(feed_doc.get("feed_signer_key_id"))
         if not verify_feed_asymmetric_signature(feed_doc, effective_pubkey):
             raise ValueError("Threat feed ECDSA-P384-SHA384 asymmetric signature verification FAILED")
         asymmetric_sig_verified = True
 
     if require_signed and not (hmac_verified or asymmetric_sig_verified):
-        raise ValueError("Threat feed signature required, but neither HMAC nor asymmetric signature was verified")
+        raise ValueError(
+            "Threat feed signature required (library default), but neither HMAC nor asymmetric signature "
+            "was verified; unsigned feeds need an explicit require_signed=False"
+        )
+
+    pq_keys = TRUSTED_FEED_PQ_KEYS if trusted_pq_keys is None else trusted_pq_keys
+    pq_present = feed_doc.get("feed_pq_signature_b64") is not None
+    pq_verified = False
+    if pq_present or require_pq_cosignature:
+        pq_verified = verify_feed_pq_cosignature(feed_doc, pq_keys)
+        if not pq_verified and (require_pq_cosignature or feed_doc.get("feed_pq_signer_key_id") in pq_keys):
+            raise ValueError("Threat feed post-quantum co-signature verification FAILED")
 
     return {
         "verified": True,
         "feed_id": feed_id,
         "sequence_number": seq,
         "published_utc": published_utc,
+        "expires_utc": expires_utc,
+        "freshness": freshness,
+        "signer_key_id": signer_key_id,
+        "pq_cosignature_verified": pq_verified,
         "entry_count": len(entries),
         "feed_sha256": actual_sha,
         "hmac_verified": hmac_verified,
@@ -713,7 +964,10 @@ def load_threat_feed(
     *,
     hmac_key: Optional[Union[bytes, bytearray, ZeroizingSecretBuf]] = None,
     pinned_pubkey_pem: Optional[str] = None,
-    require_signed: bool = False,
+    require_signed: bool = True,
+    trusted_keys: Optional[Mapping[str, str]] = None,
+    revoked_key_ids: Optional[Iterable[str]] = None,
+    now_utc: Optional[datetime] = None,
 ) -> Tuple[Dict[str, Any], Dict[str, Any]]:
     """Load and verify a threat feed from disk (or built-in feed if `feed_path` is None)."""
     if feed_path is None:
@@ -728,8 +982,17 @@ def load_threat_feed(
         hmac_key=hmac_key,
         pinned_pubkey_pem=pinned_pubkey_pem,
         require_signed=require_signed,
+        trusted_keys=trusted_keys,
+        revoked_key_ids=revoked_key_ids,
+        now_utc=now_utc,
     )
     return doc, summary
+
+
+def require_expiry_for_apply(summary: Dict[str, Any], *, allow_legacy_no_expiry: bool = False) -> None:
+    """Refuse to *apply* a feed that has no signed `expires_utc`, unless explicitly allowed."""
+    if summary.get("expires_utc") is None and not allow_legacy_no_expiry:
+        raise ValueError("Refusing feed update: " + LEGACY_NO_EXPIRY_UPGRADE_HINT)
 
 
 def apply_threat_feed_update(
@@ -741,10 +1004,16 @@ def apply_threat_feed_update(
     expected_feed_id: Optional[str] = None,
     hmac_key: Optional[Union[bytes, bytearray, ZeroizingSecretBuf]] = None,
     pinned_pubkey_pem: Optional[str] = None,
-    require_signed: bool = False,
+    require_signed: bool = True,
     allow_unsigned_downgrade: bool = False,
+    trusted_keys: Optional[Mapping[str, str]] = None,
+    revoked_key_ids: Optional[Iterable[str]] = None,
+    allow_legacy_no_expiry: bool = False,
+    now_utc: Optional[datetime] = None,
 ) -> Dict[str, Any]:
-    """Verify (integrity, schema, HMAC/asymmetric sig, anti-downgrade, feed_id & anti-rollback) and atomically persist."""
+    """Verify (integrity, schema, HMAC/asymmetric sig, key set, freshness, anti-downgrade, feed_id &
+    anti-rollback) and atomically persist. The incoming feed must carry `expires_utc` unless
+    `allow_legacy_no_expiry=True`."""
     if dest_path.is_symlink():
         raise ValueError(f"Refusing to write threat feed through symlink: {dest_path.name}")
 
@@ -759,6 +1028,9 @@ def apply_threat_feed_update(
             hmac_key=hmac_key,
             pinned_pubkey_pem=pinned_pubkey_pem,
             require_signed=require_signed,
+            trusted_keys=trusted_keys,
+            revoked_key_ids=revoked_key_ids,
+            now_utc=now_utc,
         )
         disk_was_asymmetric_signed = bool(cur_sum.get("asymmetric_sig_verified"))
         disk_seq = int(cur_sum["sequence_number"])
@@ -775,7 +1047,11 @@ def apply_threat_feed_update(
         hmac_key=hmac_key,
         pinned_pubkey_pem=pinned_pubkey_pem,
         require_signed=require_signed,
+        trusted_keys=trusted_keys,
+        revoked_key_ids=revoked_key_ids,
+        now_utc=now_utc,
     )
+    require_expiry_for_apply(summary, allow_legacy_no_expiry=allow_legacy_no_expiry)
     if disk_was_asymmetric_signed and not summary["signature_authenticated"] and not allow_unsigned_downgrade:
         raise ValueError(
             "Anti-downgrade violation: refusing to replace an ECDSA-P384 signed threat feed on disk with an unsigned feed"
@@ -809,6 +1085,8 @@ def apply_threat_feed_update(
         "hmac_verified": summary["hmac_verified"],
         "asymmetric_sig_verified": summary["asymmetric_sig_verified"],
         "signature_authenticated": summary["signature_authenticated"],
+        "signer_key_id": summary["signer_key_id"],
+        "expires_utc": summary["expires_utc"],
         "dest_path": str(dest_path.name),
     }
 
@@ -932,6 +1210,9 @@ def fetch_and_apply_remote_feed(
     pinned_pubkey_pem: Optional[str] = None,
     require_signed: bool = True,
     timeout_sec: float = 10.0,
+    trusted_keys: Optional[Mapping[str, str]] = None,
+    revoked_key_ids: Optional[Iterable[str]] = None,
+    allow_legacy_no_expiry: bool = False,
 ) -> Dict[str, Any]:
     """Safely fetch an HTTPS JSON threat feed (pinned-IP SSRF-hardened, TLS 1.3, <=2 MiB, no redirects) and apply."""
     host, port, req_path, pinned_ips = _validate_public_https_url(url)
@@ -972,6 +1253,9 @@ def fetch_and_apply_remote_feed(
         hmac_key=hmac_key,
         pinned_pubkey_pem=pinned_pubkey_pem,
         require_signed=require_signed,
+        trusted_keys=trusted_keys,
+        revoked_key_ids=revoked_key_ids,
+        allow_legacy_no_expiry=allow_legacy_no_expiry,
     )
 
 
