@@ -27,7 +27,8 @@ def run_selftest() -> int:
 
     ranked = rank_all_curves()
     assert len(ranked) == 15, f"Expected 15 curves, got {len(ranked)}"
-    assert ranked[0].curve_name == "BN254" and ranked[0].risk_tier == "CRITICAL"
+    # Tiers exclude the HYPOTHETICAL r/3 term since v2.1.0, so BN254 ranks first at HIGH.
+    assert ranked[0].curve_name == "BN254" and ranked[0].risk_tier == "HIGH"
     assert ranked[-1].curve_name == "P-521" and ranked[-1].risk_tier == "INTERIM_STOPGAP"
 
     sims = run_math_simulations()

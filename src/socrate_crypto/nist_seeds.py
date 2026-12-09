@@ -1,13 +1,27 @@
-"""Bit-for-bit verification of the October 2026 NIST/ANSI X9.62 curve seed provenance.
+"""Bit-for-bit reproduction of the NIST / ANSI X9.62 prime-curve seeds from POSIX drand48.
 
-Reproduces the historical 1997-1998 POSIX `srand48()` / `drand48()` generation runs
-discovered by Anthropic's Frontier Red Team (Oct 15-16, 2026, claiming Filippo Valsorda's
-bounty) for all 10 published ANSI X9.62 / FIPS 186-2 prime curves, and independently checks
-the FIPS 186-4 / ANSI X9.62 SHA-1 derivation equation:
+For all 10 published ANSI X9.62 / FIPS 186-2 prime curves, a plain POSIX ``srand48(ts)``
+followed by ``drand48()`` calls, taking ``floor(drand48() * 256)`` per byte and 20 bytes per
+candidate, regenerates the published 160-bit seed exactly at candidate index ``idx``
+(stream offset ``20 * (idx - 1)``), for a 1997-1998 Unix timestamp ``ts``. The module also
+checks the FIPS 186-4 / ANSI X9.62 SHA-1 derivation equation ``b^2 * c == -27 (mod p)``.
 
-    b^2 * c == -27 (mod p)
+Epistemic tag: VERIFIED_MATH (deterministic, bit-for-bit reproducible; re-checked by an
+independent naive drand48 implementation without jump-ahead in
+tests/test_validation_math_seeds.py).
 
-Epistemic Tag: VERIFIED_MATH (100% deterministic, bit-for-bit reproducible).
+Interpretation (what this does and does not show): the seeds are reproducible as
+srand48(ts)/drand48 outputs. Even with any 32-bit timestamp and up to 2^13 candidates per
+run, the search space is at most 2^45 against a 160-bit seed, so a chance match has
+probability at most 2^-115 per curve. This strongly limits seed-manipulation freedom, but it
+does not by itself exclude a choice among runs or of the acceptance criteria applied to the
+candidates. It is not a proof that no curve was chosen with hidden structure.
+
+Attribution: the repository attributes the October 2026 discovery to Anthropic's Frontier Red
+Team (15-16 Oct 2026, in connection with a public bounty by Filippo Valsorda). That
+attribution is unverifiable from public sources at time of review, and the repository holds
+no primary source for it (EXTERNAL_CLAIM_UNVERIFIED). The reproduction above does not depend
+on who found it.
 """
 
 from __future__ import annotations
@@ -22,6 +36,22 @@ LCG_MULTIPLIER = 0x5DEECE66D
 LCG_INCREMENT = 0xB
 LCG_MASK = (1 << 48) - 1
 SRAND48_LOW16 = 0x330E
+
+#: Search-space bound used for the chance-match estimate: any 32-bit timestamp times up to
+#: 2^13 candidates per run (the largest published index is 7026 < 2^13).
+SEARCH_SPACE_LOG2 = 32 + 13
+SEED_BITS = 160
+CHANCE_MATCH_LOG2_PER_CURVE = SEARCH_SPACE_LOG2 - SEED_BITS  # -115
+
+PROVENANCE_INTERPRETATION = (
+    "Seeds are reproducible as srand48(ts)/drand48 outputs (chance-match probability < 2^-115 per curve); "
+    "this strongly limits seed-manipulation freedom but does not by itself exclude choice of run or "
+    "acceptance criteria."
+)
+DISCOVERY_ATTRIBUTION_STATUS = (
+    "EXTERNAL_CLAIM_UNVERIFIED: discovery attribution is unverifiable from public sources at time of review; "
+    "the repository holds no primary source."
+)
 
 
 @dataclass(frozen=True)
@@ -243,8 +273,16 @@ def verify_all_nist_seeds() -> List[SeedVerificationResult]:
 def summary_dict() -> Dict[str, object]:
     """Return a JSON-serializable summary of all seed provenance checks."""
     results = verify_all_nist_seeds()
+    max_idx = max(r.candidate_index_1based for r in results)
     return {
         "epistemic_tag": "VERIFIED_MATH",
+        "interpretation": PROVENANCE_INTERPRETATION,
+        "chance_match_log2_per_curve": CHANCE_MATCH_LOG2_PER_CURVE,
+        "search_space_log2": SEARCH_SPACE_LOG2,
+        "max_candidate_index": max_idx,
+        "max_candidate_index_within_bound": max_idx < 2 ** (SEARCH_SPACE_LOG2 - 32),
+        "discovery_attribution": DISCOVERY_ATTRIBUTION_STATUS,
+        "sources": ["X9.62-SEED-SHA1", "SEED-DISCOVERY-ATTRIBUTION"],
         "total_curves": len(results),
         "all_seeds_matched": all(r.seed_exact_match for r in results),
         "all_fips_sha1_verified": all(r.fips_sha1_b_equation_valid for r in results),

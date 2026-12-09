@@ -14,6 +14,9 @@
      we prove:
          X^k ≡ x^k (mod p)
      showing the Euler/Legendre power agrees on Jacobian X without inverting Z.
+     This is the one-line algebraic identity behind inversion-free output
+     compression. It is not a verification of the resource estimates of
+     ePrint 2026/280 (a preprint, unverifiable from public sources at time of review).
   2. `semaev_s3_sym_12` and `semaev_s3_sym_23` (constructive, no Classical.choice):
      Full S_3 permutation symmetry of Semaev's 3rd summation polynomial over Int,
      plus concrete verified F_251 curve-root evaluation (`semaev_s3_f251_concrete_root`).

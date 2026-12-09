@@ -85,13 +85,14 @@ from .tls_pki_auditor import audit_config_directory, audit_pem_chain
 
 
 def run_math_simulations() -> dict:
-    """Execute all peer-reviewed mathematical verifications and scaling models."""
+    """Run the toy identity checks (VERIFIED_MATH) and the tagged scaling models."""
     legendre_check = verify_legendre_compression_invariant(p=1009, a=0, b=7)
     semaev_check = simulate_semaev_s3_toy_curve(p=251, a=0, b=7, factor_base_size=16)
     grobner_comparison = {
         "prime_field_256_m3": grobner_basis_pdp_scaling(field_bits=256, m_arity=3, extension_degree_d=1),
         "prime_field_384_m3": grobner_basis_pdp_scaling(field_bits=384, m_arity=3, extension_degree_d=1),
-        "binary_extension_233_m3": grobner_basis_pdp_scaling(field_bits=233, m_arity=3, extension_degree_d=8),
+        # 233 is prime, so the only descent is to F_2 (d = 233); d must divide the extension degree.
+        "binary_extension_233_m3": grobner_basis_pdp_scaling(field_bits=233, m_arity=3, extension_degree_d=233),
     }
     regev_profiles = [
         asdict(estimate_regev_curve_extension(CURVE_CATALOG[name]))
@@ -161,6 +162,8 @@ def generate_full_reports(out_dir: Path) -> None:
             f"- Curves verified: **{seeds['total_curves']} / {seeds['total_curves']}**",
             f"- Exact POSIX `srand48`/`drand48` seed match: **{seeds['all_seeds_matched']}**",
             f"- Exact FIPS 186-4 / X9.62 SHA-1 `b^2 * c == -27 (mod p)` verified: **{seeds['all_fips_sha1_verified']}**",
+            f"- Interpretation: {seeds['interpretation']}",
+            f"- Discovery attribution: {seeds['discovery_attribution']}",
             "",
             "| Curve | Unix Timestamp | UTC Time | Candidate # | Reproduced 160-bit Seed | Match | SHA-1→b |",
             "| :--- | ---: | :--- | ---: | :--- | :---: | :---: |",
@@ -176,21 +179,24 @@ def generate_full_reports(out_dir: Path) -> None:
     md_lines.extend(
         [
             "",
-            "## 3. Executable Peer-Reviewed Mathematical Mechanism Verifications",
+            "## 3. Toy Identity Checks and Tagged Scaling Models",
             "",
-            "### 3.1 Chevignard, Fouque & Schrottenloher (`ePrint 2026/280`) — Inversion-Free Legendre Compression",
+            "### 3.1 Legendre-Symbol Identity Behind Inversion-Free Output Compression (`VERIFIED_MATH`, toy curve)",
+            "- Scope: checks the one-line identity `(X/p) = (x/p)` for Jacobian `X = x*Z^2`; this is **not** a verification of `ePrint 2026/280` (`PREPRINT`, unverifiable from public sources at time of review).",
             f"- Curve tested: `{leg['curve']}`, generator `{leg['generator']}`",
-            f"- Subgroup points walked with **0 modular inversions** (Jacobian coordinates): **{leg['subgroup_points_checked']}**",
+            f"- Subgroup points walked: **{leg['subgroup_points_checked']}**; inversions counted in the Jacobian walk: **{leg['inversions_used_in_jacobian_walk']}** (plus {leg['inversions_used_for_affine_reference']} for the affine reference values)",
             f"- Legendre symbol mismatches `(X/p) != (x_affine/p)`: **{leg['legendre_mismatches']}** (`invariant_holds_100_pct = {leg['invariant_holds_100_pct']}`)",
             "",
-            "### 3.2 Semaev Summation Polynomial `S_3(x1, x2, x3)` & Gröbner-Basis PDP Scaling",
+            "### 3.2 Semaev Summation Polynomial `S_3(x1, x2, x3)` (`VERIFIED_MATH`) & Gröbner-Basis PDP Sketch (`HYPOTHETICAL`)",
             f"- Toy curve tested: `{sem['toy_curve']}` (order {sem['curve_order_incl_infinity']}, factor base |F|={sem['factor_base_size']})",
             f"- Target multiples decomposed via `S_3(x1, x2, x(R)) == 0 (mod p)`: **{sem['s3_decompositions_found']}** / {sem['targets_tested']} tested; group-law verified: **{sem['s3_group_law_verified']}** ({sem['identity_accuracy_pct']:.1f}%)",
-            f"- Macaulay / Gröbner scaling (`m=3`): prime 256-bit `{gb_p256['regime']}` (~`2^{gb_p256['estimated_total_log2']}`) vs. binary extension 233-bit `{gb_b233['regime']}` (~`2^{gb_b233['estimated_total_log2']}`).",
+            f"- Macaulay / Gröbner sketch (`m=3`, `HYPOTHETICAL` d_reg and barrier terms): prime 256-bit `{gb_p256['regime']}` (~`2^{gb_p256['estimated_total_log2']}`) vs. binary extension 233-bit `{gb_b233['regime']}` (~`2^{gb_b233['estimated_total_log2']}`).",
             "",
-            "### 3.3 Regev (2023) / Ekerå–Gärtner (2024) Multi-Dimensional Quantum-Classical Curve Extensions",
+            "### 3.3 Regev-Style Profile for Curves (`HYPOTHETICAL`)",
             "",
-            "| Curve | Parallel Runs `d` | Lattice Dim `d+1` | Est. Depth Speedup vs Shor | Small-Coeff Advantage |",
+            "No paper gives a Regev-type depth speedup for ECDLP. `d` reuses Regev's factoring parameterisation (`EXTRAPOLATED`); the depth figure uses unsourced constants (`HYPOTHETICAL`).",
+            "",
+            "| Curve | Parallel Runs `d` (EXTRAPOLATED) | Lattice Dim `d+1` | Depth Factor vs Shor (HYPOTHETICAL) | Small-Coeff Advantage (HYPOTHETICAL) |",
             "| :--- | ---: | ---: | ---: | :---: |",
         ]
     )

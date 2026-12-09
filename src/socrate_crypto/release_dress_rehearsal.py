@@ -97,7 +97,7 @@ def run_v1_dress_rehearsal(
     p2_ok = bool(len(ranked) == 15 and ranked[0].curve_name == "BN254" and len(ai_eval) == 16 and rh_zero)
     pillars.append({
         "pillar": "2_curve_risk_and_ai_math",
-        "epistemic_tag": "PEER_REVIEWED",
+        "epistemic_tag": "MODEL_OUTPUT (hand-weighted)",
         "passed": p2_ok,
         "summary": f"15 curves ranked (#1 {ranked[0].curve_name}), 16 algos audited (RH/GRH direct break=0.0)",
     })
