@@ -219,6 +219,66 @@ spec:
                   number: 8080
 """
 
+TRAEFIK_P384_TLS13_YAML = """# Plan B [P0.1] — Traefik v3.4+ (Go 1.24+) Hardened TLS 1.3 + P-384 / RFC 10024 Hybrid Dynamic Config
+# Drop into Traefik's dynamic file provider directory (`/etc/traefik/dynamic/tls13_p384.yaml`).
+# Notes:
+#   - `X25519MLKEM768` in `curvePreferences` requires Traefik v3.4+ (built with Go 1.24+).
+#   - Attach `planb-hsts@file` to your HTTPS routers/entrypoints and set ACME `keyType: EC384`
+#     in Traefik static config for Chrome 164 (Mar 15, 2027) compliance.
+tls:
+  options:
+    default:
+      minVersion: VersionTLS13
+      sniStrict: true
+      curvePreferences:
+        - X25519MLKEM768
+        - CurveP384
+        - CurveP521
+
+http:
+  middlewares:
+    planb-hsts:
+      headers:
+        stsSeconds: 63072000
+        stsIncludeSubdomains: true
+        stsPreload: true
+        forceSTSHeader: true
+"""
+
+AWS_ALB_TLS13_PQ_POLICY_TF = """# Plan B [P0.1] — Terraform AWS ALB Hardened TLS 1.3 + Validated ACM P-384 Certificate
+# Complies with NSA PP-26-4956 Action 2 (TLS 1.3-only) & Chrome 164 (Mar 15, 2027 P-256 CA cutoff).
+# Classical TLS 1.3 interim policy: `ELBSecurityPolicy-TLS13-1-3-FIPS-2023-04`.
+# Post-Quantum hybrid TLS 1.3 policy (recommended in supported AWS regions): `ELBSecurityPolicy-TLS13-1-3-PQ-2025-09`.
+
+resource "aws_acm_certificate" "planb_p384" {
+  domain_name       = "app.example.com"
+  validation_method = "DNS"
+  key_algorithm     = "EC_secp384r1"
+
+  lifecycle {
+    create_before_destroy = true
+  }
+}
+
+resource "aws_acm_certificate_validation" "planb_p384" {
+  certificate_arn         = aws_acm_certificate.planb_p384.arn
+  validation_record_fqdns = [for record in aws_route53_record.planb_p384_validation : record.fqdn]
+}
+
+resource "aws_lb_listener" "https_tls13_only" {
+  load_balancer_arn = aws_lb.app.arn
+  port              = 443
+  protocol          = "HTTPS"
+  ssl_policy        = "ELBSecurityPolicy-TLS13-1-3-PQ-2025-09"
+  certificate_arn   = aws_acm_certificate_validation.planb_p384.certificate_arn
+
+  default_action {
+    type             = "forward"
+    target_group_arn = aws_lb_target_group.app.arn
+  }
+}
+"""
+
 # ---------------------------------------------------------------------------
 # Workstream B2 [P0]: EIP-2537 BLS12-381 (gnark) & Hash-Based STARK Adapter
 # ---------------------------------------------------------------------------
@@ -751,6 +811,8 @@ def generate_industry_plan_b_kit(out_dir: Path) -> Dict[str, Any]:
         "b1_webpki_proxies/envoy_p384_tls13.yaml": ENVOY_P384_TLS13_YAML,
         "b1_webpki_proxies/apache_p384_tls13.conf": APACHE_P384_TLS13_CONF,
         "b1_webpki_proxies/k8s_ingress_p384_tls13.yaml": K8S_INGRESS_P384_TLS13_YAML,
+        "b1_webpki_proxies/traefik_p384_tls13.yaml": TRAEFIK_P384_TLS13_YAML,
+        "b1_webpki_proxies/aws_alb_tls13_pq_policy.tf": AWS_ALB_TLS13_PQ_POLICY_TF,
         "b2_bn254_zk/gnark_bls12_381_migration.go": GNARK_BLS12_381_MIGRATION_GO,
         "b2_bn254_zk/StarkBridgeSettlementAdapter.sol": STARK_VERIFIER_BRIDGE_ADAPTER_SOL,
         "b3_vpn_ipsec/libreswan_rfc8784_ppk.conf": LIBRESWAN_RFC8784_PPK_CONF,
@@ -775,7 +837,7 @@ def generate_industry_plan_b_kit(out_dir: Path) -> Dict[str, Any]:
         "scope": "Plan B General Industry Quick-Win Non-PQC & Hybrid Protection Suite (Workstreams B1-B5)",
         "epistemic_basis": "OFFICIAL_POLICY (Chrome 164 Mar 15 2027, NSA PP-26-4956, NIST IR 8547, RFC 8784, RFC 10024, EIP-2537)",
         "workstreams": {
-            "B1_P0_WebPKI_Proxies": ["Caddy", "HAProxy", "Envoy", "Apache HTTPD", "Kubernetes ingress-nginx ConfigMap + cert-manager"],
+            "B1_P0_WebPKI_Proxies": ["Caddy", "HAProxy", "Envoy", "Apache HTTPD", "Kubernetes ingress-nginx ConfigMap + cert-manager", "Traefik v3", "AWS ALB Terraform TLS 1.3 + ACM P-384"],
             "B2_P0_BN254_ZK": ["gnark BLS12-381 EIP-2537", "Hash-Based STARK Settlement Adapter"],
             "B3_P1_VPN_IPsec": ["Libreswan RFC 8784 Mandatory PPK", "WireGuard Coordinated PSK Rotator"],
             "B4_P1_SSH_JWT_SupplyChain": ["Python HS384/HS512/ES384 Guard", "Node.js HS384/HS512/ES384 Guard", "step-ssh P-384 CA", "Cosign Fail-Closed Dual-Sign Workflow"],
@@ -800,6 +862,14 @@ _HAPROXY_MIN_VER_RE = re.compile(r"\bssl-min-ver\s+\S+", re.IGNORECASE)
 _IKE_DIRECTIVE_RE = re.compile(r"^(\s*(?:ike|esp|proposals|esp_proposals|ssl_dhparam|ssl_ecdh_curve)\s*[=:]?\s*)(.+)$", re.IGNORECASE)
 _SSH_ALG_DIRECTIVE_RE = re.compile(
     r"^(\s*(?:HostKeyAlgorithms|PubkeyAcceptedAlgorithms|PubkeyAcceptedKeyTypes|CASignatureAlgorithms)\s+)(.+)$",
+    re.IGNORECASE,
+)
+_TRAEFIK_MIN_VER_RE = re.compile(
+    r"^(\s*minVersion\s*[:=]\s*)(['\"]?)(VersionTLS1[012])(\2,?\s*)$",
+    re.IGNORECASE,
+)
+_AWS_ALB_SSL_POLICY_RE = re.compile(
+    r"^(\s*ssl_policy\s*=\s*)(['\"])(ELBSecurityPolicy-(?:201[1-6]-\d{2}|FS-2018-06|(?:TLS|FS)-1-[012]-[A-Za-z0-9-]+|TLS13-1-[012]-[A-Za-z0-9-]+))(\2,?\s*)$",
     re.IGNORECASE,
 )
 
@@ -829,16 +899,32 @@ _RULE_TO_WORKSTREAM: Dict[str, Tuple[str, str, str]] = {
 
 
 def _split_line_and_comment(raw_line: str) -> Tuple[str, str, str]:
-    """Split a line into `(code_part, comment_part, eol)` preserving inline `#` comments and CRLF/LF."""
+    """Split a line into `(code_part, comment_part, eol)` preserving inline `#` or HCL `//` comments outside quotes and CRLF/LF."""
     if raw_line.endswith("\r\n"):
         body, eol = raw_line[:-2], "\r\n"
     elif raw_line.endswith("\n"):
         body, eol = raw_line[:-1], "\n"
     else:
         body, eol = raw_line, ""
-    if "#" in body:
-        idx = body.index("#")
-        return body[:idx], body[idx:], eol
+    in_single = False
+    in_double = False
+    escaped = False
+    for i, ch in enumerate(body):
+        if escaped:
+            escaped = False
+            continue
+        if ch == "\\" and (in_single or in_double):
+            escaped = True
+            continue
+        if ch == "'" and not in_double:
+            in_single = not in_single
+        elif ch == '"' and not in_single:
+            in_double = not in_double
+        elif not in_single and not in_double:
+            if ch == "#":
+                return body[:i], body[i:], eol
+            if ch == "/" and i + 1 < len(body) and body[i + 1] == "/" and (i == 0 or body[i - 1] != ":"):
+                return body[:i], body[i:], eol
     return body, "", eol
 
 
@@ -917,6 +1003,23 @@ def _rewrite_config_line_safely(raw_line: str) -> Tuple[str, List[str]]:
             if changed_ssh:
                 updated = f"{m.group(1)}{prefix_op}{','.join(new_tokens)}"
                 notes.append("Replace deprecated ssh-rsa/ssh-dss with deduplicated ecdsa-sha2-nistp384")
+
+    # 7. Traefik v3 YAML/TOML minVersion: VersionTLS10/11/12 -> VersionTLS13 (preserves quotes, commas, comments)
+    m = _TRAEFIK_MIN_VER_RE.match(updated)
+    if m:
+        updated = f"{m.group(1)}{m.group(2)}VersionTLS13{m.group(4)}"
+        notes.append("Enforce Traefik TLS 1.3 minimum (VersionTLS13)")
+
+    # 8. Terraform AWS ALB ssl_policy: preserve PQ if already PQ (-PQ -> TLS13-1-3-PQ-2025-09), else FIPS-2023-04!
+    m = _AWS_ALB_SSL_POLICY_RE.match(updated)
+    if m:
+        target_policy = (
+            "ELBSecurityPolicy-TLS13-1-3-PQ-2025-09"
+            if "-pq" in m.group(3).lower()
+            else "ELBSecurityPolicy-TLS13-1-3-FIPS-2023-04"
+        )
+        updated = f"{m.group(1)}{m.group(2)}{target_policy}{m.group(4)}"
+        notes.append(f"Upgrade AWS ALB ssl_policy to TLS 1.3-only ({target_policy})")
 
     return f"{updated}{trail_ws}{comment}{eol}", notes
 
@@ -1059,7 +1162,7 @@ def generate_industry_remediation_plan(
 
     # Generate safe dry-run unified diffs on scannable config files (never mutating disk!)
     ignore_dirs = {".git", ".venv", "__pycache__", "node_modules", "target", ".pytest_cache"}
-    config_exts = {".conf", ".cfg", ".cnf", ".ini", ".yaml", ".yml", ".toml", ".caddyfile", ".nginx"}
+    config_exts = {".conf", ".cfg", ".cnf", ".ini", ".yaml", ".yml", ".toml", ".tf", ".caddyfile", ".nginx"}
     config_names = {"caddyfile", "sshd_config", "ssh_config"}
     root_resolved = target_dir.resolve()
     dry_run_diffs: List[Dict[str, Any]] = []

@@ -149,6 +149,8 @@ STANDARD_ALGORITHM_CATALOG: Tuple[StandardAlgorithmMatch, ...] = (
         patch_kit_artifacts=(
             "patches/industry_plan_b/b1_webpki_proxies/haproxy_p384_tls13.cfg",
             "patches/industry_plan_b/b1_webpki_proxies/k8s_ingress_p384_tls13.yaml",
+            "patches/industry_plan_b/b1_webpki_proxies/traefik_p384_tls13.yaml",
+            "patches/industry_plan_b/b1_webpki_proxies/aws_alb_tls13_pq_policy.tf",
             "patches/wave3/runux_kernel/src/bin/runux_crypto_fw.rs",
         ),
         rationale="TLS <= 1.2 blocks RFC 10024 PQ/T hybrid key agreement and exposes legacy cipher-suite downgrade surfaces.",

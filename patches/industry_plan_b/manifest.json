@@ -8,7 +8,9 @@
       "HAProxy",
       "Envoy",
       "Apache HTTPD",
-      "Kubernetes ingress-nginx ConfigMap + cert-manager"
+      "Kubernetes ingress-nginx ConfigMap + cert-manager",
+      "Traefik v3",
+      "AWS ALB Terraform TLS 1.3 + ACM P-384"
     ],
     "B2_P0_BN254_ZK": [
       "gnark BLS12-381 EIP-2537",
@@ -28,13 +30,15 @@
       "Offline Custody Sweep & Safe/EIP-7702 Planner (CLI industry-plan)"
     ]
   },
-  "file_count": 13,
+  "file_count": 15,
   "files": [
     "b1_webpki_proxies/Caddyfile.p384_tls13",
     "b1_webpki_proxies/apache_p384_tls13.conf",
+    "b1_webpki_proxies/aws_alb_tls13_pq_policy.tf",
     "b1_webpki_proxies/envoy_p384_tls13.yaml",
     "b1_webpki_proxies/haproxy_p384_tls13.cfg",
     "b1_webpki_proxies/k8s_ingress_p384_tls13.yaml",
+    "b1_webpki_proxies/traefik_p384_tls13.yaml",
     "b2_bn254_zk/StarkBridgeSettlementAdapter.sol",
     "b2_bn254_zk/gnark_bls12_381_migration.go",
     "b3_vpn_ipsec/libreswan_rfc8784_ppk.conf",

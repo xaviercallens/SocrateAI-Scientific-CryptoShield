@@ -1,8 +1,8 @@
 {
   "schema_version": "1.0",
   "feed_id": "socrateai-cryptoshield-community-feed",
-  "sequence_number": 2026120801,
-  "published_utc": "2026-12-08T21:10:00Z",
+  "sequence_number": 2026120901,
+  "published_utc": "2026-12-09T07:05:00Z",
   "publisher": "SocrateAI-Scientific-CryptoShield (Open Source)",
   "description": "Continuously updatable cryptographic risk, leak, AI-cryptanalysis, and wire-attack feed for small businesses and open-source projects. Epistemically separated.",
   "entries": [
@@ -221,7 +221,30 @@
         "NIST SP 800-38D",
         "NSA CNSA 2.0"
       ]
+    },
+    {
+      "id": "CS-AI-2026-011",
+      "category": "AI_MATH_DISCOVERY",
+      "epistemic_tier": "HYPOTHETICAL_STRESS_TEST",
+      "severity": "HIGH",
+      "plan_b_workstream": "B1",
+      "title": "Preprint Watch: Quantum ECDLP Circuit Refinements on 256-Bit Curves (IACR ePrint 2026/1916)",
+      "summary": "Unrefereed IACR ePrint 2026/1916 preprint (IonQ authors) investigates further spacetime and physical-qubit optimizations for Shor's algorithm on 256-bit curves (P-256, secp256k1). Tracked as a preprint watch alongside peer-reviewed ePrint 2026/280 and arXiv:2603.28846.",
+      "affected_standards": [
+        "NIST-P256",
+        "secp256k1"
+      ],
+      "firewall_drop_reasons": [
+        "ForbiddenLegacyGroup",
+        "DisallowedGroupOrMissingAllowlist"
+      ],
+      "recommended_action": "Upgrade Traefik v3.4+/AWS ALB/Nginx/Caddy to TLS 1.3-only: use ELBSecurityPolicy-TLS13-1-3-FIPS-2023-04 for classical P-384 interim or ELBSecurityPolicy-TLS13-1-3-PQ-2025-09 for RFC 10024 PQ hybrid protection, and eliminate secp256k1 key reuse.",
+      "references": [
+        "IACR ePrint 2026/1916 (Preprint)",
+        "IETF RFC 10024",
+        "NIST IR 8547"
+      ]
     }
   ],
-  "feed_sha256": "e49ae612567d35faebbdf8cf6361346ac0411721979dd4bbe91516a7b8eb5ff8"
+  "feed_sha256": "ce50c71cfe3a847069b2f08b28564df5dda79e06677b125c822fb65acbb69674"
 }

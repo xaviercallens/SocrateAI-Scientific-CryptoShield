@@ -1,7 +1,7 @@
 {
   "release": "v1.0.0",
   "suite": "SocrateAI-Scientific-CryptoShield-v1.0.0-Dress-Rehearsal",
-  "generated_utc": "2026-12-08T17:59:47Z",
+  "generated_utc": "2026-12-09T07:01:48Z",
   "verdict": "PASS",
   "pillars_total": 8,
   "pillars_passed": 8,
@@ -68,7 +68,7 @@
     "patches/wave3/runux_kernel/src/bin/runux_crypto_fw.rs": "5cbb87460825b1718ca5d3bb1350a9e38cab47972914b2d772db171905076bd2",
     "sdk/rust_embed_example/src/main.rs": "7d1ec922d06240d782743ccb4efaf2d5696bb14bf1827ff14fd1b7079c06f569",
     "sdk/github-action/cryptoshield-gate-template.yml": "e7de3e4edfdd15a565efb33f1eaf1b211c7eabc947e2d7f215e584c4bbbaf74c",
-    "sdk/docker/Dockerfile.runux-crypto-fw": "3b9008021708c488c371c66af4658eccc43d14bc374c5fb28d34fc2925a6e7dc",
+    "sdk/docker/Dockerfile.runux-crypto-fw": "0c4c6d07beb75e6817a16a2e0cdc15d4b0289dd555cc02d21d071ddaaf87bef5",
     "sdk/docker/docker-compose.quickstart.yml": "4289ed276993402ac9ab276361587d0545a79e363520ae6ad42f65c36f563f7f",
     "examples/community_quickstart_demo.py": "4b1d660a64031d16df455e29baa8ab73ee2c0f08265d46390e5188eeee9b3c0e",
     "deliverables/v1.0.0/SocrateAI_CryptoShield_v1.0.0_Global_Whitepaper.md": "7d105c7d533c698cf7e8875d9331301c305a95b9d81443de6833984905fc0ac7",
@@ -76,5 +76,5 @@
     "scripts/backup_fast_restart.sh": "08f7a72407d7f2dad60401da4c8275492fa231ea1cafbf6f6dce2600d36eef02",
     "scripts/restore_fast_restart.sh": "d52a34e4c504a03ca1b3124b6b729658818faa413483d3ef00166a44f0c1d173"
   },
-  "evidence_bundle_sha256": "46124582562ed801a0f2c54b68a74864edc3e638a16fee9cc76a6d98b949b752"
+  "evidence_bundle_sha256": "add3eaaf68e2be1b19b7bdb005d2c1fad4fc0c2b9f9fefe77314792e6ce9f083"
 }

@@ -1,0 +1,24 @@
+# Plan B [P0.1] — Traefik v3.4+ (Go 1.24+) Hardened TLS 1.3 + P-384 / RFC 10024 Hybrid Dynamic Config
+# Drop into Traefik's dynamic file provider directory (`/etc/traefik/dynamic/tls13_p384.yaml`).
+# Notes:
+#   - `X25519MLKEM768` in `curvePreferences` requires Traefik v3.4+ (built with Go 1.24+).
+#   - Attach `planb-hsts@file` to your HTTPS routers/entrypoints and set ACME `keyType: EC384`
+#     in Traefik static config for Chrome 164 (Mar 15, 2027) compliance.
+tls:
+  options:
+    default:
+      minVersion: VersionTLS13
+      sniStrict: true
+      curvePreferences:
+        - X25519MLKEM768
+        - CurveP384
+        - CurveP521
+
+http:
+  middlewares:
+    planb-hsts:
+      headers:
+        stsSeconds: 63072000
+        stsIncludeSubdomains: true
+        stsPreload: true
+        forceSTSHeader: true

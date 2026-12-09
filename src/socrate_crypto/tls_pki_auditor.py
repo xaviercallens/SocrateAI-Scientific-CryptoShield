@@ -61,8 +61,8 @@ CONFIG_AUDIT_RULES: Sequence[Tuple[str, str, str, str, str, str]] = (
         "ecc-p256-standalone",
         "HIGH",
         "NSA PP-26-4956 / Chrome 164 (Mar 15, 2027)",
-        r"\b(?:prime256v1|secp256r1|nistp256|p-?256|ecp256|es256|brainpoolp256[rt]1|1\.2\.840\.10045\.3\.1\.7)\b",
-        "256-bit elliptic curve (P-256/BrainpoolP256) referenced; excluded by NSA PP-26-4956 & Chrome 164 CA policy.",
+        r"\b(?:prime256v1|secp256r1|nistp256|p-?256|ecp256|es256|curvep256|ec256|ec_prime256v1|ec_secp256r1|brainpoolp256[rt]1|1\.2\.840\.10045\.3\.1\.7)\b",
+        "256-bit elliptic curve (P-256/BrainpoolP256/CurveP256/EC_prime256v1) referenced; excluded by NSA PP-26-4956 & Chrome 164 CA policy.",
         "Replace CA keys with P-384 / RSA-3072+ before Mar 15, 2027; adopt RFC 10024 hybrids and ML-DSA-87.",
     ),
     (
@@ -109,9 +109,9 @@ CONFIG_AUDIT_RULES: Sequence[Tuple[str, str, str, str, str, str]] = (
         "tls-legacy-protocol",
         "HIGH",
         "NSA PP-26-4956 Action 2",
-        r"\b(?:tlsv1\.[012](?!\d)|tlsv1(?!\.\d)|sslv[23]|protocol_tlsv1(?:_[12])?)\b",
-        "Legacy TLS/SSL protocol (< TLS 1.3) configured; blocks RFC 10024 PQ hybrid key agreement.",
-        "Enforce TLS 1.3 minimum with `secp384r1` interim or `X25519MLKEM768` / `SecP384r1MLKEM1024`.",
+        r"\b(?:tlsv1\.[012](?!\d)|tlsv1(?!\.\d)|sslv[23]|protocol_tlsv1(?:_[12])?|VersionTLS1[012]|ELBSecurityPolicy-(?:201[1-6]-\d{2}|FS-2018-06|(?:TLS|FS)-1-[012]-[A-Za-z0-9-]+|TLS13-1-[012]-[A-Za-z0-9-]+))\b",
+        "Legacy TLS/SSL protocol (< TLS 1.3, Traefik VersionTLS10-12, or AWS ALB TLS<=1.2 policy) configured; blocks RFC 10024 PQ hybrid key agreement.",
+        "Enforce TLS 1.3 minimum (`VersionTLS13`, `ELBSecurityPolicy-TLS13-1-3-FIPS-2023-04` interim or `ELBSecurityPolicy-TLS13-1-3-PQ-2025-09` PQ hybrid).",
     ),
     (
         "crypto-weak-hash",

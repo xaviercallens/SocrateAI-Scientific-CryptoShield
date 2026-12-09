@@ -1497,7 +1497,9 @@ class TestIndustryPlanBSolution(unittest.TestCase):
         with tempfile.TemporaryDirectory() as td:
             out = Path(td) / "plan_b"
             manifest = generate_industry_plan_b_kit(out)
-            self.assertEqual(manifest["file_count"], 13)
+            self.assertEqual(manifest["file_count"], 15)
+            self.assertTrue((out / "b1_webpki_proxies/traefik_p384_tls13.yaml").is_file())
+            self.assertTrue((out / "b1_webpki_proxies/aws_alb_tls13_pq_policy.tf").is_file())
 
             # L1: Plan B kit passes SocrateAI's OWN config & BN254 self-audit cleanly!
             # (Only expected interim finding is ecc-bls12-381-pairing inside the explicit BLS12-381 EIP-2537 migration template.)
@@ -1630,6 +1632,30 @@ class TestIndustryPlanBSolution(unittest.TestCase):
                 "    ssl-default-bind-options ssl-min-ver TLSv1.2 prefer-client-ciphers # keep me\r\n",
                 encoding="utf-8",
             )
+            (app / "traefik.yaml").write_text(
+                "tls:\n  options:\n    default:\n      minVersion: VersionTLS12 # legacy traefik\n"
+                "      curvePreferences:\n        - CurveP256\n",
+                encoding="utf-8",
+            )
+            (app / "traefik.toml").write_text(
+                'minVersion = "VersionTLS12"\nkeyType = "EC256"\n',
+                encoding="utf-8",
+            )
+            (app / "alb.tf").write_text(
+                'resource "aws_acm_certificate" "bad" {\n'
+                '  key_algorithm = "EC_prime256v1"\n'
+                '}\n'
+                'resource "aws_lb_listener" "https" {\n'
+                '  ssl_policy = "ELBSecurityPolicy-FS-2018-06" // legacy aws hcl comment\n'
+                '}\n'
+                'resource "aws_lb_listener" "https_pq_12" {\n'
+                '  ssl_policy = "ELBSecurityPolicy-TLS13-1-2-PQ-2025-09"\n'
+                '}\n'
+                'resource "aws_lb_listener" "https_ok" {\n'
+                '  ssl_policy = "ELBSecurityPolicy-TLS13-1-3-FIPS-2023-04"\n'
+                '}\n',
+                encoding="utf-8",
+            )
             (app / "Bridge.sol").write_text(
                 "contract B { function v() external view { assembly { pop(staticcall(sub(gas(), 2000), 8, 0, 0, 0, 0x20)) } } }\n",
                 encoding="utf-8",
@@ -1648,6 +1674,17 @@ class TestIndustryPlanBSolution(unittest.TestCase):
             # Negated -ssh-rsa untouched; PubkeyAcceptedAlgorithms deduplicated & inline comment preserved!
             self.assertNotIn("-ecdsa-sha2-nistp384", diffs_by_file["sshd_config"])
             self.assertIn("+PubkeyAcceptedAlgorithms ecdsa-sha2-nistp384 # legacy", diffs_by_file["sshd_config"])
+            self.assertIn("+      minVersion: VersionTLS13 # legacy traefik", diffs_by_file["traefik.yaml"])
+            self.assertIn('+minVersion = "VersionTLS13"', diffs_by_file["traefik.toml"])
+            # MEDIUM-1 (// HCL comment) + HIGH-2 (FS-2018-06) + HIGH-3 (PQ-2025-09 preserved, never downgraded!)
+            self.assertIn('+  ssl_policy = "ELBSecurityPolicy-TLS13-1-3-FIPS-2023-04" // legacy aws hcl comment', diffs_by_file["alb.tf"])
+            self.assertIn('+  ssl_policy = "ELBSecurityPolicy-TLS13-1-3-PQ-2025-09"', diffs_by_file["alb.tf"])
+            # Compliant AWS TLS 1.3 policy MUST NOT be modified!
+            self.assertNotIn('-  ssl_policy = "ELBSecurityPolicy-TLS13-1-3-FIPS-2023-04"', diffs_by_file["alb.tf"])
+            # HIGH-1: CurveP256, EC256 & EC_prime256v1 MUST all be caught by ecc-p256-standalone!
+            cfg_hits = audit_config_directory(app)["findings"]
+            p256_tokens = {f["matched_token"].lower() for f in cfg_hits if f["rule_id"] == "ecc-p256-standalone"}
+            self.assertTrue({"curvep256", "ec256", "ec_prime256v1"}.issubset(p256_tokens), f"Missing P-256 tokens: {p256_tokens}")
             # HAProxy preserves prefer-client-ciphers & inline comment
             self.assertIn("+    ssl-default-bind-options ssl-min-ver TLSv1.3 prefer-client-ciphers # keep me", diffs_by_file["haproxy.cfg"])
             self.assertEqual(plan["custody_migration_plan"]["exposed_accounts"], 1)
@@ -2027,7 +2064,8 @@ class TestShieldGuiAndThreatFeed(unittest.TestCase):
         # 1. Committed feeds/cryptoshield_threat_feed_v1.json MUST verify cleanly
         doc, summary = load_threat_feed(ROOT / "feeds/cryptoshield_threat_feed_v1.json")
         self.assertTrue(summary["verified"])
-        self.assertGreaterEqual(summary["entry_count"], 10)
+        self.assertGreaterEqual(summary["entry_count"], 11)
+        self.assertTrue(any(e["id"] == "CS-AI-2026-011" and e["epistemic_tier"] == "HYPOTHETICAL_STRESS_TEST" for e in doc["entries"]))
         self.assertIn("AI_MATH_DISCOVERY", summary["categories"])
         self.assertIn("LEAK_OR_BREACH", summary["categories"])
         self.assertIn("WIRE_ATTACK_SIGNATURE", summary["categories"])
