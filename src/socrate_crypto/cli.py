@@ -368,7 +368,11 @@ def main(argv: Optional[List[str]] = None) -> int:
     )
     p_feed.add_argument("--feed", type=Path, default=Path("feeds/cryptoshield_threat_feed_v1.json"), help="Active threat-feed JSON path.")
     p_feed.add_argument("--verify", action="store_true", help="Verify schema, SHA-256 digest, asymmetric signature & epistemic tags of --feed.")
-    p_feed.add_argument("--require-signed", action="store_true", help="Fail closed unless feed carries a valid pinned ECDSA-P384 signature or valid HMAC-SHA384.")
+    p_feed.add_argument("--require-signed", action="store_true", help="Kept for compatibility: a valid pinned ECDSA-P384 signature or HMAC-SHA384 is now required by default.")
+    p_feed.add_argument("--allow-unsigned", action="store_true", help="Lab use only: accept a feed that carries only a self-computed SHA-256 (no signature).")
+    p_feed.add_argument("--allow-legacy-no-expiry", action="store_true", help="Accept applying a feed that has no signed expires_utc (schema 1.0 feeds signed before expiry existed).")
+    p_feed.add_argument("--trusted-keys-file", type=Path, help="JSON object {key_id: P-384 public key PEM} replacing the built-in pinned feed key set.")
+    p_feed.add_argument("--revoked-key-id", action="append", default=[], help="Feed signer key id to reject (repeatable).")
     p_feed.add_argument("--apply", type=Path, help="Verify and atomically apply a local threat-feed JSON update onto --feed.")
     p_feed.add_argument("--fetch-url", help="Fetch an HTTPS threat-feed JSON (SSRF-hardened, no redirects) and apply onto --feed.")
     p_feed.add_argument("--export-default", type=Path, help="Write the built-in sealed default threat feed JSON to a file.")
@@ -405,7 +409,9 @@ def main(argv: Optional[List[str]] = None) -> int:
     p_crowd.add_argument("--aggregate", type=Path, help="Directory of community AttackReport JSON files to verify & quorum-aggregate.")
     p_crowd.add_argument("--into-feed", type=Path, default=Path("feeds/cryptoshield_threat_feed_v1.json"), help="Target threat feed JSON for --aggregate.")
     p_crowd.add_argument("--feed-hmac-env", help="Optional environment variable holding >=32-char HMAC-SHA384 feed verification/signing secret.")
-    p_crowd.add_argument("--min-quorum", type=int, default=2, help="Minimum distinct anonymous shields required to promote a crowd alert (default: 2).")
+    p_crowd.add_argument("--min-quorum", type=int, default=2, help="Minimum distinct GitHub submitters required to promote a crowd alert (default: 2).")
+    p_crowd.add_argument("--submitters-json", type=Path, help="JSON object {report file name: GitHub login of the PR author}, produced by the merge workflow from PR provenance.")
+    p_crowd.add_argument("--allow-unattributed-reports", action="store_true", help="Local single-operator use only: count self-chosen reporter_anon_id values towards quorum (NOT Sybil-resistant).")
     p_crowd.add_argument("--write-feed", action="store_true", help="Atomically write promoted quorum alerts into --into-feed.")
 
     args = parser.parse_args(argv)
@@ -636,6 +642,18 @@ def main(argv: Optional[List[str]] = None) -> int:
                 )
                 print(json.dumps({"exported": str(args.export_default), "sequence_number": doc["sequence_number"], "feed_sha256": doc["feed_sha256"]}, indent=2))
                 return 0
+            if args.allow_unsigned and args.require_signed:
+                raise ValueError("--allow-unsigned and --require-signed are mutually exclusive")
+            feed_require_signed = not bool(args.allow_unsigned)
+            feed_trusted_keys = None
+            if args.trusted_keys_file is not None:
+                feed_trusted_keys = strict_json_loads(
+                    read_regular_file_bounded(args.trusted_keys_file, 256 * 1024).decode("utf-8")
+                )
+                if not isinstance(feed_trusted_keys, dict) or not all(
+                    isinstance(k, str) and isinstance(v, str) for k, v in feed_trusted_keys.items()
+                ):
+                    raise ValueError("--trusted-keys-file must hold a JSON object {key_id: PEM}")
             if args.apply is not None:
                 raw_bytes = read_regular_file_bounded(args.apply, MAX_FEED_BYTES)
                 incoming = strict_json_loads(raw_bytes.decode("utf-8"))
@@ -643,7 +661,10 @@ def main(argv: Optional[List[str]] = None) -> int:
                     incoming,
                     args.feed,
                     hmac_key=hmac_buf,
-                    require_signed=bool(args.require_signed),
+                    require_signed=feed_require_signed,
+                    trusted_keys=feed_trusted_keys,
+                    revoked_key_ids=args.revoked_key_id,
+                    allow_legacy_no_expiry=bool(args.allow_legacy_no_expiry),
                 )
                 print(json.dumps(receipt, indent=2))
                 return 0
@@ -653,6 +674,9 @@ def main(argv: Optional[List[str]] = None) -> int:
                     args.feed,
                     hmac_key=hmac_buf,
                     require_signed=True,
+                    trusted_keys=feed_trusted_keys,
+                    revoked_key_ids=args.revoked_key_id,
+                    allow_legacy_no_expiry=bool(args.allow_legacy_no_expiry),
                 )
                 print(json.dumps(receipt, indent=2))
                 return 0
@@ -660,7 +684,9 @@ def main(argv: Optional[List[str]] = None) -> int:
             _doc, summary = load_threat_feed(
                 args.feed,
                 hmac_key=hmac_buf,
-                require_signed=bool(args.require_signed),
+                require_signed=feed_require_signed,
+                trusted_keys=feed_trusted_keys,
+                revoked_key_ids=args.revoked_key_id,
             )
             print(json.dumps(summary, indent=2))
             return 0
@@ -781,12 +807,19 @@ def main(argv: Optional[List[str]] = None) -> int:
                 return 2
         try:
             if args.aggregate is not None:
+                submitters = None
+                if args.submitters_json is not None:
+                    submitters = strict_json_loads(
+                        read_regular_file_bounded(args.submitters_json, 1024 * 1024).decode("utf-8")
+                    )
                 res = aggregate_crowd_reports_into_feed(
                     args.aggregate,
                     args.into_feed,
                     min_quorum=args.min_quorum,
                     hmac_key=hmac_buf,
                     write_update=bool(args.write_feed),
+                    submitter_by_file=submitters,
+                    allow_unattributed_reports=bool(args.allow_unattributed_reports),
                 )
                 print(json.dumps(res, indent=2))
                 return 0 if res["rejected_reports_count"] == 0 else 1

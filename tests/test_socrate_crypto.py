@@ -2196,7 +2196,13 @@ class TestShieldGuiAndThreatFeed(unittest.TestCase):
         key = b"K" * 48
         with tempfile.TemporaryDirectory() as td:
             dest = Path(td) / "active_feed.json"
-            v1 = seal_threat_feed(build_default_threat_feed(), hmac_key=key)
+            # Updates must now carry a signed expires_utc (F1 freshness); the built-in feed predates it.
+            import datetime as _dt
+            _now = _dt.datetime.now(_dt.timezone.utc).replace(microsecond=0)
+            v1_raw = build_default_threat_feed()
+            v1_raw["published_utc"] = _now.strftime("%Y-%m-%dT%H:%M:%SZ")
+            v1_raw["expires_utc"] = (_now + _dt.timedelta(days=7)).strftime("%Y-%m-%dT%H:%M:%SZ")
+            v1 = seal_threat_feed(v1_raw, hmac_key=key)
             r1 = apply_threat_feed_update(v1, dest, hmac_key=key)
             self.assertTrue(r1["updated"])
             self.assertTrue(r1["hmac_verified"])
@@ -2307,6 +2313,11 @@ class TestShieldGuiAndThreatFeed(unittest.TestCase):
             (proj / "nginx.conf").write_text("ssl_protocols TLSv1.2;\nssl_ecdh_curve prime256v1;\n", encoding="utf-8")
             feed_file = t / "feed.json"
             token = "S" * 32
+            # F1: GUI feed updates must be signed by a pinned key; use an ephemeral run-time key.
+            from socrate_crypto.threat_feed import default_trusted_feed_keys, sign_feed_ecdsa_p384
+            gui_priv = subprocess.run(["openssl", "ecparam", "-name", "secp384r1", "-genkey", "-noout"], check=True, capture_output=True).stdout
+            gui_pub = subprocess.run(["openssl", "ec", "-pubout"], input=gui_priv, check=True, capture_output=True).stdout.decode("ascii")
+            gui_keys = {**default_trusted_feed_keys(), "test-gui-ephemeral": gui_pub}
 
             srv = create_shield_http_server(
                 host="127.0.0.1",
@@ -2314,6 +2325,7 @@ class TestShieldGuiAndThreatFeed(unittest.TestCase):
                 scan_dir=proj,
                 feed_path=feed_file,
                 auth_token=token,
+                trusted_feed_keys=gui_keys,
             )
             port = srv.server_address[1]
             th = threading.Thread(target=srv.serve_forever, daemon=True)
@@ -2428,9 +2440,14 @@ class TestShieldGuiAndThreatFeed(unittest.TestCase):
                     self.assertTrue(cb_res["action_required"])
                     self.assertEqual(cb_res["matched_count"], 5)
 
+                import datetime as _dt
+                _now = _dt.datetime.now(_dt.timezone.utc).replace(microsecond=0)
                 new_feed = build_default_threat_feed()
                 new_feed["sequence_number"] += 10
+                new_feed["published_utc"] = _now.strftime("%Y-%m-%dT%H:%M:%SZ")
+                new_feed["expires_utc"] = (_now + _dt.timedelta(days=7)).strftime("%Y-%m-%dT%H:%M:%SZ")
                 sealed_new = seal_threat_feed(new_feed)
+                sealed_new.update(sign_feed_ecdsa_p384(sealed_new, gui_priv.decode("ascii"), key_id="test-gui-ephemeral"))
                 req_upd = urllib.request.Request(
                     base + "/api/threat-feed/update",
                     data=json.dumps(sealed_new).encode("utf-8"),
@@ -2631,21 +2648,24 @@ class TestCrowdShieldAndJepaSec(unittest.TestCase):
             rdir.mkdir()
             (rdir / "a.json").write_text(json.dumps(rep_a), encoding="utf-8")
 
-            q1 = aggregate_crowd_reports_into_feed(rdir, feed_p, min_quorum=2, write_update=True)
+            # F2: votes come from PR provenance (distinct GitHub submitters), not self-chosen anon ids.
+            prov = {"a.json": "alice-example", "a_dup.json": "alice-example", "b.json": "bob-example"}
+            q1 = aggregate_crowd_reports_into_feed(rdir, feed_p, min_quorum=2, write_update=True, submitter_by_file=prov)
             self.assertEqual(q1["promoted_count"], 0)
             self.assertFalse(q1["feed_updated"])
 
             # Duplicate from SAME reporter ignored (doesn't inflate drops or reach quorum)
             (rdir / "a_dup.json").write_text(json.dumps(rep_a), encoding="utf-8")
-            q1b = aggregate_crowd_reports_into_feed(rdir, feed_p, min_quorum=2, write_update=True)
+            q1b = aggregate_crowd_reports_into_feed(rdir, feed_p, min_quorum=2, write_update=True, submitter_by_file=prov)
             self.assertEqual(q1b["promoted_count"], 0)
             self.assertEqual(q1b["duplicate_reporter_files_ignored"], 1)
 
             (rdir / "b.json").write_text(json.dumps(rep_b), encoding="utf-8")
-            q2 = aggregate_crowd_reports_into_feed(rdir, feed_p, min_quorum=2, write_update=True)
+            q2 = aggregate_crowd_reports_into_feed(rdir, feed_p, min_quorum=2, write_update=True, submitter_by_file=prov)
             self.assertEqual(q2["promoted_count"], 1)
             self.assertTrue(q2["feed_updated"])
-            updated_doc, updated_sum = load_threat_feed(feed_p)
+            # The aggregated candidate is unsigned until the maintainer signs it (F1: explicit opt-out).
+            updated_doc, updated_sum = load_threat_feed(feed_p, require_signed=False)
             self.assertTrue(updated_sum["verified"])
             crowd_entries = [e for e in updated_doc["entries"] if e["id"].startswith("CS-CROWD-")]
             self.assertEqual(len(crowd_entries), 1)

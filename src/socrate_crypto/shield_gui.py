@@ -55,6 +55,7 @@ from .threat_feed import (
     correlate_telemetry_with_feed,
     load_threat_feed,
     read_regular_file_tail_lines,
+    require_expiry_for_apply,
     strict_json_loads,
     verify_threat_feed,
 )
@@ -103,8 +104,11 @@ class ShieldState:
         feed_path: Optional[Path] = None,
         hmac_key: Optional[Union[bytes, bytearray, ZeroizingSecretBuf]] = None,
         auth_token: Optional[Union[str, ZeroizingSecretBuf]] = None,
+        trusted_feed_keys: Optional[Dict[str, str]] = None,
     ) -> None:
         self._lock = threading.Lock()
+        # Pinned feed key set (key_id -> PEM); None means the built-in TRUSTED_FEED_KEYS.
+        self._trusted_feed_keys = dict(trusted_feed_keys) if trusted_feed_keys is not None else None
         self._scan_lock = threading.Lock()
         self.scan_dir = scan_dir.resolve() if scan_dir is not None else None
         if telemetry_log is not None and telemetry_log.is_symlink():
@@ -134,14 +138,16 @@ class ShieldState:
         self._node_reporter_seed = _secrets.token_hex(16)
 
         if self.feed_path is not None and self.feed_path.exists():
-            self._feed_doc, self._feed_summary = load_threat_feed(self.feed_path, hmac_key=self._hmac_buf)
+            self._feed_doc, self._feed_summary = load_threat_feed(
+                self.feed_path, hmac_key=self._hmac_buf, trusted_keys=self._trusted_feed_keys
+            )
         else:
             if self._hmac_buf is not None:
                 raise ValueError(
                     "Operator HMAC key is configured, but --feed file does not exist; refusing unsigned built-in fallback"
                 )
             self._feed_doc = build_default_threat_feed()
-            _, self._feed_summary = load_threat_feed(None)
+            _, self._feed_summary = load_threat_feed(None, trusted_keys=self._trusted_feed_keys)
 
     def has_auth_token(self) -> bool:
         return self._auth_buf is not None
@@ -179,7 +185,9 @@ class ShieldState:
                     current_sha256=cur_sha,
                     expected_feed_id=cur_fid,
                     hmac_key=self._hmac_buf,
+                    trusted_keys=self._trusted_feed_keys,
                 )
+                require_expiry_for_apply(summary)
                 if cur_signed and not summary["signature_authenticated"]:
                     raise ValueError(
                         "Anti-downgrade violation: refusing to replace an ECDSA-P384 signed in-memory threat feed with an unsigned feed"
@@ -202,8 +210,11 @@ class ShieldState:
                 current_sha256=cur_sha,
                 expected_feed_id=cur_fid,
                 hmac_key=self._hmac_buf,
+                trusted_keys=self._trusted_feed_keys,
             )
-            self._feed_doc, self._feed_summary = load_threat_feed(self.feed_path, hmac_key=self._hmac_buf)
+            self._feed_doc, self._feed_summary = load_threat_feed(
+                self.feed_path, hmac_key=self._hmac_buf, trusted_keys=self._trusted_feed_keys
+            )
             receipt["persisted"] = True
             return receipt
 
@@ -1211,6 +1222,7 @@ def create_shield_http_server(
     hmac_key: Optional[Union[bytes, bytearray, ZeroizingSecretBuf]] = None,
     auth_token: Optional[Union[str, ZeroizingSecretBuf]] = None,
     allowed_hosts: Optional[Sequence[str]] = None,
+    trusted_feed_keys: Optional[Dict[str, str]] = None,
 ) -> ThreadingHTTPServer:
     """Create a hardened ThreadingHTTPServer for the CryptoShield Web GUI."""
     if not isinstance(host, str) or not host.strip():
@@ -1237,6 +1249,7 @@ def create_shield_http_server(
         feed_path=feed_path,
         hmac_key=hmac_key,
         auth_token=auth_token,
+        trusted_feed_keys=trusted_feed_keys,
     )
     allowed_host_holder: List[FrozenSet[str]] = [frozenset()]
 
