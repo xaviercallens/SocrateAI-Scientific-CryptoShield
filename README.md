@@ -1,6 +1,6 @@
 # SocrateAI-Scientific-CryptoShield
 
-**Turnkey Open-Source Intelligent Cryptographic Firewall Shield (Default-ON Hybrid PQC + Multi-Record TLS Reassembly + QUIC/ECH/0-RTT Blocks), Real-Time Risk Web GUI, Pinned ECDSA-P384 Signed Threat-Intel Feed, 43-Profile Standard Algorithm Matcher (incl. `AES-256-GCM-SIV`), 10-Scenario Adversarial Leak-Resilience Gate, Constructive Lean 4 Proofs (5 Proofs, 0 `sorry`), and Fail-Closed Mini-CIRG CI/CD Gate — Built for Cryptographers, SMEs/PMEs & Open-Source Projects.**
+**Turnkey Open-Source Intelligent Cryptographic Firewall Shield (Default-ON Hybrid PQC + Multi-Record TLS Reassembly + QUIC/0-RTT Blocks, Monitor-by-Default with `--mode enforce`), Real-Time Risk Web GUI, Pinned ECDSA-P384 Signed Threat-Intel Feed, 43-Profile Standard Algorithm Matcher (incl. `AES-256-GCM-SIV`), 10-Scenario Adversarial Leak-Resilience Gate, Constructive Lean 4 Proofs (5 Proofs, 0 `sorry`), and Fail-Closed Mini-CIRG CI/CD Gate — Built for Cryptographers, SMEs/PMEs & Open-Source Projects.**
 
 [![CI](https://github.com/xaviercallens/SocrateAI-Scientific-CryptoShield/actions/workflows/cryptoshield-ci.yml/badge.svg?branch=main)](https://github.com/xaviercallens/SocrateAI-Scientific-CryptoShield/actions/workflows/cryptoshield-ci.yml)
 [![License: MIT](https://img.shields.io/badge/License-MIT-blue.svg)](LICENSE)
@@ -27,9 +27,9 @@ Small businesses (PMEs/startups) and open-source maintainers rarely have a dedic
 
 ```mermaid
 flowchart LR
-    INET["Internet / Clients"] --> FW["runux-crypto-fw (v2.0.0)<br/>Zero-Unsafe Rust Edge Shield<br/>Hybrid PQC Default | Multi-Record TLS | QUIC/ECH/0-RTT Drop"]
+    INET["Internet / Clients"] --> FW["runux-crypto-fw (v2.0.0)<br/>Zero-Unsafe Rust Edge Shield<br/>Hybrid PQC Policy | Multi-Record TLS | QUIC/0-RTT Drop<br/>monitor default, --mode enforce"]
     FW -- "ALLOW: TLS 1.3 RFC 10024 Hybrid PQC<br/>IKEv2 ECP-384 + RFC 8784 PPK" --> APP["Your Existing App / Proxy<br/>Nginx, Caddy, HAProxy, K8s, VPN"]
-    FW -- "DROP: P-256, Standalone P-384*, QUIC,<br/>ECH, 0-RTT, Smuggling (JSONL Logs)" --> GUI["CryptoShield Web GUI (:8484)<br/>Alerts, Plan B Scan, 43-Profile Matcher & CBOM"]
+    FW -- "WOULD_DROP / DROP on server selection: P-256,<br/>Standalone P-384*, QUIC, 0-RTT, Smuggling (JSONL Logs)" --> GUI["CryptoShield Web GUI (:8484)<br/>Alerts, Plan B Scan, 43-Profile Matcher & CBOM"]
     FEED["Pinned ECDSA-P384 Signed Threat Feed<br/>Leaks + AI Discoveries + Wire Signatures<br/>Domain-Separated Sig + Anti-Downgrade + Anti-Rollback"] --> GUI
     REPO["Your Repo / Binary DER / Non-PEM / CBOM<br/>(Read-Only Jailed Scan)"] --> GUI
     CI["GitHub Actions Mini-CIRG + 10-Scenario Leak Gate<br/>SARIF 2.1.0 + CycloneDX 1.6 CBOM + Order-2 Dudect"] --> REPO
@@ -66,7 +66,7 @@ This section summarises the strategic conclusion of the [December 2026 independe
 | **WebPKI authentication (interim)** | **RSA-3072/4096** | The only drop-in WebPKI hedge against a classical-only ECDLP break that clients accept today |
 | **Authentication (target)** | **ML-DSA** or **SLH-DSA**, with **LMS/XMSS** (SP 800-208) for firmware, where clients allow | Not based on any discrete-logarithm problem |
 
-**Where CryptoShield genuinely shortens time-to-rotate:** inventory (`industry-plan --dir`, `match-standards`, `cbom`), the fail-closed CI gate with SARIF output, detection of `P-256` and `RSA-2048` CAs (`audit-pki --pem`), policy kept as data, and the Plan B patch templates (once validation findings P1/P2 are fixed). **What it does not do:** it does not make any ECC key safer, it cannot protect traffic that was already recorded, and the inline firewall is suitable only in monitor mode (planned in this release series) until validation findings W1–W5 are fixed: they cover browsers and common OpenSSL clients being dropped and IKEv2 rekeys failing.
+**Where CryptoShield genuinely shortens time-to-rotate:** inventory (`industry-plan --dir`, `match-standards`, `cbom`), the fail-closed CI gate with SARIF output, detection of `P-256` and `RSA-2048` CAs (`audit-pki --pem`), policy kept as data, and the Plan B patch templates (once validation findings P1/P2 are fixed). **What it does not do:** it does not make any ECC key safer, it cannot protect traffic that was already recorded, and the inline firewall should run in monitor mode (the default in this release series) until you have measured which clients enforcement would block. Validation findings W1–W5 (browsers and common OpenSSL clients dropped, IKEv2 rekeys failing) are addressed in this release series; see [`docs/wire-policy.md`](docs/wire-policy.md).
 
 ---
 
@@ -146,7 +146,7 @@ flowchart LR
 ```
 
 - **Zero-PII & Opt-In Only:** Never phones home automatically. Raw IPv4/IPv6 addresses, emails, private keys, and tokens are blocked fail-closed; optional subnet bucketing uses `HMAC-SHA256` with a mandatory high-entropy secret salt (never a public `YYYY-MM-DD` date) over `/24` or `/48` prefixes.
-- **Anti-Sybil Quorum & Outage-Proof Allowlist:** Requires `>= 2` distinct reporters (`--min-quorum 2`) backed by GitHub PR provenance (`.github/workflows/crowd-intel-merge.yml` enforces max 1 report file per community PR + maintainer review), majority/median voting against rogue inflation, and an **immutable protected allowlist** (`PROTECTED_COMPLIANT_STANDARDS` + catalog cross-check) guaranteeing crowd reports can **never** flag `P-384`, `TLS 1.3`, `AES-256-GCM`, `RFC 8784 PPK`, or `RFC 10024` / `CNSA 2.0` standards. Promoted community entries are strictly tiered as `COMMUNITY_TELEMETRY` (distinct from `OFFICIAL_POLICY`).
+- **Anti-Sybil Quorum & Outage-Proof Allowlist:** Requires `>= 2` distinct GitHub accounts (`--min-quorum 2`; since v2.1.0 counted from PR author provenance, not self-chosen anon ids; submitting a report reveals your GitHub identity) (`.github/workflows/crowd-intel-merge.yml` enforces max 1 report file per community PR + maintainer review), majority/median voting against rogue inflation, and an **immutable protected allowlist** (`PROTECTED_COMPLIANT_STANDARDS` + catalog cross-check) guaranteeing crowd reports can **never** flag `P-384`, `TLS 1.3`, `AES-256-GCM`, `RFC 8784 PPK`, or `RFC 10024` / `CNSA 2.0` standards. Promoted community entries are strictly tiered as `COMMUNITY_TELEMETRY` (distinct from `OFFICIAL_POLICY`).
 
 ### Lightweight Open-Weights Models (`GWAYA` & `JEPA-Sec`) — Defense, Analysis, Both & Safe Adaptation
 
@@ -180,7 +180,7 @@ Following an adversarial Red-Team audit of all 10 major real-world cryptographic
 | # | Adversarial Leak Vector | `v1.6.0-leak-shield` Hardening | Honest Architectural Boundary |
 | :-: | :--- | :--- | :--- |
 | **1** | HNDL Downgrade (`P-384` standalone) | `require_hybrid_pqc = true` **by default** (`RFC 10024` `X25519MLKEM768` / `SecP384r1MLKEM1024`); explicit `--allow-classical-p384-interim` opt-out emits auditable HNDL warning | Classical `P-384` interim mode is **not** Shor/HNDL-safe; migrate origins to hybrid PQC |
-| **2** | Post-`ServerHello` Weak Cert / `QUIC` / `ECH` | Out-of-band `audit_live_upstream_tls_cert()` + fail-closed `--quic-block-listen` (`UDP:8443/443`) + `TLS ECH` (`0xFE0D`) drop | Edge proxy performs zero TLS termination (holds zero server private keys) |
+| **2** | Post-`ServerHello` Weak Cert / `QUIC` / `ECH` | Out-of-band `audit_live_upstream_tls_cert()` + fail-closed `--quic-block-listen` (`UDP:8443/443`) + `TLS ECH` (`0xFE0D`) allowed by default since v2.1.0 (`--block-ech` to drop; policy is enforced on the cleartext ServerHello selection) | Edge proxy performs zero TLS termination (holds zero server private keys) |
 | **3** | 2–4 Bit Partial Nonce Leak (LLL HNP) & Single-Fault RFC 6979 | Exact LLL HNP + $E(\mathbb{F}_{65539})$ single-fault verifier; mandates **FIPS 186-5 Hedged ECDSA** + public-key-only post-sign self-verify | Requires hedged signer implementation on upstream signing services |
 | **4** | AEAD Nonce Reuse & Post-Snapshot `LMS`/`XMSS` | Exact $\text{GF}(2^{128})$ Forbidden Attack + **RFC 8452 `AES-256-GCM-SIV`** (KAT Appendix C.2 verified, Profile #43) + CI-enforced `.cryptoshield_post_restore_reseed.json` (`0600`, `O_EXCL \| O_NOFOLLOW`) + `crypto-stateful-hashsig-no-hsm` | Stateful `LMS`/`XMSS` requires hardware HSM/TPM monotonic NV counters (or stateless `SLH-DSA`/`ML-DSA-87`) |
 | **5** | Order-2 Timing, Cache/GoFetch & PPK Length Leak | **Order-2 variance + 5%-cropped Dudect** (`mini_cirg.py`) + Rust `ct_eq_padded` (64B), `copy_to_fixed` (128B), branchless `ct_eq`, `AtomicUsize` length scrub | Software cannot isolate shared-CPU cache/DMP (*GoFetch*/*KyberSlash*) on multi-tenant Spot VMs — keep long-term signing keys in HSM/KMS/TPM |
