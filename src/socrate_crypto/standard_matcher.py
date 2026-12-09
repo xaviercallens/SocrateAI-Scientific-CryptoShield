@@ -72,7 +72,10 @@ STANDARD_ALGORITHM_CATALOG: Tuple[StandardAlgorithmMatch, ...] = (
         category="WebPKI/TLS",
         aliases=(
             "rsa-512", "rsa512", "rsa-1024", "rsa1024", "rsa-1536", "rsa1536",
-            "dsa-1024", "dsa1024", "3des", "des-ede3", "des-ede3-cbc", "rc4", "rc4-128",
+            "dsa-1024", "dsa1024",
+            "3des", "3des_ede_cbc", "des-ede3", "des-ede3-cbc", "des-cbc3-sha", "triple-des", "triple_des",
+            "tls_rsa_with_3des_ede_cbc_sha",
+            "rc4", "rc4-128", "rc4-sha", "rc4-md5", "arc4", "tls_rsa_with_rc4_128_sha",
         ),
         standard_ids={
             "standards": "NIST SP 800-131A Rev 2 Disallowed; RFC 7465 (Prohibiting RC4); SWEET32 (3DES)",
@@ -89,6 +92,7 @@ STANDARD_ALGORITHM_CATALOG: Tuple[StandardAlgorithmMatch, ...] = (
         patch_kit_artifacts=(
             "patches/industry_plan_b/b1_webpki_proxies/haproxy_p384_tls13.cfg",
             "patches/industry_plan_b/b1_webpki_proxies/apache_p384_tls13.conf",
+            "patches/industry_plan_b/b1_webpki_proxies/openssl35_rfc10024_hybrid.cnf",
         ),
         rationale="Disallowed 80-bit/64-bit-block legacy cryptography exposed to practical factorization, SWEET32, and RC4 bias attacks.",
     ),
@@ -127,6 +131,7 @@ STANDARD_ALGORITHM_CATALOG: Tuple[StandardAlgorithmMatch, ...] = (
         aliases=(
             "tlsv1.0", "tlsv1.1", "tlsv1.2", "tls1.0", "tls1.1", "tls1.2",
             "tls-1.0", "tls-1.1", "tls-1.2", "sslv3",
+            "tlsv1_2016", "tlsv1.1_2016", "tlsv1.2_2018", "tlsv1.2_2019", "tlsv1.2_2021", "tlsv1.2_2025",
             "0x0300", "0x0301", "0x0302", "0x0303",
             "tls_ecdhe_rsa_with_aes_256_gcm_sha384", "0xc030",
             "tls_ecdhe_ecdsa_with_aes_256_gcm_sha384", "0xc02c",
@@ -151,6 +156,8 @@ STANDARD_ALGORITHM_CATALOG: Tuple[StandardAlgorithmMatch, ...] = (
             "patches/industry_plan_b/b1_webpki_proxies/k8s_ingress_p384_tls13.yaml",
             "patches/industry_plan_b/b1_webpki_proxies/traefik_p384_tls13.yaml",
             "patches/industry_plan_b/b1_webpki_proxies/aws_alb_tls13_pq_policy.tf",
+            "patches/industry_plan_b/b1_webpki_proxies/aws_cloudfront_tls13_policy.tf",
+            "patches/industry_plan_b/b1_webpki_proxies/openssl35_rfc10024_hybrid.cnf",
             "patches/wave3/runux_kernel/src/bin/runux_crypto_fw.rs",
         ),
         rationale="TLS <= 1.2 blocks RFC 10024 PQ/T hybrid key agreement and exposes legacy cipher-suite downgrade surfaces.",
@@ -258,7 +265,7 @@ STANDARD_ALGORITHM_CATALOG: Tuple[StandardAlgorithmMatch, ...] = (
     StandardAlgorithmMatch(
         canonical_name="AES-ECB-FORBIDDEN",
         category="Symmetric/Hash",
-        aliases=("aes-128-ecb", "aes-192-ecb", "aes-256-ecb", "aes128-ecb", "aes256-ecb"),
+        aliases=("aes-128-ecb", "aes-192-ecb", "aes-256-ecb", "aes128-ecb", "aes256-ecb", "aes/ecb", "mode_ecb", "evp_aes_256_ecb"),
         standard_ids={
             "standards": "NIST SP 800-38A (ECB leaks identical plaintext blocks; non-CPA-secure)",
             "policy": "Forbidden for confidentiality across TLS/IPsec/enterprise data",
@@ -271,7 +278,10 @@ STANDARD_ALGORITHM_CATALOG: Tuple[StandardAlgorithmMatch, ...] = (
         quantum_resistant_or_hndl_safe=False,
         plan_b_quick_match="Replace ECB immediately -> AES-256-GCM (AEAD with unique 96-bit nonce)",
         long_term_pqc_target="AES-256-GCM (FIPS 197 + SP 800-38D)",
-        patch_kit_artifacts=("patches/industry_plan_b/b1_webpki_proxies/haproxy_p384_tls13.cfg",),
+        patch_kit_artifacts=(
+            "patches/industry_plan_b/b1_webpki_proxies/haproxy_p384_tls13.cfg",
+            "patches/industry_plan_b/b1_webpki_proxies/openssl35_rfc10024_hybrid.cnf",
+        ),
         rationale="ECB mode leaks plaintext block equality and provides zero IND-CPA confidentiality or authenticity.",
     ),
     StandardAlgorithmMatch(

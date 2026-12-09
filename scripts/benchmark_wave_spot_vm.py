@@ -1,0 +1,689 @@
+#!/usr/bin/env python3
+"""SocrateAI CryptoShield — Local & Live GCP Spot VM Wave Benchmark Harness.
+
+AUTHORIZED DEFENSIVE USE ONLY:
+  - Runs local deterministic cryptographic engine benchmarks (StandardMatcher,
+    JEPA-Sec Micro, Plan B Dry-Run Remediation, Rust `runux-crypto-fw` unit tests).
+  - Optionally runs live WAN latency, throughput, concurrent burst, and 19-scenario
+    adversarial attack benchmarks against your own GCP `e2-micro` Spot VM
+    (`runux-crypto-fw-vm`) running `runux-crypto-fw`, plus VM RSS & systemd stats.
+
+Outputs a SHA-256-sealed JSON benchmark artifact for inclusion in each wave's
+professional cryptographic validation PDF report.
+"""
+
+from __future__ import annotations
+
+import argparse
+import concurrent.futures
+import datetime as dt
+import hashlib
+import http.client
+import ipaddress
+import json
+import math
+import os
+import platform
+import re
+import shutil
+import socket
+import statistics
+import subprocess
+import sys
+import tempfile
+import time
+from pathlib import Path
+from typing import Any, Dict, List, Optional, Tuple
+
+ROOT = Path(__file__).resolve().parents[1]
+if str(ROOT / "src") not in sys.path:
+    sys.path.insert(0, str(ROOT / "src"))
+if str(ROOT / "deploy" / "gcp_firewall") not in sys.path:
+    sys.path.insert(0, str(ROOT / "deploy" / "gcp_firewall"))
+
+from socrate_crypto.industry_plan_b import generate_industry_remediation_plan  # noqa: E402
+from socrate_crypto.jepa_sec_gwaya import JepaSecTinyEngine  # noqa: E402
+from socrate_crypto.runux_policy import (  # noqa: E402
+    IKE_EXCHANGE_SA_INIT,
+    RFC8784_NOTIFY_USE_PPK,
+    build_ikev2_packet,
+    build_tls_handshake_record,
+)
+from socrate_crypto.standard_matcher import (  # noqa: E402
+    STANDARD_ALGORITHM_CATALOG,
+    match_standard_algorithm,
+)
+
+_GCP_VM_NAME_RE = re.compile(r"^[a-z](?:[-a-z0-9]{0,61}[a-z0-9])?$")
+_GCP_ZONE_RE = re.compile(r"^[a-z]+-[a-z]+\d-[a-z]$")
+_GCP_PROJECT_RE = re.compile(r"^[a-z][a-z0-9-]{4,28}[a-z0-9]$")
+_MAX_METRICS_BYTES = 65536
+
+
+def _validate_gcp_identifiers(vm_name: str, zone: str, project: Optional[str]) -> Tuple[str, str, Optional[str]]:
+    if not isinstance(vm_name, str) or not _GCP_VM_NAME_RE.match(vm_name):
+        raise ValueError(f"Invalid GCP VM name: {vm_name!r}")
+    if not isinstance(zone, str) or not _GCP_ZONE_RE.match(zone):
+        raise ValueError(f"Invalid GCP zone: {zone!r}")
+    if project is not None and (not isinstance(project, str) or not _GCP_PROJECT_RE.match(project)):
+        raise ValueError(f"Invalid GCP project ID: {project!r}")
+    return vm_name, zone, project
+
+
+def _validate_target_ip(ip_str: str) -> str:
+    """Validate an authorized IPv4 target (positive allowlist: global public or explicit 127.0.0.1 only).
+
+    Strictly rejects IPv6, CGNAT (100.64.0.0/10), link-local/cloud metadata (169.254.0.0/16),
+    RFC 1918 private LAN, unspecified (0.0.0.0), multicast, reserved, and TEST-NETs.
+    """
+    ip_obj = ipaddress.ip_address(ip_str.strip())
+    if ip_obj.version != 4:
+        raise ValueError(f"Only IPv4 addresses are supported for Spot VM benchmarks, got: {ip_str!r}")
+    if (
+        not ip_obj.is_global
+        or ip_obj.is_multicast
+        or ip_obj.is_link_local
+        or ip_obj.is_unspecified
+        or ip_obj.is_reserved
+    ) and ip_obj.compressed != "127.0.0.1":
+        raise ValueError(f"Disallowed non-global/multicast IPv4 target (SSRF/metadata/CGNAT guard): {ip_obj.compressed}")
+    return ip_obj.compressed
+
+
+def _percentile(sorted_vals: List[float], pct: float) -> float:
+    if not sorted_vals:
+        return 0.0
+    if len(sorted_vals) == 1:
+        return round(sorted_vals[0], 3)
+    k = (len(sorted_vals) - 1) * (pct / 100.0)
+    f = math.floor(k)
+    c = math.ceil(k)
+    if f == c:
+        return round(sorted_vals[int(k)], 3)
+    d = k - f
+    return round(sorted_vals[f] * (1.0 - d) + sorted_vals[c] * d, 3)
+
+
+def _summarize_ms(samples_ms: List[float]) -> Dict[str, Any]:
+    s = sorted(samples_ms)
+    if not s:
+        return {"n": 0, "min_ms": 0.0, "p50_ms": 0.0, "p95_ms": 0.0, "p99_ms": 0.0, "max_ms": 0.0, "mean_ms": 0.0}
+    return {
+        "n": len(s),
+        "min_ms": round(s[0], 3),
+        "p50_ms": _percentile(s, 50.0),
+        "p95_ms": _percentile(s, 95.0),
+        "p99_ms": _percentile(s, 99.0),
+        "max_ms": round(s[-1], 3),
+        "mean_ms": round(statistics.mean(s), 3),
+    }
+
+
+def _summarize_us(samples_us: List[float]) -> Dict[str, Any]:
+    s = sorted(samples_us)
+    if not s:
+        return {"n": 0, "p50_us": 0.0, "p95_us": 0.0, "p99_us": 0.0, "mean_us": 0.0, "ops_per_sec": 0.0}
+    mean_us = statistics.mean(s)
+    return {
+        "n": len(s),
+        "p50_us": _percentile(s, 50.0),
+        "p95_us": _percentile(s, 95.0),
+        "p99_us": _percentile(s, 99.0),
+        "mean_us": round(mean_us, 3),
+        "ops_per_sec": round(1_000_000.0 / mean_us, 1) if mean_us > 0 else 0.0,
+    }
+
+
+def run_local_benchmarks(iterations: int = 200) -> Dict[str, Any]:
+    """Run deterministic local cryptographic engine & Rust unit benchmarks."""
+    if not (1 <= iterations <= 10_000):
+        raise ValueError(f"iterations must be in [1, 10000], got {iterations}")
+    results: Dict[str, Any] = {}
+
+    # 1. StandardMatcher across all 42 standard cryptographic profiles
+    queries = [p.aliases[0] for p in STANDARD_ALGORITHM_CATALOG]
+    sm_times_us: List[float] = []
+    hits = 0
+    total_q = max(iterations, len(queries) * 5)
+    for i in range(total_q):
+        q = queries[i % len(queries)]
+        t0 = time.perf_counter_ns()
+        res = match_standard_algorithm(q)
+        dt_us = (time.perf_counter_ns() - t0) / 1000.0
+        sm_times_us.append(dt_us)
+        if res is not None:
+            hits += 1
+    results["standard_matcher"] = {
+        "catalog_profiles": len(STANDARD_ALGORITHM_CATALOG),
+        "queries_executed": total_q,
+        "match_rate_pct": round(100.0 * hits / total_q, 2),
+        **_summarize_us(sm_times_us),
+    }
+
+    # 2. JEPA-Sec Micro Open-Weights Inference Benchmark
+    engine = JepaSecTinyEngine()
+    sample_reports = [
+        {"total_events": 120, "allowed_count": 120, "dropped_count": 0, "malformed_lines": 0, "drop_reasons": {}},
+        {
+            "total_events": 120,
+            "allowed_count": 40,
+            "dropped_count": 80,
+            "malformed_lines": 0,
+            "drop_reasons": {"ForbiddenLegacyGroup": 60, "LegacyTlsVersion": 20},
+        },
+        {"total_events": 250, "allowed_count": 250, "dropped_count": 0, "malformed_lines": 0, "drop_reasons": {}},
+        {
+            "total_events": 100,
+            "allowed_count": 10,
+            "dropped_count": 90,
+            "malformed_lines": 4,
+            "drop_reasons": {"DuplicateTlsExtension": 50, "ForbiddenIkeDhGroup": 40},
+        },
+    ]
+    jepa_times_us: List[float] = []
+    anomalies_detected = 0
+    for i in range(iterations):
+        rep = sample_reports[i % len(sample_reports)]
+        t0 = time.perf_counter_ns()
+        scored = engine.score_telemetry_report(rep)
+        dt_us = (time.perf_counter_ns() - t0) / 1000.0
+        jepa_times_us.append(dt_us)
+        if scored.get("verdict") != "NORMAL_LATENT_MANIFOLD":
+            anomalies_detected += 1
+    results["jepa_sec_micro_inference"] = {
+        "model_id": engine.verification["model_id"],
+        "anomalies_flagged": anomalies_detected,
+        **_summarize_us(jepa_times_us),
+    }
+
+    # 3. Plan B Wave B1 Multi-Stack Dry-Run Audit & Diff Generation Benchmark
+    plan_times_ms: List[float] = []
+    last_plan_summary: Dict[str, Any] = {}
+    with tempfile.TemporaryDirectory(prefix="socrate_bench_b1_") as td:
+        root_td = Path(td)
+        (root_td / "nginx.conf").write_text(
+            "ssl_protocols TLSv1.2 TLSv1.3;\nssl_ecdh_curve prime256v1:secp384r1;\n",
+            encoding="utf-8",
+        )
+        (root_td / "traefik.yaml").write_text(
+            "tls:\n  options:\n    default:\n      minVersion: VersionTLS12\n",
+            encoding="utf-8",
+        )
+        (root_td / "cloudfront.tf").write_text(
+            'resource "aws_cloudfront_distribution" "cdn" {\n'
+            '  viewer_certificate {\n'
+            '    minimum_protocol_version = "TLSv1.2_2025" /* legacy CDN */\n'
+            '  }\n'
+            '}\n',
+            encoding="utf-8",
+        )
+        (root_td / "alb.tf").write_text(
+            'resource "aws_lb_listener" "https" {\n'
+            '  ssl_policy = "ELBSecurityPolicy-TLS13-1-2-PQ-2025-09"\n'
+            '}\n',
+            encoding="utf-8",
+        )
+        (root_td / "legacy_cipher.conf").write_text(
+            "cipher = AES-256-ECB\nbackup = 3DES\n",
+            encoding="utf-8",
+        )
+        for _ in range(10):
+            t0 = time.perf_counter_ns()
+            plan = generate_industry_remediation_plan(root_td)
+            plan_times_ms.append((time.perf_counter_ns() - t0) / 1_000_000.0)
+            last_plan_summary = {
+                "total_findings": plan["total_findings"],
+                "p0_findings": plan["p0_findings"],
+                "dry_run_patch_diffs_count": plan["dry_run_patch_diffs_count"],
+                "matched_standards": [m["canonical_name"] for m in plan["standard_algorithm_matches"]],
+            }
+    results["plan_b_wave_b1_dry_run_audit"] = {
+        **last_plan_summary,
+        **_summarize_ms(plan_times_ms),
+    }
+
+    # 4. Rust `#![no_std]` `runux-crypto-fw` cargo test timing & exact count
+    cargo_toml = ROOT / "patches" / "wave3" / "runux_kernel" / "Cargo.toml"
+    cargo_bin = shutil.which("cargo") or (
+        str(Path.home() / ".cargo" / "bin" / "cargo")
+        if (Path.home() / ".cargo" / "bin" / "cargo").is_file()
+        else None
+    )
+    if cargo_toml.is_file() and cargo_bin is not None:
+        t0 = time.perf_counter()
+        proc = subprocess.run(
+            [cargo_bin, "test", "--manifest-path", str(cargo_toml)],
+            capture_output=True,
+            text=True,
+            timeout=120,
+        )
+        elapsed_ms = round((time.perf_counter() - t0) * 1000.0, 2)
+        passed_counts = [int(m) for m in re.findall(r"(\d+)\s+passed;", proc.stdout)]
+        failed_counts = [int(m) for m in re.findall(r"(\d+)\s+failed;", proc.stdout)]
+        results["rust_runux_crypto_fw_tests"] = {
+            "passed": proc.returncode == 0 and sum(failed_counts) == 0 and sum(passed_counts) > 0,
+            "tests_passed_total": sum(passed_counts),
+            "tests_failed_total": sum(failed_counts),
+            "elapsed_ms": elapsed_ms,
+        }
+    elif cargo_toml.is_file():
+        results["rust_runux_crypto_fw_tests"] = {
+            "passed": None,
+            "tests_passed_total": 0,
+            "tests_failed_total": 0,
+            "note": "cargo toolchain not found on PATH",
+        }
+
+    return results
+
+
+def _fetch_metrics(host: str, health_port: int) -> Dict[str, Any]:
+    """Fetch `/metrics` directly without HTTP redirect following and with strict byte cap."""
+    conn = http.client.HTTPConnection(host, health_port, timeout=6)
+    try:
+        conn.request("GET", "/metrics", headers={"Host": f"{host}:{health_port}", "Connection": "close"})
+        resp = conn.getresponse()
+        if resp.status != 200:
+            raise RuntimeError(f"Unexpected HTTP {resp.status} from {host}:{health_port}/metrics")
+        raw = resp.read(_MAX_METRICS_BYTES + 1)
+        if len(raw) > _MAX_METRICS_BYTES:
+            raise RuntimeError("Metrics response exceeded 64 KiB cap")
+        return json.loads(raw.decode("utf-8"))
+    finally:
+        conn.close()
+
+
+def _openssl_probe_timed(host: str, tls_port: int, groups: str, timeout: float = 8.0) -> Tuple[float, bool, str]:
+    t0 = time.perf_counter_ns()
+    try:
+        proc = subprocess.run(
+            [
+                "openssl", "s_client",
+                "-connect", f"{host}:{tls_port}",
+                "-tls1_3",
+                "-groups", groups,
+            ],
+            input="GET / HTTP/1.0\r\n\r\n",
+            capture_output=True,
+            text=True,
+            timeout=timeout,
+        )
+        elapsed_ms = (time.perf_counter_ns() - t0) / 1_000_000.0
+        out = proc.stdout + proc.stderr
+        allowed = ("secp384r1" in out or "P-384" in out) and "TLS_AES_256_GCM_SHA384" in out
+        return elapsed_ms, allowed, out
+    except subprocess.TimeoutExpired:
+        elapsed_ms = (time.perf_counter_ns() - t0) / 1_000_000.0
+        return elapsed_ms, False, "TIMEOUT"
+
+
+def _udp_probe_timed(host: str, ike_port: int, pkt: bytes, timeout: float = 1.5) -> Tuple[float, bool]:
+    s = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
+    s.settimeout(timeout)
+    t0 = time.perf_counter_ns()
+    try:
+        s.sendto(pkt, (host, ike_port))
+        data, _ = s.recvfrom(4096)
+        elapsed_ms = (time.perf_counter_ns() - t0) / 1_000_000.0
+        return elapsed_ms, data == pkt
+    except socket.timeout:
+        elapsed_ms = (time.perf_counter_ns() - t0) / 1_000_000.0
+        return elapsed_ms, False
+    finally:
+        s.close()
+
+
+def _collect_gcp_vm_runtime_stats(vm_name: str, zone: str, project: str) -> Dict[str, Any]:
+    """Collect read-only RSS, systemd security score, and OS/CPU specs from the authorized Spot VM."""
+    vm_clean, zone_clean, proj_clean = _validate_gcp_identifiers(vm_name, zone, project)
+    ssh_cmd = [
+        "gcloud", "compute", "ssh", vm_clean,
+        "--zone", zone_clean,
+        "--project", str(proj_clean),
+        "--quiet",
+        "--command",
+        (
+            "PID=$(systemctl show -p MainPID --value runux-crypto-fw.service); "
+            "RSS_KB=$(awk '/VmRSS/{print $2}' /proc/$PID/status 2>/dev/null || echo 0); "
+            "MEM_MB=$(free -m | awk '/Mem:/{print $2}'); "
+            "CPU=$(lscpu | awk -F: '/Model name/{gsub(/^ +/,\"\",$2); print $2; exit}'); "
+            "SEC=$(systemd-analyze security runux-crypto-fw.service 2>/dev/null | tail -n 1 || echo unknown); "
+            "UP=$(uptime -p); "
+            "printf 'PID=%s\\nRSS_KB=%s\\nMEM_MB=%s\\nCPU=%s\\nSEC=%s\\nUP=%s\\n' \"$PID\" \"$RSS_KB\" \"$MEM_MB\" \"$CPU\" \"$SEC\" \"$UP\""
+        ),
+    ]
+    try:
+        proc = subprocess.run(ssh_cmd, capture_output=True, text=True, timeout=30)
+        if proc.returncode != 0:
+            return {"collected": False, "note": "gcloud compute ssh unavailable or timed out"}
+        parsed: Dict[str, Any] = {"collected": True}
+        for line in proc.stdout.splitlines():
+            if "=" in line:
+                k, v = line.split("=", 1)
+                parsed[k.strip().lower()] = v.strip()
+        rss_kb = int(parsed.get("rss_kb", "0") or "0")
+        parsed["rss_mb"] = round(rss_kb / 1024.0, 2)
+        return parsed
+    except (subprocess.SubprocessError, OSError, ValueError):
+        return {"collected": False, "note": "SSH telemetry collection skipped"}
+
+
+def run_spot_vm_benchmarks(
+    host: str,
+    tls_port: int = 8443,
+    ike_port: int = 8500,
+    health_port: int = 8080,
+    samples: int = 15,
+    burst_size: int = 30,
+    vm_name: Optional[str] = None,
+    zone: str = "us-central1-a",
+    project: Optional[str] = None,
+) -> Dict[str, Any]:
+    """Run full 19-scenario live attack suite + WAN latency/burst benchmarks on GCP Spot VM."""
+    if not (1 <= samples <= 200):
+        raise ValueError(f"samples must be in [1, 200], got {samples}")
+    if not (1 <= burst_size <= 200):
+        raise ValueError(f"burst_size must be in [1, 200], got {burst_size}")
+
+    import live_attack_suite  # type: ignore
+
+    host_clean = _validate_target_ip(host)
+    if vm_name is not None:
+        _validate_gcp_identifiers(vm_name, zone, project)
+
+    metrics_before = _fetch_metrics(host_clean, health_port)
+
+    # 1. Full 19-scenario live integration & adversarial attack suite
+    attack_suite_report = live_attack_suite.run_suite(host_clean, tls_port, ike_port, health_port)
+
+    # 2. WAN Latency Benchmarks (N samples each)
+    p384_ms: List[float] = []
+    p384_ok = 0
+    for _ in range(samples):
+        ms, ok, _ = _openssl_probe_timed(host_clean, tls_port, "P-384")
+        p384_ms.append(ms)
+        if ok:
+            p384_ok += 1
+
+    hrr_ms: List[float] = []
+    hrr_ok = 0
+    for _ in range(samples):
+        ms, ok, _ = _openssl_probe_timed(host_clean, tls_port, "P-521:P-384")
+        hrr_ms.append(ms)
+        if ok:
+            hrr_ok += 1
+
+    p256_drop_ms: List[float] = []
+    p256_blocked = 0
+    for _ in range(samples):
+        ms, allowed, _ = _openssl_probe_timed(host_clean, tls_port, "P-256")
+        p256_drop_ms.append(ms)
+        if not allowed:
+            p256_blocked += 1
+
+    x25519_drop_ms: List[float] = []
+    x25519_blocked = 0
+    for _ in range(samples):
+        ms, allowed, _ = _openssl_probe_timed(host_clean, tls_port, "X25519")
+        x25519_drop_ms.append(ms)
+        if not allowed:
+            x25519_blocked += 1
+
+    ike_allow_pkt = build_ikev2_packet(
+        IKE_EXCHANGE_SA_INIT, dh_groups_sa=[20], ke_dh_group=20, notify_types=[RFC8784_NOTIFY_USE_PPK]
+    )
+    ike_allow_ms: List[float] = []
+    ike_allowed = 0
+    for _ in range(samples):
+        ms, ok = _udp_probe_timed(host_clean, ike_port, ike_allow_pkt, timeout=2.0)
+        if ok:
+            ike_allowed += 1
+            ike_allow_ms.append(ms)
+
+    ike_g22_pkt = build_ikev2_packet(
+        IKE_EXCHANGE_SA_INIT, dh_groups_sa=[22], ke_dh_group=22, notify_types=[RFC8784_NOTIFY_USE_PPK]
+    )
+    ike_g22_blocked = 0
+    for _ in range(samples):
+        _, echoed = _udp_probe_timed(host_clean, ike_port, ike_g22_pkt, timeout=0.35)
+        if not echoed:
+            ike_g22_blocked += 1
+
+    # 3. Concurrent Mixed Adversarial Burst + Legitimate Concurrency Check
+    ch_p256_raw = build_tls_handshake_record(1, [0x0017], key_share_group=0x0017, tls_version=0x0304, cipher_suite=0x1302)
+    ch_x25519_raw = build_tls_handshake_record(1, [0x001D], key_share_group=0x001D, tls_version=0x0304, cipher_suite=0x1302)
+
+    def _burst_worker(idx: int) -> Tuple[str, bool]:
+        if idx % 3 == 0:
+            resp = live_attack_suite.raw_tcp_probe(host_clean, tls_port, ch_p256_raw, timeout=2.5)
+            return "hostile_p256_tcp", len(resp) == 0
+        if idx % 3 == 1:
+            resp = live_attack_suite.raw_tcp_probe(host_clean, tls_port, ch_x25519_raw, timeout=2.5)
+            return "hostile_x25519_tcp", len(resp) == 0
+        _, echoed = _udp_probe_timed(host_clean, ike_port, ike_g22_pkt, timeout=0.4)
+        return "hostile_ike_g22_udp", not echoed
+
+    t_burst0 = time.perf_counter()
+    with concurrent.futures.ThreadPoolExecutor(max_workers=15) as pool:
+        burst_outcomes = list(pool.map(_burst_worker, range(burst_size)))
+    burst_elapsed_ms = round((time.perf_counter() - t_burst0) * 1000.0, 2)
+    burst_all_blocked = len(burst_outcomes) == burst_size and all(ok for _, ok in burst_outcomes)
+
+    _, post_burst_p384_ok, _ = _openssl_probe_timed(host_clean, tls_port, "P-384")
+    time.sleep(0.3)
+    metrics_after = _fetch_metrics(host_clean, health_port)
+
+    vm_stats: Dict[str, Any] = {"collected": False}
+    if vm_name and project:
+        vm_stats = _collect_gcp_vm_runtime_stats(vm_name, zone, project)
+
+    return {
+        "target_vm": vm_name or "custom-spot-vm",
+        "zone": zone,
+        "target_endpoint": f"{host_clean} (TLS:{tls_port}, IKEv2:{ike_port}, Health:{health_port})",
+        "attack_suite": {
+            "total": attack_suite_report["total_scenarios"],
+            "passed": attack_suite_report["passed"],
+            "all_passed": attack_suite_report["all_passed"],
+            "scenarios": attack_suite_report["scenarios"],
+        },
+        "latency_benchmarks_wan": {
+            "samples_per_profile": samples,
+            "tls13_p384_allow": {
+                "allow_rate_pct": round(100.0 * p384_ok / samples, 2),
+                **_summarize_ms(p384_ms),
+            },
+            "tls13_hrr_dummy_ccs_allow": {
+                "allow_rate_pct": round(100.0 * hrr_ok / samples, 2),
+                **_summarize_ms(hrr_ms),
+            },
+            "tls13_p256_drop": {
+                "block_rate_pct": round(100.0 * p256_blocked / samples, 2),
+                **_summarize_ms(p256_drop_ms),
+            },
+            "tls13_x25519_drop": {
+                "block_rate_pct": round(100.0 * x25519_blocked / samples, 2),
+                **_summarize_ms(x25519_drop_ms),
+            },
+            "ikev2_ecp384_ppk_allow": {
+                "allow_rate_pct": round(100.0 * ike_allowed / samples, 2),
+                **_summarize_ms(ike_allow_ms),
+            },
+            "ikev2_group22_drop": {
+                "block_rate_pct": round(100.0 * ike_g22_blocked / samples, 2),
+                "packets_sent": samples,
+                "packets_dropped": ike_g22_blocked,
+            },
+        },
+        "concurrent_attack_burst": {
+            "burst_size": burst_size,
+            "all_hostile_blocked": burst_all_blocked,
+            "post_burst_legitimate_p384_ok": post_burst_p384_ok,
+            "burst_elapsed_ms": burst_elapsed_ms,
+            "effective_probes_per_sec": round(burst_size / (burst_elapsed_ms / 1000.0), 1) if burst_elapsed_ms > 0 else 0.0,
+        },
+        "metrics_before": metrics_before,
+        "metrics_after": metrics_after,
+        "metrics_delta": {
+            "tls_allowed": int(metrics_after.get("tls_allowed", 0)) - int(metrics_before.get("tls_allowed", 0)),
+            "tls_dropped": int(metrics_after.get("tls_dropped", 0)) - int(metrics_before.get("tls_dropped", 0)),
+            "ike_allowed": int(metrics_after.get("ike_allowed", 0)) - int(metrics_before.get("ike_allowed", 0)),
+            "ike_dropped": int(metrics_after.get("ike_dropped", 0)) - int(metrics_before.get("ike_dropped", 0)),
+            "active_conns_end": int(metrics_after.get("active_conns", -1)),
+        },
+        "vm_runtime_stats": vm_stats,
+    }
+
+
+def _resolve_gcp_ip(vm_name: str, zone: str, project: str) -> str:
+    vm_clean, zone_clean, proj_clean = _validate_gcp_identifiers(vm_name, zone, project)
+    proc = subprocess.run(
+        [
+            "gcloud", "compute", "instances", "describe",
+            "--zone", zone_clean,
+            "--project", str(proj_clean),
+            "--format", "value(networkInterfaces[0].accessConfigs[0].natIP)",
+            "--",
+            vm_clean,
+        ],
+        capture_output=True,
+        text=True,
+        check=True,
+        timeout=20,
+    )
+    ip = proc.stdout.strip()
+    if not ip:
+        raise RuntimeError(f"Spot VM {vm_clean} has no external IP (is it RUNNING?)")
+    return _validate_target_ip(ip)
+
+
+def seal_report(payload: Dict[str, Any]) -> Dict[str, Any]:
+    body = {k: v for k, v in payload.items() if k != "integrity_sha256"}
+    canonical = json.dumps(body, sort_keys=True, separators=(",", ":")).encode("utf-8")
+    digest = hashlib.sha256(canonical).hexdigest()
+    sealed = dict(body)
+    sealed["integrity_sha256"] = digest
+    return sealed
+
+
+def verify_sealed_report(doc: Dict[str, Any]) -> bool:
+    claimed = doc.get("integrity_sha256")
+    if not isinstance(claimed, str) or len(claimed) != 64:
+        return False
+    body = {k: v for k, v in doc.items() if k != "integrity_sha256"}
+    canonical = json.dumps(body, sort_keys=True, separators=(",", ":")).encode("utf-8")
+    actual = hashlib.sha256(canonical).hexdigest()
+    return actual == claimed.lower()
+
+
+def main(argv: Optional[List[str]] = None) -> int:
+    parser = argparse.ArgumentParser(description="SocrateAI CryptoShield Wave Local + GCP Spot VM Benchmark Harness")
+    parser.add_argument("--wave", default="Wave-B1-Emergency", help="Wave identifier label")
+    parser.add_argument("--local-only", action="store_true", help="Run local benchmarks only (skip Spot VM WAN probes)")
+    parser.add_argument("--spot-vm-ip", default=None, help="Explicit authorized Spot VM IPv4 address")
+    parser.add_argument("--vm-name", default="runux-crypto-fw-vm", help="GCP Spot VM instance name")
+    parser.add_argument("--zone", default="us-central1-a", help="GCP zone")
+    parser.add_argument("--project", default=os.environ.get("GCP_PROJECT"), help="GCP project ID (or set GCP_PROJECT env var)")
+    parser.add_argument("--samples", type=int, default=15, help="WAN latency samples per profile (1..200)")
+    parser.add_argument("--burst-size", type=int, default=30, help="Concurrent hostile burst size (1..200)")
+    parser.add_argument("--local-iters", type=int, default=200, help="Local engine microbenchmark iterations (1..10000)")
+    parser.add_argument("--out", default="reports/benchmarks/wave_b1_spot_vm_benchmark.json", help="Output JSON path")
+    args = parser.parse_args(argv)
+
+    if not (1 <= args.samples <= 200):
+        print(f"ERROR: --samples must be in 1..200, got {args.samples}", file=sys.stderr)
+        return 2
+    if not (1 <= args.burst_size <= 200):
+        print(f"ERROR: --burst-size must be in 1..200, got {args.burst_size}", file=sys.stderr)
+        return 2
+    if not (1 <= args.local_iters <= 10_000):
+        print(f"ERROR: --local-iters must be in 1..10000, got {args.local_iters}", file=sys.stderr)
+        return 2
+
+    validated_ip: Optional[str] = None
+    if not args.local_only:
+        try:
+            _validate_gcp_identifiers(args.vm_name, args.zone, args.project)
+            if args.spot_vm_ip:
+                validated_ip = _validate_target_ip(args.spot_vm_ip)
+            elif not args.project:
+                print("ERROR: Set --project or GCP_PROJECT (or pass --spot-vm-ip / --local-only)", file=sys.stderr)
+                return 2
+        except ValueError as exc:
+            print(f"ERROR: {exc}", file=sys.stderr)
+            return 2
+
+    t_start = time.perf_counter()
+    report: Dict[str, Any] = {
+        "schema_version": "1.0.0",
+        "wave": args.wave,
+        "epistemic_tag": "VERIFIED_MATH / EMPIRICAL_BENCHMARK",
+        "generated_at_utc": dt.datetime.now(dt.timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ"),
+        "host_env": {
+            "python": platform.python_version(),
+            "platform": platform.platform(),
+            "cpu_count": os.cpu_count(),
+        },
+        "local_benchmarks": run_local_benchmarks(iterations=args.local_iters),
+        "spot_vm_benchmarks": None,
+    }
+
+    if not args.local_only:
+        ip = validated_ip if validated_ip is not None else _resolve_gcp_ip(args.vm_name, args.zone, str(args.project))
+        print(f"=== Running Live GCP Spot VM Benchmarks against {args.vm_name} ({ip}) ===", flush=True)
+        report["spot_vm_benchmarks"] = run_spot_vm_benchmarks(
+            host=ip,
+            samples=args.samples,
+            burst_size=args.burst_size,
+            vm_name=args.vm_name,
+            zone=args.zone,
+            project=args.project,
+        )
+
+    report["total_benchmark_wall_sec"] = round(time.perf_counter() - t_start, 2)
+    sealed = seal_report(report)
+
+    out_path = Path(args.out)
+    out_path.parent.mkdir(parents=True, exist_ok=True)
+    out_path.write_text(json.dumps(sealed, indent=2) + "\n", encoding="utf-8")
+    print(f"Benchmark artifact written to {out_path} (sha256={sealed['integrity_sha256'][:16]}...)", flush=True)
+
+    # Strict fail-closed exit gate across local AND Spot VM checks
+    lb = sealed["local_benchmarks"]
+    if float(lb["standard_matcher"]["match_rate_pct"]) < 100.0:
+        print("ERROR: StandardMatcher match_rate_pct < 100%!", file=sys.stderr)
+        return 1
+    rust_res = lb.get("rust_runux_crypto_fw_tests")
+    if rust_res is not None and rust_res.get("passed") is False:
+        print("ERROR: Rust runux-crypto-fw cargo test failed!", file=sys.stderr)
+        return 1
+
+    svm = sealed.get("spot_vm_benchmarks")
+    if svm is not None:
+        if not svm["attack_suite"]["all_passed"]:
+            print("ERROR: Spot VM attack suite failed!", file=sys.stderr)
+            return 1
+        wan = svm["latency_benchmarks_wan"]
+        for key, field in (
+            ("tls13_p384_allow", "allow_rate_pct"),
+            ("tls13_hrr_dummy_ccs_allow", "allow_rate_pct"),
+            ("tls13_p256_drop", "block_rate_pct"),
+            ("tls13_x25519_drop", "block_rate_pct"),
+            ("ikev2_ecp384_ppk_allow", "allow_rate_pct"),
+            ("ikev2_group22_drop", "block_rate_pct"),
+        ):
+            if float(wan[key][field]) < 100.0:
+                print(f"ERROR: Spot VM WAN profile {key} {field}={wan[key][field]} < 100%!", file=sys.stderr)
+                return 1
+        burst = svm["concurrent_attack_burst"]
+        if not burst["all_hostile_blocked"] or not burst["post_burst_legitimate_p384_ok"]:
+            print("ERROR: Spot VM concurrent burst check failed!", file=sys.stderr)
+            return 1
+        if int(svm["metrics_delta"].get("active_conns_end", -1)) != 0:
+            print("ERROR: Spot VM active_conns_end != 0 (connection leak detected)!", file=sys.stderr)
+            return 1
+    return 0
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())

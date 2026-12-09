@@ -1,5 +1,5 @@
 {
-  "kit_version": "1.1.0-industry-plan-b",
+  "kit_version": "1.5.0-planb-wave-b1",
   "scope": "Plan B General Industry Quick-Win Non-PQC & Hybrid Protection Suite (Workstreams B1-B5)",
   "epistemic_basis": "OFFICIAL_POLICY (Chrome 164 Mar 15 2027, NSA PP-26-4956, NIST IR 8547, RFC 8784, RFC 10024, EIP-2537)",
   "workstreams": {
@@ -10,7 +10,9 @@
       "Apache HTTPD",
       "Kubernetes ingress-nginx ConfigMap + cert-manager",
       "Traefik v3",
-      "AWS ALB Terraform TLS 1.3 + ACM P-384"
+      "AWS ALB Terraform TLS 1.3 + ACM P-384",
+      "AWS CloudFront Terraform TLSv1.3_2025 + ACM P-384",
+      "OpenSSL 3.5+ RFC 10024 PQ/T Hybrid System Config"
     ],
     "B2_P0_BN254_ZK": [
       "gnark BLS12-381 EIP-2537",
@@ -30,14 +32,16 @@
       "Offline Custody Sweep & Safe/EIP-7702 Planner (CLI industry-plan)"
     ]
   },
-  "file_count": 15,
+  "file_count": 17,
   "files": [
     "b1_webpki_proxies/Caddyfile.p384_tls13",
     "b1_webpki_proxies/apache_p384_tls13.conf",
     "b1_webpki_proxies/aws_alb_tls13_pq_policy.tf",
+    "b1_webpki_proxies/aws_cloudfront_tls13_policy.tf",
     "b1_webpki_proxies/envoy_p384_tls13.yaml",
     "b1_webpki_proxies/haproxy_p384_tls13.cfg",
     "b1_webpki_proxies/k8s_ingress_p384_tls13.yaml",
+    "b1_webpki_proxies/openssl35_rfc10024_hybrid.cnf",
     "b1_webpki_proxies/traefik_p384_tls13.yaml",
     "b2_bn254_zk/StarkBridgeSettlementAdapter.sol",
     "b2_bn254_zk/gnark_bls12_381_migration.go",
