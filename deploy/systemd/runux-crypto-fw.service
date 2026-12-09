@@ -36,7 +36,10 @@ SystemCallFilter=@system-service
 SystemCallFilter=~@privileged @resources @mount @reboot @swap @clock @module @raw-io @obsolete
 SystemCallArchitectures=native
 UMask=0077
-ExecStart=/usr/local/bin/runux-crypto-fw --require-hybrid-pqc --strict-client-groups \
+# Monitor mode logs policy failures as WOULD_DROP and forwards; change to `--mode enforce` after
+# reviewing the WOULD_DROP events (docs/wire-policy.md). Do not add --strict-client-groups here:
+# it drops mainstream browsers and OpenSSL clients and is meant for lab use only.
+ExecStart=/usr/local/bin/runux-crypto-fw --require-hybrid-pqc --mode monitor \
   --tls-listen 0.0.0.0:8443 --tls-upstream 127.0.0.1:9443 \
   --quic-block-listen 0.0.0.0:8443 \
   --ike-listen 0.0.0.0:8500 --ike-upstream 127.0.0.1:9500 \

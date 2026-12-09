@@ -584,7 +584,8 @@ def sim_tls13_and_ikev2_downgrade_vs_runux_ebpf() -> Dict[str, object]:
         inspect_tls_handshake_pp26_4956,
     )
 
-    # 1. Downgraded TLS 1.3 ServerHello selecting standalone P-256 (0x0017) & ClientHello offering ffdhe2048 (0x0100)
+    # 1. Downgraded TLS 1.3 ServerHello selecting standalone P-256 (0x0017) & a ClientHello offering only
+    #    ffdhe2048 (0x0100) + P-384, i.e. no hybrid group (dropped for the missing hybrid option, not the offer)
     tls_downgrade_sh = build_tls_handshake_record(2, [], key_share_group=0x0017, tls_version=0x0304)
     tls_legacy_ch = build_tls_handshake_record(1, [0x0100, 0x0018], key_share_group=0x0018, tls_version=0x0304)
     # 2. Hardened TLS 1.3 ClientHello, ServerHello & HelloRetryRequest with RFC 10024 X25519MLKEM768 (0x11ec)

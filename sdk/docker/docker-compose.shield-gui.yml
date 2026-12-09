@@ -56,7 +56,11 @@ services:
       - "--health-listen"
       - "0.0.0.0:8080"
       - "--require-hybrid-pqc"
-      - "--strict-client-groups"
+      # Observe first: policy failures are logged as WOULD_DROP and forwarded. Review the
+      # /metrics counters and WOULD_DROP events, then switch to "enforce" (docs/wire-policy.md).
+      # `--strict-client-groups` / `--strict-client-ciphers` are lab-only: they drop browsers.
+      - "--mode"
+      - "${RUNUX_FW_MODE:-monitor}"
     restart: unless-stopped
 
   cryptoshield-gui:

@@ -5,6 +5,8 @@
 # Hardening: Run with `--ulimit core=0 --read-only --cap-drop=ALL --security-opt=no-new-privileges`
 # (disabling core dumps prevents residual memory inspection on crash; pass `--quic-block-listen 0.0.0.0:8443`
 # to drop uninspected QUIC UDP:8443 bypass probes).
+# The default CMD runs in `--mode monitor` (log WOULD_DROP, forward). Pass `--mode enforce` once the
+# WOULD_DROP log is understood. `--strict-client-groups`/`--strict-client-ciphers` are lab-only.
 
 FROM rust:1.83-slim-bookworm AS builder
 WORKDIR /build
@@ -23,4 +25,4 @@ EXPOSE 8443/tcp 8443/udp 8500/udp 8080/tcp
 HEALTHCHECK --interval=15s --timeout=3s --start-period=5s --retries=3 \
   CMD ["curl", "-sf", "http://127.0.0.1:8080/healthz"]
 ENTRYPOINT ["/usr/local/bin/runux-crypto-fw"]
-CMD ["--tls-listen", "0.0.0.0:8443", "--tls-upstream", "127.0.0.1:9443", "--quic-block-listen", "0.0.0.0:8443", "--health-listen", "0.0.0.0:8080", "--require-hybrid-pqc", "--strict-client-groups"]
+CMD ["--tls-listen", "0.0.0.0:8443", "--tls-upstream", "127.0.0.1:9443", "--quic-block-listen", "0.0.0.0:8443", "--health-listen", "0.0.0.0:8080", "--require-hybrid-pqc", "--mode", "monitor"]
