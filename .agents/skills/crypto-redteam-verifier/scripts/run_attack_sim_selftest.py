@@ -74,7 +74,8 @@ def run_selftest() -> int:
         ):
             lf = repo_root / "lean" / fname
             if lf.exists():
-                proc = subprocess.run([lean_bin, str(lf)], capture_output=True, text=True, check=True)
+                # cwd=repo_root so elan resolves the toolchain pinned in ./lean-toolchain
+                proc = subprocess.run([lean_bin, str(lf)], cwd=repo_root, capture_output=True, text=True, check=True)
                 out = proc.stdout + proc.stderr
                 assert "sorryAx" not in out and "Classical.choice" not in out
                 lean_files_checked += 1

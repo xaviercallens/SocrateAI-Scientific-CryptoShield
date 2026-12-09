@@ -22,8 +22,8 @@ jobs:
         with:
           python-version: "3.11"
 
-      - name: Install pinned dependencies
-        run: python3 -m pip install "numpy>=1.26,<3.0"
+      - name: Install package with the optional numerical-simulation extra
+        run: python3 -m pip install -e ".[sim]" "numpy>=1.26,<3.0"
 
       - name: Set up Rust stable toolchain
         uses: dtolnay/rust-toolchain@stable
@@ -47,6 +47,8 @@ jobs:
       - name: Run Python unit & regression tests (fail on SyntaxWarning)
         env:
           PYTHONPATH: src
+          # Lean, cargo, a PDF renderer and numpy are all present here: any toolchain skip is a failure.
+          CRYPTOSHIELD_REQUIRE_TOOLCHAINS: "1"
         run: |
           export PATH="$HOME/.elan/bin:$PATH"
           python3 -W error::SyntaxWarning -m unittest discover -s tests -v

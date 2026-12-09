@@ -19,6 +19,8 @@ import tempfile
 from pathlib import Path
 from typing import Any, Dict, List, Tuple
 
+from ._optional import require_numpy
+
 
 # ---------------------------------------------------------------------------
 # Exact GF(2^128) Arithmetic (NIST SP 800-38D GCM Reflected Bit Representation)
@@ -176,7 +178,7 @@ def _toy_ec_mul(scalar: int, pt: Tuple[int, int], a_coef: int, p_mod: int) -> Tu
 # ---------------------------------------------------------------------------
 def _lll_reduce(basis: Any, delta: float = 0.75) -> Any:
     """Classic Lenstra-Lenstra-Lovasz (LLL) reduction for small integer/rational toy lattices."""
-    import numpy as np
+    np = require_numpy("socrate_crypto.leak_resilience_loop (leak-resilience audit)")
 
     b = np.array(basis, dtype=np.float64, copy=True)
     n = b.shape[0]
@@ -333,7 +335,7 @@ def verify_s3_partial_nonce_hnp_and_fault_hedged_ecdsa() -> Dict[str, Any]:
         u_vals.append(u_i)
 
     # Construct Kannan/Boneh-Venkatesan HNP embedding lattice (dim = m + 2 = 8)
-    import numpy as np
+    np = require_numpy("socrate_crypto.leak_resilience_loop (leak-resilience audit)")
 
     m = len(t_vals)
     dim = m + 2
@@ -532,7 +534,7 @@ def verify_s4_aes_gcm_forbidden_attack_and_stateful_wots(repo_root: Path) -> Dic
 
 def verify_s5_order2_timing_and_rust_ct_ppk(repo_root: Path) -> Dict[str, Any]:
     """S5: Verify Order-2 Dudect catches equal-mean variance leaks + Rust PpkSecret constant-length ops."""
-    import numpy as np
+    np = require_numpy("socrate_crypto.leak_resilience_loop (leak-resilience audit)")
     from .mini_cirg import detect_timing_leakage_welch
 
     rng = np.random.default_rng(20261209)
