@@ -4,8 +4,8 @@ build-backend = "setuptools.build_meta"
 
 [project]
 name = "socrate-crypto"
-version = "0.1.0"
-description = "Reproducible mathematical cryptanalysis, ECC optimization/risk modeling, NIST seed verification, and NSA PP-26-4956 / Chrome 164 compliance auditing."
+version = "2.0.0"
+description = "SocrateAI Scientific CryptoShield v2.0.0: Turnkey Hybrid-PQC Edge Firewall, 10-Scenario Leak-Resilience Gate, 43-Profile Standard Matcher, Signed Threat Feed, Bilingual Web GUI, and Constructive Lean 4 Proofs."
 readme = "README.md"
 requires-python = ">=3.11"
 dependencies = [

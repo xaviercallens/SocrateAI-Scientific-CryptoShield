@@ -1,4 +1,5 @@
-# Quickstart sidecar deployment: drop `runux-crypto-fw` in front of ANY existing TLS service.
+# SocrateAI CryptoShield v2.0.0 — Quickstart Edge Sidecar: drop `runux-crypto-fw` in front of ANY TLS/IKE service.
+# Default-ON Hybrid PQC + QUIC UDP:8443 Block + Core-Dump Disabled (zero TLS termination, zero private keys).
 # Build from repository root:
 #   docker compose -f sdk/docker/docker-compose.quickstart.yml up --build
 
@@ -12,10 +13,13 @@ services:
       - no-new-privileges:true
     cap_drop:
       - ALL
+    ulimits:
+      core: 0
     extra_hosts:
       - "host.docker.internal:host-gateway"
     ports:
       - "8443:8443/tcp"
+      - "8443:8443/udp"
       - "8500:8500/udp"
       - "127.0.0.1:8080:8080/tcp"
     command:
@@ -23,10 +27,14 @@ services:
       - "0.0.0.0:8443"
       - "--tls-upstream"
       - "${TLS_UPSTREAM:-host.docker.internal:9443}"
+      - "--quic-block-listen"
+      - "0.0.0.0:8443"
       - "--ike-listen"
       - "0.0.0.0:8500"
       - "--ike-upstream"
       - "${IKE_UPSTREAM:-host.docker.internal:9500}"
       - "--health-listen"
       - "0.0.0.0:8080"
+      - "--require-hybrid-pqc"
+      - "--strict-client-groups"
     restart: unless-stopped

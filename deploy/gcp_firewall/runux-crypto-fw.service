@@ -31,7 +31,9 @@ SystemCallFilter=@system-service
 SystemCallFilter=~@privileged @resources @mount @reboot @swap @clock @module @raw-io @obsolete
 SystemCallArchitectures=native
 UMask=0077
+LimitCORE=0
 MemoryMax=128M
+MemorySwapMax=0
 CPUQuota=50%
 ExecStart=/usr/local/bin/runux-crypto-fw \
   --tls-listen 0.0.0.0:8443 --tls-upstream 127.0.0.1:9443 \

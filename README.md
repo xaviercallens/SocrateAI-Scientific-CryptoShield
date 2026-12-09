@@ -2,11 +2,12 @@
 
 **Turnkey Open-Source Intelligent Cryptographic Firewall Shield (Default-ON Hybrid PQC + Multi-Record TLS Reassembly + QUIC/ECH/0-RTT Blocks), Real-Time Risk Web GUI, Pinned ECDSA-P384 Signed Threat-Intel Feed, 43-Profile Standard Algorithm Matcher (incl. `AES-256-GCM-SIV`), 10-Scenario Adversarial Leak-Resilience Gate, Constructive Lean 4 Proofs (5 Proofs, 0 `sorry`), and Fail-Closed Mini-CIRG CI/CD Gate — Built for Cryptographers, SMEs/PMEs & Open-Source Projects.**
 
-[![License: MIT](https://img.shields.io/badge/License-MIT-blue.svg)](#8-license--responsible-defensive-use)
+[![License: MIT](https://img.shields.io/badge/License-MIT-blue.svg)](#9-license--responsible-defensive-use)
 [![Lean 4.36.0](https://img.shields.io/badge/Lean_4.36.0-5_Constructive_Proofs_(0_sorry)-brightgreen.svg)](#5-five-constructive-lean-4360-formal-proofs-0-sorryax-0-classicalchoice)
 [![Rust Zero-Unsafe](https://img.shields.io/badge/Rust-no__std_%7C_0_unsafe_%7C_1.12_MB_RSS-orange.svg)](#6-live-real-world-validation-local-host--low-cost-gcp-e2-micro-spot-vm)
 [![Leak-Shield Gate](https://img.shields.io/badge/10--Scenario_Leak_Gate-10%2F10_PASS_(4--Loop_Red--Team_APPROVED)-success.svg)](#3b-10-scenario-adversarial-leak-resilience-shield-v160-leak-shield)
-[![Release](https://img.shields.io/badge/Release-v1.6.0--leak--shield-blueviolet.svg)](#4-release-wave-architecture-v100--v160)
+[![Release](https://img.shields.io/badge/Release-v2.0.0-blueviolet.svg)](RELEASE_NOTES_v2.0.0.md)
+[![Red-Alert Review](https://img.shields.io/badge/Community-Call_to_Reproduce_%26_Red--Alert_Review-red.svg)](#8-call-to-community-reproduce-improve--red-alert-team-review)
 
 ---
 
@@ -21,7 +22,7 @@ Small businesses (PMEs/startups) and open-source maintainers rarely have a dedic
 
 ```mermaid
 flowchart LR
-    INET["Internet / Clients"] --> FW["runux-crypto-fw (v1.6.0)<br/>Zero-Unsafe Rust Edge Shield<br/>Hybrid PQC Default | Multi-Record TLS | QUIC/ECH/0-RTT Drop"]
+    INET["Internet / Clients"] --> FW["runux-crypto-fw (v2.0.0)<br/>Zero-Unsafe Rust Edge Shield<br/>Hybrid PQC Default | Multi-Record TLS | QUIC/ECH/0-RTT Drop"]
     FW -- "ALLOW: TLS 1.3 RFC 10024 Hybrid PQC<br/>IKEv2 ECP-384 + RFC 8784 PPK" --> APP["Your Existing App / Proxy<br/>Nginx, Caddy, HAProxy, K8s, VPN"]
     FW -- "DROP: P-256, Standalone P-384*, QUIC,<br/>ECH, 0-RTT, Smuggling (JSONL Logs)" --> GUI["CryptoShield Web GUI (:8484)<br/>Alerts, Plan B Scan, 43-Profile Matcher & CBOM"]
     FEED["Pinned ECDSA-P384 Signed Threat Feed<br/>Leaks + AI Discoveries + Wire Signatures<br/>Domain-Separated Sig + Anti-Downgrade + Anti-Rollback"] --> GUI
@@ -44,8 +45,8 @@ Choose the deployment path that fits your team — **no enterprise license, no v
 | Deployment Mode | Setup Time | Cost / Footprint | What You Get Immediately | Command / Entry Point |
 | :--- | :---: | :---: | :--- | :--- |
 | **1. Local Web GUI & Risk Console (Zero Dependencies)** | **1 min** | Python 3.11 stdlib only (`0` pip installs) | Bilingual FR/EN Web Dashboard at `http://127.0.0.1:8484`: Live Firewall Alerts, Read-Only Plan B Repo Scan + Dry-Run Diffs, 43-Profile Standard/OID Matcher (incl. `AES-256-GCM-SIV`), CycloneDX 1.6 CBOM Checker, and Pinned ECDSA-P384 Threat-Feed Updater | `bash deploy/shield_quickstart.sh --scan-dir /path/to/project` |
-| **2. Docker Compose Turnkey Stack (Firewall + Web GUI)** | **2 min** | ~50 MB RAM total (hardened non-root, `read_only`, `cap_drop: ALL`) | `runux-crypto-fw` edge shield on `:8443` (TLS) & `:8500` (IKEv2) + `cryptoshield-gui` dashboard locked to `127.0.0.1:8484` with mandatory Bearer token | [`sdk/docker/docker-compose.shield-gui.yml`](sdk/docker/docker-compose.shield-gui.yml) |
-| **3. Low-Cost Cloud Spot VM Firewall** | **3 min** | ~\$2–\$6/mo (`e2-micro` Spot VM, `1.12 MB` RSS) | Hardened `systemd` (`1.2 OK`) edge shield blocking weak TLS/IKEv2 downgrades & smuggling in front of any origin | `deploy/gcp_firewall/deploy_gcp_vm.sh` |
+| **2. Docker Compose Turnkey Stack (Firewall + Web GUI)** | **2 min** | ~50 MB RAM total (`read_only`, `cap_drop: ALL`, `ulimits: core=0`) | Default-ON Hybrid PQC `runux-crypto-fw` on `:8443/tcp` (TLS), `:8443/udp` (QUIC block), `:8500/udp` (IKEv2 PPK) + `cryptoshield-gui` dashboard locked to `127.0.0.1:8484` with mandatory Bearer token | [`sdk/docker/docker-compose.shield-gui.yml`](sdk/docker/docker-compose.shield-gui.yml) |
+| **3. Multi-Cloud 3-Minute First-Level Shield (GCP / AWS / K8s)** | **3 min** | ~\$2–\$6/mo (`e2-micro` Spot VM, `1.12–1.20 MB` RSS) or native AWS/K8s | Unified dry-run-by-default launcher for GCP Spot VM (`systemd 1.2 OK`), AWS ALB PQ TLS 1.3 + CloudFront `TLSv1.3_2025` Terraform, and Kubernetes `ingress-nginx` + `cert-manager` P-384 | [`deploy/cloud_quickstart.sh`](deploy/cloud_quickstart.sh) |
 | **4. GitHub Actions Fail-Closed CI Gate (SARIF 2.1.0)** | **2 min** | Free (GitHub Actions) | Blocks PRs introducing P-256 CAs, weak TLS/IKE, hardcoded keys, or BN254 precompiles; self-checks with 5 `AutoevolveAI` negative controls | [`sdk/github-action/cryptoshield-gate-template.yml`](sdk/github-action/cryptoshield-gate-template.yml) |
 | **5. Embed `#![no_std]` Rust Crate Directly** | **5 min** | Zero `unsafe`, zero heap | Drop-in TLS 1.3 (incl. HRR) & IKEv2/RFC 8784 PPK wire inspection inside any Rust proxy, service, or kernel | [`sdk/rust_embed_example/src/main.rs`](sdk/rust_embed_example/src/main.rs) |
 
@@ -56,13 +57,20 @@ Choose the deployment path that fits your team — **no enterprise license, no v
 bash deploy/shield_quickstart.sh --scan-dir .
 # -> Open http://127.0.0.1:8484 (FR/EN toggle, strict CSP, loopback-only by default)
 
-# Option B — Launch Firewall Shield + Web GUI together via Docker Compose
+# Option B — Launch Hardened Firewall Shield + Web GUI via Docker Compose (2 minutes!)
+# Default-ON Hybrid PQC + UDP:8443 QUIC block + Core-Dump 0 + read-only non-root containers
+bash deploy/cloud_quickstart.sh --check-only
 CRYPTOSHIELD_AUTH_TOKEN="$(openssl rand -hex 24)" \
-SCAN_TARGET=/path/to/your/app \
+SCAN_TARGET="$(pwd)/your-app" \
 docker compose -f sdk/docker/docker-compose.shield-gui.yml up -d --build
-# -> Firewall protects :8443 / :8500; Dashboard live at http://127.0.0.1:8484
+# -> Shield protects :8443/tcp (TLS), :8443/udp (QUIC drop), :8500/udp (IKEv2); GUI at http://127.0.0.1:8484
 
-# Option C — 60-Second End-to-End Interactive CLI Showcase
+# Option C — Preview 3-Minute Cloud First-Level Protection (GCP Spot VM, AWS ALB/CloudFront, Kubernetes)
+bash deploy/cloud_quickstart.sh --target gcp
+bash deploy/cloud_quickstart.sh --target aws
+bash deploy/cloud_quickstart.sh --target k8s
+
+# Option D — 60-Second End-to-End Interactive CLI Showcase
 PYTHONPATH=src python3 examples/community_quickstart_demo.py
 ```
 
@@ -152,7 +160,7 @@ Following an adversarial Red-Team audit of all 10 major real-world cryptographic
 
 ---
 
-## 4. Release Wave Architecture (`v1.0.0` → `v1.6.0`)
+## 4. Release Wave Architecture (`v1.0.0` → `v2.0.0`)
 
 | Wave / Release | Tag | Core Deliverables | Independent Red-Team & Live Proof |
 | :--- | :---: | :--- | :--- |
@@ -167,6 +175,7 @@ Following an adversarial Red-Team audit of all 10 major real-world cryptographic
 | **CrowdShield & JEPA-Sec / GWAYA AI** | **`v1.4.0-crowd-shield-jepa`** | Open-source CrowdStrike-style zero-PII GitHub threat sharing + Byzantine quorum feed aggregator (`cli.py crowd-report`, `.github/workflows/crowd-intel-merge.yml`), live pure-Python `JEPA-Sec Micro` latent anomaly engine + poisoning-resistant bounded EMA adapter (`cli.py jepa-sec`, `models/jepa_sec_micro_open_weights_v1.json`), 4-profile open-weights `GWAYA`/`JEPA-Sec` catalog, and Web GUI Tab 4 integration | 3-Loop **APPROVED** (21 findings closed) + `51/51` tests & zero-`numpy` stdlib verified |
 | **Plan B Emergency Waves B1 & B2** | **`v1.5.0` / `v1.5.1`** | Emergency CloudFront/OpenSSL 3.5 WebPKI & multi-language `BN254` → `EIP-2537` / STARK patching (`circom_to_bls12_381_or_stark.sh`), local + live GCP Spot VM benchmark harness (`scripts/benchmark_wave_spot_vm.py`), and cryptographer validation PDF pipeline | 3-Loop **APPROVED** + sealed SHA-256 benchmark artifacts & live Spot VM metrics |
 | **10-Scenario Leak-Resilience & Closed-Loop Shield** | **`v1.6.0-leak-shield`** | Default-ON `--require-hybrid-pqc`, bounded multi-record PQC TLS `0x16` reassembly (`<= 32 KiB`), `QUIC`/`ECH`/`0x002A` blocks, **43-profile** matcher (+ RFC 8452 `AES-256-GCM-SIV` KAT), FIPS 186-5 Hedged ECDSA + $E(\mathbb{F}_{65539})$ public-key self-verify, Order-2/Cropped Dudect + Rust `ct_eq_padded`/`copy_to_fixed`/`AtomicUsize`, `ZeroizingSecretBuf` + `prctl(PR_SET_DUMPABLE, 0)`, extension-agnostic binary/non-PEM `gwaya-gate`, pinned domain-separated ECDSA-P384 threat feed, **9-pillar** dress rehearsal, and `cli.py leak-audit --strict` | **4-Loop Independent Red-Team `APPROVED`** (`0 CRIT / 0 HIGH / 0 MED`, 21 findings locked) + **`64/64` tests**, `10/10` Rust, `5/5` Lean 4, `11/11` live firewall probes |
+| **v2.0.0 Turnkey Docker & Cloud First-Level Shield** | **`v2.0.0`** | Hardened Docker Compose (`--require-hybrid-pqc`, `--quic-block-listen`, `8443/udp`, `ulimits: core=0`), 3-minute multi-cloud launcher (`deploy/cloud_quickstart.sh` for Docker/GCP/AWS/K8s), `pyproject.toml` `2.0.0`, formal [`SECURITY.md`](SECURITY.md), [`CONTRIBUTING.md`](CONTRIBUTING.md), and [`RELEASE_NOTES_v2.0.0.md`](RELEASE_NOTES_v2.0.0.md) with open Call to Reproduce & Red-Alert Team Review | **Independent Red-Team `APPROVED`** + **`65/65` tests**, `10/10` Rust, `5/5` Lean 4, `10/10` leak-audit, `9/9` dress rehearsal, `19/19` live GCP Spot VM |
 
 ---
 
@@ -226,13 +235,13 @@ PYTHONPATH=src python3 -m socrate_crypto.cli gwaya-gate \
   --sarif-out cryptoshield.sarif \
   --cbom-out cryptoshield.cbom.json
 
-# 6. Full Verification Suite (64/64 Python/Lean/Rust Tests, Live Firewall, 9-Pillar Dress Rehearsal)
+# 6. Full Verification Suite (65/65 Python/Lean/Rust Tests, Live Firewall, 9-Pillar Dress Rehearsal)
 PYTHONPATH=src python3 -W error::SyntaxWarning -m unittest discover -s tests -v
 cargo test --manifest-path patches/wave3/runux_kernel/Cargo.toml
 cargo run  --manifest-path sdk/rust_embed_example/Cargo.toml
 bash deploy/local_validate_firewall.sh
 PYTHONPATH=src python3 .agents/skills/crypto-redteam-verifier/scripts/run_attack_sim_selftest.py --selftest
-PYTHONPATH=src python3 -m socrate_crypto.cli dress-rehearsal --include-live-local --out reports/v1_6_0_dress_rehearsal_evidence.json
+PYTHONPATH=src python3 -m socrate_crypto.cli dress-rehearsal --include-live-local --out reports/v2_0_0_dress_rehearsal_evidence.json
 
 # 7. SHA-256 Fast-Restart Offline Backup & Fail-Closed Restore (with Scenario #4 Rotation Sentinel)
 bash scripts/backup_fast_restart.sh
@@ -246,6 +255,17 @@ PYTHONPATH=src python3 -m socrate_crypto.cli attack-sim
 
 ---
 
-## 8. License & Responsible Defensive Use
+## 8. Call to Community: Reproduce, Improve & Red-Alert Team Review
+
+**We earn confidence through radical reproducibility and adversarial peer review — not trust-me claims.**  
+We invite open-source maintainers, enterprise security engineers, academic cryptographers, and **Red-Alert Teams** to:
+
+1. **Reproduce every single claim in 2–5 minutes** — run `lean` on all 5 proofs (`0 sorry`), `cargo test` (`10/10`), `leak-audit --strict` (`10/10`), `unittest` (`65/65`), `local_validate_firewall.sh`, and `dress-rehearsal --include-live-local` (`9/9`). Step-by-step instructions: **[`CONTRIBUTING.md`](CONTRIBUTING.md)**.
+2. **Attack CryptoShield `v2.0.0` like a Red-Alert Team** — try to smuggle TLS/IKEv2/QUIC/ECH frames past `runux-crypto-fw`, evade our non-PEM/ASN.1 binary key scanner, forge a threat-feed update, or break a Plan B dry-run rewrite. See our threat model, honest hardware/L7 boundaries, and disclosure process in **[`SECURITY.md`](SECURITY.md)**.
+3. **Improve & Share Back** — submit PRs for new Plan B templates, algorithm profiles, Lean 4 proofs, or opt-in zero-PII CrowdShield reports. Full changelog & validation scorecard: **[`RELEASE_NOTES_v2.0.0.md`](RELEASE_NOTES_v2.0.0.md)**.
+
+---
+
+## 9. License & Responsible Defensive Use
 
 **MIT License.** All cryptographic simulations operate strictly on public domain parameters, mathematical complexity models, toy finite fields ($p < 10^6$), self-generated ephemeral PKI fixtures, and explicitly authorized test instances. Never run live probes against third-party systems without explicit authorization.

@@ -3441,6 +3441,117 @@ class TestLeakResilienceLoopV160(unittest.TestCase):
             st_mem.update_feed(unsigned_next)
 
 
+class TestV2ReleaseDockerCloudAndTrustDocs(unittest.TestCase):
+    """Verify v2.0.0 release metadata, hardened Docker/Cloud quickstart, and Red-Alert community docs."""
+
+    def test_v2_release_packaging_docker_hardening_and_cloud_quickstart(self) -> None:
+        # 1. pyproject.toml bumped to 2.0.0 & core community trust documents exist with Red-Alert / reproduction guides
+        pyproject_txt = (ROOT / "pyproject.toml").read_text(encoding="utf-8")
+        self.assertIn('version = "2.0.0"', pyproject_txt)
+
+        for doc_name, required_tokens in (
+            ("SECURITY.md", ("Red-Alert", "HSM / KMS / TPM", "runux-crypto-fw", "Private Vulnerability Reporting")),
+            ("CONTRIBUTING.md", ("leak-audit --strict", "dress-rehearsal", "cargo test", "lean/*.lean")),
+            ("RELEASE_NOTES_v2.0.0.md", ("v2.0.0", "cloud_quickstart.sh", "AES-256-GCM-SIV", "Red-Alert")),
+            ("README.md", ("v2.0.0", "deploy/cloud_quickstart.sh", "SECURITY.md", "CONTRIBUTING.md")),
+        ):
+            doc_p = ROOT / doc_name
+            self.assertTrue(doc_p.is_file(), f"Missing v2.0.0 release doc: {doc_name}")
+            txt = doc_p.read_text(encoding="utf-8")
+            for tok in required_tokens:
+                self.assertIn(tok, txt, f"{doc_name} missing expected token {tok!r}")
+
+        # 2. Both Docker Compose files enforce Default-ON Hybrid PQC, QUIC UDP:8443 block, core=0, read_only, cap_drop: ALL,
+        #    tmpfs /tmp + long-form bind volume for GUI, openssl in Dockerfile.cryptoshield-gui, & LimitCORE=0 in GCP systemd
+        gui_df = (ROOT / "sdk/docker/Dockerfile.cryptoshield-gui").read_text(encoding="utf-8")
+        self.assertIn("openssl", gui_df)
+        gcp_svc = (ROOT / "deploy/gcp_firewall/runux-crypto-fw.service").read_text(encoding="utf-8")
+        self.assertIn("LimitCORE=0", gcp_svc)
+        self.assertIn("MemorySwapMax=0", gcp_svc)
+
+        for compose_rel in (
+            "sdk/docker/docker-compose.shield-gui.yml",
+            "sdk/docker/docker-compose.quickstart.yml",
+        ):
+            c_txt = (ROOT / compose_rel).read_text(encoding="utf-8")
+            for must_have in (
+                "read_only: true",
+                "no-new-privileges:true",
+                "- ALL",
+                "core: 0",
+                "8443:8443/udp",
+                "--quic-block-listen",
+                "--require-hybrid-pqc",
+                "--strict-client-groups",
+            ):
+                self.assertIn(must_have, c_txt, f"{compose_rel} missing hardening directive {must_have!r}")
+
+        gui_compose_txt = (ROOT / "sdk/docker/docker-compose.shield-gui.yml").read_text(encoding="utf-8")
+        self.assertIn("/tmp:rw,noexec,nosuid,size=16m", gui_compose_txt)
+        self.assertIn("type: bind", gui_compose_txt)
+        self.assertIn("target: /scan-target", gui_compose_txt)
+        try:
+            import yaml  # type: ignore
+
+            parsed_gui = yaml.safe_load(gui_compose_txt)
+            self.assertEqual(parsed_gui["services"]["runux-crypto-fw"]["ulimits"]["core"], 0)
+            self.assertEqual(parsed_gui["services"]["cryptoshield-gui"]["ulimits"]["core"], 0)
+            self.assertIn("/tmp:rw,noexec,nosuid,size=16m", parsed_gui["services"]["cryptoshield-gui"]["tmpfs"])
+            bind_vols = [v for v in parsed_gui["services"]["cryptoshield-gui"]["volumes"] if isinstance(v, dict)]
+            self.assertTrue(any(v.get("type") == "bind" and v.get("target") == "/scan-target" and v.get("read_only") is True for v in bind_vols))
+        except ImportError:
+            pass
+
+        # 3. deploy/cloud_quickstart.sh syntax, preflight, dry-run targets & fail-closed rejections
+        qs = ROOT / "deploy/cloud_quickstart.sh"
+        self.assertTrue(qs.is_file())
+        subprocess.run(["bash", "-n", str(qs)], check=True, capture_output=True)
+
+        preflight = subprocess.run(["bash", str(qs), "--check-only"], check=True, capture_output=True, text=True)
+        self.assertIn("CLOUD_QUICKSTART_PREFLIGHT: PASS", preflight.stdout)
+
+        for tgt in ("docker", "gcp", "aws", "k8s"):
+            res = subprocess.run(["bash", str(qs), "--target", tgt], check=True, capture_output=True, text=True)
+            self.assertIn("First-Level Protection Quickstart", res.stdout)
+
+        # V2-H2: Relative SCAN_DIR canonicalizes to absolute path in printed Docker Compose command
+        res_abs = subprocess.run(["bash", str(qs), "--target", "docker", "--scan-dir", "."], check=True, capture_output=True, text=True)
+        self.assertIn(f"SCAN_TARGET={ROOT.resolve()}", res_abs.stdout)
+
+        # Fail-closed checks: invalid target, missing arg, leading-dash, colon/metachar/symlink-parent SCAN_DIR,
+        # bad GCP_PROJECT, short CRYPTOSHIELD_AUTH_TOKEN, and gcp/aws/k8s --apply
+        self.assertEqual(subprocess.run(["bash", str(qs), "--target", "invalid"], capture_output=True).returncode, 2)
+        self.assertEqual(subprocess.run(["bash", str(qs), "--target"], capture_output=True).returncode, 2)
+        self.assertEqual(subprocess.run(["bash", str(qs), "--scan-dir", "-rf"], capture_output=True).returncode, 2)
+        self.assertEqual(subprocess.run(["bash", str(qs), "--target", "gcp", "--apply"], capture_output=True).returncode, 2)
+        self.assertEqual(subprocess.run(["bash", str(qs), "--target", "aws", "--apply"], capture_output=True).returncode, 2)
+        self.assertEqual(subprocess.run(["bash", str(qs), "--target", "k8s", "--apply"], capture_output=True).returncode, 2)
+
+        bad_proj_env = dict(__import__("os").environ, GCP_PROJECT="--bad-proj;id")
+        self.assertEqual(subprocess.run(["bash", str(qs), "--target", "gcp"], env=bad_proj_env, capture_output=True).returncode, 2)
+        short_tok_env = dict(__import__("os").environ, CRYPTOSHIELD_AUTH_TOKEN="short-token")
+        self.assertEqual(subprocess.run(["bash", str(qs), "--target", "docker", "--apply"], env=short_tok_env, capture_output=True).returncode, 2)
+
+        with tempfile.TemporaryDirectory() as td:
+            base = Path(td)
+            sym = base / "sym_app"
+            sym.symlink_to(base)
+            self.assertEqual(subprocess.run(["bash", str(qs), "--scan-dir", f"{sym}/"], capture_output=True).returncode, 2)
+            # Intermediate symlink parent (sym_parent/sub) MUST fail closed!
+            real_sub = base / "real_dir" / "sub"
+            real_sub.mkdir(parents=True)
+            sym_parent = base / "sym_parent"
+            sym_parent.symlink_to(base / "real_dir")
+            self.assertEqual(subprocess.run(["bash", str(qs), "--scan-dir", str(sym_parent / "sub")], capture_output=True).returncode, 2)
+            # Colon & shell metacharacters in directory names MUST fail closed!
+            colon_dir = base / "app:rw"
+            colon_dir.mkdir()
+            self.assertEqual(subprocess.run(["bash", str(qs), "--scan-dir", str(colon_dir)], capture_output=True).returncode, 2)
+            dollar_dir = base / 'evil"$(id)"dir'
+            dollar_dir.mkdir()
+            self.assertEqual(subprocess.run(["bash", str(qs), "--scan-dir", str(dollar_dir)], capture_output=True).returncode, 2)
+
+
 class TestSkillSelftests(unittest.TestCase):
     """Run every Antigravity skill helper script's --selftest cleanly."""
 
