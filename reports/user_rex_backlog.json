@@ -2,7 +2,7 @@
   "schema_version": "1.0.0",
   "epistemic_tag": "COMMUNITY_TELEMETRY",
   "cadence": "HOURLY_CONTINUOUS_IMPROVEMENT_LOOP",
-  "updated_utc": "2026-12-09T20:06:50Z",
+  "updated_utc": "2026-12-09T21:07:27Z",
   "items": [
     {
       "rex_id": "REX-001",
@@ -94,7 +94,7 @@
       "epistemic_tag": "COMMUNITY_TELEMETRY",
       "category": "MISSING_STACK_TEMPLATE",
       "severity": "HIGH",
-      "status": "OPEN",
+      "status": "RESOLVED",
       "title": "Top OSS web and runtime TLS 1.3 P-384 templates (PHP, MySQL/MariaDB, MongoDB, RabbitMQ, Node.js, Gunicorn)",
       "summary": "User REX request: ship turnkey drop-in TLS 1.3 P-384 + RFC 10024 hybrid hardened configs and auditor rules for the most widely deployed SME/OSS stacks (PHP streams/cURL/FPM, MySQL/MariaDB, MongoDB, RabbitMQ, Node.js TLS, Python Gunicorn/Uvicorn).",
       "environment": "SME / OSS Web & Data-Tier Stacks",
@@ -102,10 +102,10 @@
       "reports_count": 1,
       "priority_score": 42,
       "created_utc": "2026-12-09T18:12:13Z",
-      "updated_utc": "2026-12-09T18:12:13Z",
-      "resolved_in_tag": "",
-      "resolution_note": ""
+      "updated_utc": "2026-12-09T21:07:27Z",
+      "resolved_in_tag": "v2.7.0-rex006-oss-stacks-tls13",
+      "resolution_note": "Shipped 6 TLS 1.3 P-384 templates (PHP, MySQL/MariaDB, MongoDB, RabbitMQ, Node.js, Gunicorn/Uvicorn; 34 Plan B templates total, 0 B1 self-audit findings), expanded SCANNABLE_EXTENSIONS (.php/.mjs/.cjs), added oss-runtime-tls-weak auditor checks, Rule 12 dry-run diffs, and B1 Standard Matcher links."
     }
   ],
-  "integrity_sha256": "781e987057680b1d658a975d528797490b6ba72bf665e46cbff6d798142ac59f"
+  "integrity_sha256": "bdc7e769bcc74ddbaf5cfc839c20835be41c846243051c70fb677a341d15b1dc"
 }

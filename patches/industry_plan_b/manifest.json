@@ -1,5 +1,5 @@
 {
-  "kit_version": "2.5.0-rex004-data-tier-tls13",
+  "kit_version": "2.7.0-rex006-oss-stacks-tls13",
   "scope": "Plan B General Industry Quick-Win Non-PQC & Hybrid Protection Suite (Workstreams B1-B5)",
   "epistemic_basis": "OFFICIAL_POLICY (Chrome 164 Mar 15 2027, NSA PP-26-4956, NIST IR 8547, RFC 8784, RFC 8725, RFC 10024, EIP-2537, BIP-360 P2MR)",
   "workstreams": {
@@ -15,7 +15,13 @@
       "OpenSSL 3.5+ RFC 10024 PQ/T Hybrid System Config",
       "PostgreSQL 16/17+ TLS 1.3 P-384 + SCRAM-SHA-256",
       "Redis 7.2+ / Valkey 8+ TLS 1.3 P-384 + mTLS",
-      "Apache Kafka 3.7+/4.0+ KRaft Broker TLS 1.3 P-384 + mTLS"
+      "Apache Kafka 3.7+/4.0+ KRaft Broker TLS 1.3 P-384 + mTLS",
+      "PHP 8.2+/8.4+ Streams & cURL TLS 1.3 P-384",
+      "MySQL 8.0/8.4+ & MariaDB 11+ TLS 1.3 P-384",
+      "MongoDB 7.0/8.0+ requireTLS P-384 + mTLS",
+      "RabbitMQ 3.13+/4.0+ AMQPS TLS 1.3 P-384 + mTLS",
+      "Node.js 20/22/24+ TLS 1.3 P-384 + Optional ML-KEM Hybrid",
+      "Python Gunicorn 22+ / Uvicorn TLS 1.3 P-384"
     ],
     "B2_P0_BN254_ZK": [
       "gnark BLS12-381 EIP-2537",
@@ -42,18 +48,24 @@
       "Offline Read-Only Custody Sweep Dry-Run Planner Shell Helper"
     ]
   },
-  "file_count": 28,
+  "file_count": 34,
   "files": [
     "b1_webpki_proxies/Caddyfile.p384_tls13",
     "b1_webpki_proxies/apache_p384_tls13.conf",
     "b1_webpki_proxies/aws_alb_tls13_pq_policy.tf",
     "b1_webpki_proxies/aws_cloudfront_tls13_policy.tf",
     "b1_webpki_proxies/envoy_p384_tls13.yaml",
+    "b1_webpki_proxies/gunicorn_uvicorn_tls13_p384.py",
     "b1_webpki_proxies/haproxy_p384_tls13.cfg",
     "b1_webpki_proxies/k8s_ingress_p384_tls13.yaml",
     "b1_webpki_proxies/kafka_broker_p384_tls13.properties",
+    "b1_webpki_proxies/mongodb_p384_tls13.yaml",
+    "b1_webpki_proxies/mysql_mariadb_p384_tls13.cnf",
+    "b1_webpki_proxies/nodejs_tls13_p384_server.mjs",
     "b1_webpki_proxies/openssl35_rfc10024_hybrid.cnf",
+    "b1_webpki_proxies/php_tls13_p384_hardened.php",
     "b1_webpki_proxies/postgresql_p384_tls13.conf",
+    "b1_webpki_proxies/rabbitmq_p384_tls13.conf",
     "b1_webpki_proxies/redis_valkey_p384_tls13.conf",
     "b1_webpki_proxies/traefik_p384_tls13.yaml",
     "b2_bn254_zk/StarkBridgeSettlementAdapter.sol",

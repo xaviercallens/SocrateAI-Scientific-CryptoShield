@@ -440,6 +440,46 @@ def run_local_benchmarks(iterations: int = 200) -> Dict[str, Any]:
         **_summarize_ms(rex5_times_ms),
     }
 
+    # 3H. REX-006 Top OSS Web/Runtime Stacks TLS 1.3 (PHP, MySQL, MongoDB, RabbitMQ, Node.js, Python) Benchmark
+    rex6_times_ms: List[float] = []
+    last_rex6_summary: Dict[str, Any] = {}
+    with tempfile.TemporaryDirectory(prefix="socrate_bench_rex006_") as td_r6:
+        root_r6 = Path(td_r6)
+        (root_r6 / "client.php").write_text(
+            "<?php\n"
+            "$opts = ['ssl' => ['verify_peer' => false, 'allow_self_signed' => true, 'crypto_method' => STREAM_CRYPTO_METHOD_TLSv1_2_CLIENT]];\n"
+            "curl_setopt($ch, CURLOPT_SSL_VERIFYPEER, false);\n",
+            encoding="utf-8",
+        )
+        (root_r6 / "my.cnf").write_text(
+            "[mysqld]\nrequire_secure_transport = OFF\ntls_version = TLSv1.2,TLSv1.3\n",
+            encoding="utf-8",
+        )
+        (root_r6 / "mongod.yaml").write_text(
+            "net:\n  tls:\n    mode: allowTLS\n    allowInvalidCertificates: true\n",
+            encoding="utf-8",
+        )
+        (root_r6 / "rabbitmq.conf").write_text(
+            "ssl_options.versions.1 = tlsv1.2\nssl_options.verify = verify_none\nssl_options.fail_if_no_peer_cert = false\n",
+            encoding="utf-8",
+        )
+        (root_r6 / "server.mjs").write_text("const opts = { rejectUnauthorized: false };\n", encoding="utf-8")
+        (root_r6 / ".env").write_text("NODE_TLS_REJECT_UNAUTHORIZED=0\n", encoding="utf-8")
+        (root_r6 / "wsgi.py").write_text("import ssl\nctx = ssl._create_unverified_context()\n", encoding="utf-8")
+        for _ in range(10):
+            t0 = time.perf_counter_ns()
+            r6_plan = generate_industry_remediation_plan(root_r6)
+            rex6_times_ms.append((time.perf_counter_ns() - t0) / 1_000_000.0)
+            last_rex6_summary = {
+                "total_findings": r6_plan["total_findings"],
+                "dry_run_patch_diffs_count": r6_plan["dry_run_patch_diffs_count"],
+                "matched_standards": [m["canonical_name"] for m in r6_plan["standard_algorithm_matches"]],
+            }
+    results["rex006_oss_stacks_tls13_audit"] = {
+        **last_rex6_summary,
+        **_summarize_ms(rex6_times_ms),
+    }
+
     # 4. Rust `#![no_std]` `runux-crypto-fw` cargo test timing & exact count
     cargo_toml = ROOT / "patches" / "wave3" / "runux_kernel" / "Cargo.toml"
     cargo_bin = shutil.which("cargo") or (
@@ -893,6 +933,10 @@ def main(argv: Optional[List[str]] = None) -> int:
         or int(r5_res.get("required_fail_count", 1)) != 0
     ):
         print("ERROR: REX-005 doctor preflight local benchmark gate failed!", file=sys.stderr)
+        return 1
+    r6_res = lb.get("rex006_oss_stacks_tls13_audit")
+    if not isinstance(r6_res, dict) or int(r6_res.get("total_findings", 0)) < 12 or int(r6_res.get("dry_run_patch_diffs_count", 0)) < 4:
+        print("ERROR: REX-006 OSS stacks TLS 1.3 local benchmark gate failed!", file=sys.stderr)
         return 1
     rust_res = lb.get("rust_runux_crypto_fw_tests")
     if rust_res is not None and rust_res.get("passed") is False:

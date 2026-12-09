@@ -1,0 +1,40 @@
+{
+  "proposal_bullets": [
+    "Closes User REX-006 & Expands Plan B Workstream B1 to the Top 6 SME/OSS Web, Runtime & Data-Tier Stacks (`patches/industry_plan_b/b1_webpki_proxies/`, 34 Plan B templates total, 0 B1/B4 self-audit findings): Ships turnkey TLS 1.3 P-384 + RFC 10024 hybrid-ready templates for PHP 8.2+/8.4+ Streams & cURL (`php_tls13_p384_hardened.php`, fail-closed `curl_setopt_array` + `CURLOPT_PROTOCOLS_STR` + `CURLOPT_SSL_EC_CURVES`), MySQL 8.0/8.4+ & MariaDB 11+ (`mysql_mariadb_p384_tls13.cnf`, including `admin_tls_ciphersuites`), MongoDB 7.0/8.0+ (`mongodb_p384_tls13.yaml`), RabbitMQ 3.13+/4.0+ (`rabbitmq_p384_tls13.conf` + documented Erlang/OTP 27+ `advanced.config` `supported_groups`), Node.js 20/22/24+ (`nodejs_tls13_p384_server.mjs`), and Python Gunicorn 22+ / Uvicorn (`gunicorn_uvicorn_tls13_p384.py`, fail-closed `TLS_REQUIRE_MTLS` + documented `OPENSSL_CONF` `Ciphersuites`).",
+    "Expanded Runtime & Config Auditor (`tls_pki_auditor.py`, rule `oss-runtime-tls-weak`, `.php`/`.mjs`/`.cjs` added to `SCANNABLE_EXTENSIONS`): Detects PHP cURL/PDO/stream TLS verification bypasses (including `CURLOPT_SSL_VERIFYHOST => 1|true` & quoted `'0'`/`'false'`) & legacy constants, MySQL/MariaDB `require_secure_transport=OFF`/`skip_ssl`/`ssl=0`/`ssl-mode=DISABLED|PREFERRED`/empty `tls_version`, MongoDB non-required `net.tls`/`net.ssl` modes, weak `disabledProtocols`, URI TLS bypasses & verification bypass flags, RabbitMQ explicit/implicit cleartext TCP 5672, `verify_none` & `fail_if_no_peer_cert=false`, Node.js `rejectUnauthorized: false|!1|0`, `NODE_TLS_REJECT_UNAUTHORIZED=0` (incl. JSON/brackets/`Dockerfile`) & `TLSv1*_method`, and Python `requests`/`httpx`/`aiohttp` `verify=False`/`ssl=False`, `cert_reqs=CERT_NONE`, `_create_unverified_context`/`_create_stdlib_context`, and `TLSVersion.TLSv1_2`.",
+    "Directive-Anchored Safe Dry-Run Remediation (`industry_plan_b.py` Rule 12 + `standard_matcher.py`): Generates read-only unified diffs preserving quotes, inline comments, YAML `:` spacing, and CRLF for MySQL/MariaDB, MongoDB (`mode`, `disabledProtocols`, verify flags), RabbitMQ (cleartext TCP -> `none`, duplicate legacy version slot disabling, `verify_peer`, `fail_if_no_peer_cert`), and Node.js `.env*`/`.sh`/`Dockerfile`/YAML files, with 100% Workstream B1 Standard Matcher catalog linkage across all 17 runtime tokens.",
+    "Multi-Layer Verification Gate: Validated via live GCP e2-micro Spot VM (`runux-crypto-fw-vm`) SHA-256 sealed benchmark, live Node.js `v20.20.1` + Python `3.11.2` + `py_compile` verification, Python suite (`-W error::SyntaxWarning`), `10/10` Rust `#![no_std]` kernel tests, `5/5` constructive Lean 4.36.0 proofs, `10/10` Leak-Resilience Gate, and independent multi-loop Red-Team security audit."
+  ],
+  "patch_templates": [
+    {
+      "path": "patches/industry_plan_b/b1_webpki_proxies/php_tls13_p384_hardened.php",
+      "standard": "NSA PP-26-4956 Action 2 / RFC 8446 / RFC 6125 (PHP 8.2+/8.4+)",
+      "purpose": "PHP Streams & cURL TLS 1.3 helper with fail-closed curl_setopt_array check, CURLOPT_PROTOCOLS_STR, CURLOPT_SSL_VERIFYHOST => 2, and CURLOPT_SSL_EC_CURVES (0 self-audit findings)."
+    },
+    {
+      "path": "patches/industry_plan_b/b1_webpki_proxies/mysql_mariadb_p384_tls13.cnf",
+      "standard": "NSA PP-26-4956 Action 2 / RFC 8446 (MySQL 8.0/8.4+ & MariaDB 11+)",
+      "purpose": "MySQL/MariaDB [mysqld] drop-in enforcing require_secure_transport = ON, tls_version = TLSv1.3, 256-bit AEAD tls_ciphersuites & admin_tls_ciphersuites, and P-384 PEM paths."
+    },
+    {
+      "path": "patches/industry_plan_b/b1_webpki_proxies/mongodb_p384_tls13.yaml",
+      "standard": "NSA PP-26-4956 Action 2 / RFC 8446 / x509 mTLS (MongoDB 7.0/8.0+)",
+      "purpose": "MongoDB mongod.conf drop-in enforcing mode: requireTLS, disabledProtocols: TLS1_0,TLS1_1,TLS1_2, and mandatory peer/hostname verification."
+    },
+    {
+      "path": "patches/industry_plan_b/b1_webpki_proxies/rabbitmq_p384_tls13.conf",
+      "standard": "NSA PP-26-4956 Action 2 / RFC 8446 / AMQPS mTLS (RabbitMQ 3.13/4.0+)",
+      "purpose": "Valid cuttlefish RabbitMQ conf.d drop-in disabling cleartext AMQP (listeners.tcp = none) and enforcing TLS 1.3, 256-bit AEAD, verify_peer, fail_if_no_peer_cert = true, plus Erlang/OTP 27+ advanced.config supported_groups guidance."
+    },
+    {
+      "path": "patches/industry_plan_b/b1_webpki_proxies/nodejs_tls13_p384_server.mjs",
+      "standard": "NSA PP-26-4956 Action 2 / RFC 8446 / Optional OpenSSL 3.5+ ML-KEM (Node.js 20/22/24+)",
+      "purpose": "Node.js ESM helper enforcing TLS 1.3-only, 256-bit AEAD, SSL_OP_NO_TICKET, rejectUnauthorized: true, and optional X25519MLKEM768 hybrid toggle (live-verified on Node 20)."
+    },
+    {
+      "path": "patches/industry_plan_b/b1_webpki_proxies/gunicorn_uvicorn_tls13_p384.py",
+      "standard": "NSA PP-26-4956 Action 2 / RFC 8446 / Python 3.11+ SSLContext (Gunicorn 22+ / Uvicorn)",
+      "purpose": "Gunicorn ssl_context hook enforcing TLSv1_3 min/max, OP_NO_TICKET, fail-closed TLS_REQUIRE_MTLS parser, documented OPENSSL_CONF Ciphersuites requirement, and OpenSSL 3.5+ ML-KEM toggle."
+    }
+  ]
+}

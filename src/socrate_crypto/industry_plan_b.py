@@ -464,6 +464,244 @@ ssl.truststore.type=PEM
 ssl.truststore.location=/etc/kafka/tls/ca-p384-truststore.pem
 """
 
+PHP_TLS13_P384_HARDENED_PHP = """<?php
+declare(strict_types=1);
+
+/**
+ * Plan B [P0.1 / REX-006] — PHP 8.2+/8.4+ Hardened TLS 1.3 P-384 Streams & cURL Helper
+ *
+ * Enforces TLS 1.3-only transport, mandatory peer + hostname verification (`CURLOPT_SSL_VERIFYHOST => 2`),
+ * fail-closed option verification, and zero self-signed bypasses.
+ * IMPORTANT (OpenSSL 3.5+ & PHP Streams):
+ * - PHP stream contexts cannot override TLS 1.3 ciphersuites or ML-KEM hybrid groups in userland; pair PHP-FPM / CLI
+ *   with `OPENSSL_CONF=/etc/ssl/openssl35_rfc10024_hybrid.cnf` so streams inherit 256-bit AEAD suites and RFC 10024
+ *   ML-KEM hybrids automatically.
+ * - For cURL, `CURLOPT_TLS13_CIPHERS` enforces 256-bit AEAD suites directly, and `CURLOPT_SSL_EC_CURVES` enforces
+ *   `secp384r1:secp521r1` unless `$useOpenSslConfGroups = true` (recommended on OpenSSL 3.5+ with `OPENSSL_CONF`).
+ * - For inbound PHP-FPM traffic, terminate TLS 1.3 P-384 + RFC 10024 at Nginx/Caddy/HAProxy in front of PHP-FPM.
+ */
+
+function socrate_tls13_stream_context(string $caFile = '/etc/ssl/certs/ca-certificates.crt', ?string $clientPem = null): mixed
+{
+    $ssl = [
+        'crypto_method'       => STREAM_CRYPTO_METHOD_TLSv1_3_CLIENT,
+        'verify_peer'         => true,
+        'verify_peer_name'    => true,
+        'allow_self_signed'   => false,
+        'verify_depth'        => 5,
+        'cafile'              => $caFile,
+        'SNI_enabled'         => true,
+        'disable_compression' => true,
+        'capture_peer_cert'   => true,
+    ];
+    if ($clientPem !== null && $clientPem !== '') {
+        // Vault-mounted 0600 P-384 mTLS client cert+key bundle (never store in Git)
+        $ssl['local_cert'] = $clientPem;
+    }
+    return stream_context_create(['ssl' => $ssl]);
+}
+
+function socrate_tls13_curl_handle(
+    string $url,
+    string $caFile = '/etc/ssl/certs/ca-certificates.crt',
+    bool $useOpenSslConfGroups = false
+): CurlHandle {
+    if (!str_starts_with(strtolower($url), 'https://')) {
+        throw new InvalidArgumentException('Refusing non-HTTPS URL for hardened TLS 1.3 cURL handle');
+    }
+    $ch = curl_init($url);
+    if ($ch === false) {
+        throw new RuntimeException('curl_init failed');
+    }
+    $opts = [
+        CURLOPT_RETURNTRANSFER => true,
+        CURLOPT_FOLLOWLOCATION => false,
+        CURLOPT_SSLVERSION     => CURL_SSLVERSION_TLSv1_3,
+        CURLOPT_SSL_VERIFYPEER => true,
+        CURLOPT_SSL_VERIFYHOST => 2,
+        CURLOPT_CAINFO         => $caFile,
+        CURLOPT_TLS13_CIPHERS  => 'TLS_AES_256_GCM_SHA384:TLS_CHACHA20_POLY1305_SHA256',
+        CURLOPT_CONNECTTIMEOUT => 5,
+        CURLOPT_TIMEOUT        => 15,
+    ];
+    if (defined('CURLOPT_PROTOCOLS_STR') && defined('CURLOPT_REDIR_PROTOCOLS_STR')) {
+        $opts[CURLOPT_PROTOCOLS_STR] = 'https';
+        $opts[CURLOPT_REDIR_PROTOCOLS_STR] = 'https';
+    } else {
+        $opts[CURLOPT_PROTOCOLS] = CURLPROTO_HTTPS;
+        $opts[CURLOPT_REDIR_PROTOCOLS] = CURLPROTO_HTTPS;
+    }
+    if (!$useOpenSslConfGroups && defined('CURLOPT_SSL_EC_CURVES')) {
+        $opts[CURLOPT_SSL_EC_CURVES] = 'secp384r1:secp521r1';
+    }
+    if (!curl_setopt_array($ch, $opts)) {
+        curl_close($ch);
+        throw new RuntimeException('Failed to apply hardened TLS 1.3 cURL options (fail-closed)');
+    }
+    return $ch;
+}
+"""
+
+MYSQL_MARIADB_P384_TLS13_CNF = """# Plan B [P0.1 / REX-006] — MySQL 8.0/8.4+ (and MariaDB 11+ notes) Hardened TLS 1.3 P-384 Drop-In
+# Deploy to `/etc/mysql/conf.d/99-socrate-tls13-p384.cnf` and restart mysqld.
+# Enforce per-account mTLS in SQL: `ALTER USER 'app'@'10.%' REQUIRE X509;` (with `caching_sha2_password`).
+# Pair mysqld with `OPENSSL_CONF=/etc/ssl/openssl35_rfc10024_hybrid.cnf` on OpenSSL 3.5+ for RFC 10024 ML-KEM hybrids.
+# MariaDB 11+ compatibility note: Keep `require_secure_transport`, `tls_version`, `ssl_cert`, `ssl_key`, `ssl_ca`;
+# remove MySQL-only `tls_ciphersuites`, `admin_tls_version`, and `admin_tls_ciphersuites` on MariaDB (MariaDB inherits
+# TLS 1.3 suites via OPENSSL_CONF).
+
+[mysqld]
+require_secure_transport = ON
+tls_version = TLSv1.3
+tls_ciphersuites = TLS_AES_256_GCM_SHA384:TLS_CHACHA20_POLY1305_SHA256
+admin_tls_version = TLSv1.3
+admin_tls_ciphersuites = TLS_AES_256_GCM_SHA384:TLS_CHACHA20_POLY1305_SHA256
+
+# Provision P-384 PEM files (`0600` key owned by `mysql`) via Vault/KMS/cert-manager:
+ssl_cert = /etc/mysql/tls/server-p384.crt
+ssl_key = /etc/mysql/tls/server-p384.key
+ssl_ca = /etc/mysql/tls/ca-p384.crt
+"""
+
+MONGODB_P384_TLS13_YAML = """# Plan B [P0.1 / REX-006] — MongoDB 7.0/8.0+ Hardened TLS 1.3 P-384 + mTLS (`mongod.conf`) Drop-In
+# Merge into `/etc/mongod.conf` and restart `mongod`.
+# Pair with `OPENSSL_CONF=/etc/ssl/openssl35_rfc10024_hybrid.cnf` on OpenSSL 3.5+ for RFC 10024 ML-KEM hybrid KEX.
+# For replica sets / sharded clusters, also enable `security.clusterAuthMode: x509` with P-384 member certs.
+
+net:
+  tls:
+    mode: requireTLS
+    certificateKeyFile: /etc/mongodb/tls/mongod-p384.pem
+    CAFile: /etc/mongodb/tls/ca-p384.crt
+    disabledProtocols: TLS1_0,TLS1_1,TLS1_2
+    allowConnectionsWithoutCertificates: false
+    allowInvalidCertificates: false
+    allowInvalidHostnames: false
+"""
+
+RABBITMQ_P384_TLS13_CONF = """# Plan B [P0.1 / REX-006] — RabbitMQ 3.13+/4.0+ (Erlang/OTP 27+) Hardened TLS 1.3 P-384 + mTLS Drop-In
+# Deploy to `/etc/rabbitmq/conf.d/99-socrate-tls13-p384.conf` and restart `rabbitmq-server`.
+# Disables cleartext AMQP (`listeners.tcp = none`), enforces TLS 1.3-only 256-bit AEAD + mTLS.
+# IMPORTANT (TLS 1.3 Groups in Erlang/OTP 27+): `rabbitmq.conf` does NOT support `ssl_options.eccs.*` (which is
+# rejected by cuttlefish and only affects TLS 1.2). To pin TLS 1.3 key-exchange groups to P-384/P-521, also place
+# the following in `/etc/rabbitmq/advanced.config`:
+#   [{rabbit, [{ssl_options, [{supported_groups, [secp384r1, secp521r1]}]}]}].
+# For RFC 10024 ML-KEM hybrid KEX on AMQP, terminate hybrid TLS at a front Envoy/HAProxy/Nginx sidecar or upgrade
+# to an OTP release with native ML-KEM groups.
+# If enabling the management plugin, also configure `management.ssl.*` with TLS 1.3 and disable cleartext HTTP 15672.
+
+listeners.tcp = none
+listeners.ssl.default = 5671
+
+ssl_options.versions.1 = tlsv1.3
+ssl_options.verify = verify_peer
+ssl_options.fail_if_no_peer_cert = true
+ssl_options.honor_cipher_order = true
+
+ssl_options.ciphers.1 = TLS_AES_256_GCM_SHA384
+ssl_options.ciphers.2 = TLS_CHACHA20_POLY1305_SHA256
+
+# Provision P-384 PEM files (`0600` key owned by `rabbitmq`) out-of-band:
+ssl_options.cacertfile = /etc/rabbitmq/tls/ca-p384.crt
+ssl_options.certfile = /etc/rabbitmq/tls/server-p384.crt
+ssl_options.keyfile = /etc/rabbitmq/tls/server-p384.key
+"""
+
+NODEJS_TLS13_P384_SERVER_MJS = """// Plan B [P0.1 / REX-006] — Node.js 20/22/24+ Hardened TLS 1.3 P-384 + Optional RFC 10024 Hybrid Helper
+// Enforces TLS 1.3-only, 256-bit AEAD ciphers, SSL_OP_NO_TICKET, and strict peer certificate verification.
+// On Node.js 24+ (OpenSSL 3.5+), pass `{ enableMlKemHybrid: true }` to prepend `X25519MLKEM768` ahead of `secp384r1:secp521r1`
+// (or run with `OPENSSL_CONF=/etc/ssl/openssl35_rfc10024_hybrid.cnf`). Never set `NODE_TLS_REJECT_UNAUTHORIZED=0`.
+
+import crypto from 'node:crypto';
+import fs from 'node:fs';
+import https from 'node:https';
+
+export function createHardenedTlsOptions({
+  certPath,
+  keyPath,
+  caPath,
+  requireClientCert = true,
+  enableMlKemHybrid = false,
+}) {
+  if (!certPath || !keyPath || !caPath) {
+    throw new Error('certPath, keyPath, and caPath are required (load from vault-mounted 0600 paths)');
+  }
+  const ecdhCurve = enableMlKemHybrid
+    ? 'X25519MLKEM768:secp384r1:secp521r1'
+    : 'secp384r1:secp521r1';
+
+  return {
+    cert: fs.readFileSync(certPath),
+    key: fs.readFileSync(keyPath),
+    ca: fs.readFileSync(caPath),
+    minVersion: 'TLSv1.3',
+    maxVersion: 'TLSv1.3',
+    ciphers: 'TLS_AES_256_GCM_SHA384:TLS_CHACHA20_POLY1305_SHA256',
+    ecdhCurve,
+    honorCipherOrder: true,
+    requestCert: Boolean(requireClientCert),
+    rejectUnauthorized: true,
+    secureOptions: crypto.constants.SSL_OP_NO_TICKET,
+  };
+}
+
+export function createHardenedHttpsServer(tlsConfig, requestListener) {
+  const options = createHardenedTlsOptions(tlsConfig);
+  return https.createServer(options, requestListener);
+}
+"""
+
+GUNICORN_UVICORN_TLS13_P384_PY = '''"""Plan B [P0.1 / REX-006] — Python Gunicorn 22+ / Uvicorn Hardened TLS 1.3 P-384 Config.
+
+Launch Gunicorn with:
+    OPENSSL_CONF=/etc/ssl/openssl35_rfc10024_hybrid.cnf \\
+      gunicorn -c patches/industry_plan_b/b1_webpki_proxies/gunicorn_uvicorn_tls13_p384.py app:application
+
+IMPORTANT (TLS 1.3 Ciphersuites & OpenSSL 3.5+ RFC 10024 ML-KEM):
+- Python's `ssl.SSLContext` has no `set_ciphersuites()` API, so OpenSSL will still accept 128-bit
+  `TLS_AES_128_GCM_SHA256` unless `OPENSSL_CONF` sets
+  `Ciphersuites = TLS_AES_256_GCM_SHA384:TLS_CHACHA20_POLY1305_SHA256` (provided by
+  `patches/industry_plan_b/b1_webpki_proxies/openssl35_rfc10024_hybrid.cnf`).
+- Calling `ctx.set_ecdh_curve("secp384r1")` enforces classical P-384 ECDHE on OpenSSL 3.0-3.4.
+- On Python linked against OpenSSL 3.5+ with `OPENSSL_CONF`, set `SOCRATE_USE_OPENSSL_CONF_GROUPS=1`
+  to skip `set_ecdh_curve` so Python inherits RFC 10024 ML-KEM hybrid groups.
+- For Uvicorn CLI: terminate TLS 1.3 P-384 + RFC 10024 at Nginx/Caddy/Envoy or pass a hardened `ssl.SSLContext`.
+"""
+
+from __future__ import annotations
+
+import os
+import ssl
+
+
+def _resolve_mtls_mode() -> int:
+    """Parse TLS_REQUIRE_MTLS fail-closed (default ON; rejects typos instead of silently disabling mTLS)."""
+    raw = os.environ.get("TLS_REQUIRE_MTLS", "1").strip().lower()
+    if raw in {"1", "true", "yes", "on"}:
+        return ssl.CERT_REQUIRED
+    if raw in {"0", "false", "no", "off"}:
+        return ssl.CERT_NONE
+    raise ValueError(f"Invalid TLS_REQUIRE_MTLS value: {raw!r} (expected 1/true/yes/on or 0/false/no/off)")
+
+
+bind = os.environ.get("GUNICORN_BIND", "0.0.0.0:8443")
+certfile = os.environ.get("TLS_CERT_FILE", "/etc/app/tls/server-p384.crt")
+keyfile = os.environ.get("TLS_KEY_FILE", "/etc/app/tls/server-p384.key")
+ca_certs = os.environ.get("TLS_CA_FILE", "/etc/app/tls/ca-p384.crt")
+cert_reqs = _resolve_mtls_mode()
+
+
+def ssl_context(conf, default_ssl_context_factory):
+    """Gunicorn hook returning a fail-closed TLS 1.3 P-384 SSLContext with session tickets disabled."""
+    ctx = default_ssl_context_factory()
+    ctx.minimum_version = ssl.TLSVersion.TLSv1_3
+    ctx.maximum_version = ssl.TLSVersion.TLSv1_3
+    ctx.options |= getattr(ssl, "OP_NO_TICKET", 0)
+    if os.environ.get("SOCRATE_USE_OPENSSL_CONF_GROUPS", "0").strip().lower() not in {"1", "true", "yes", "on"}:
+        ctx.set_ecdh_curve("secp384r1")
+    return ctx
+'''
+
 # ---------------------------------------------------------------------------
 # Workstream B2 [P0]: EIP-2537 BLS12-381 (gnark) & Hash-Based STARK Adapter
 # ---------------------------------------------------------------------------
@@ -1505,6 +1743,12 @@ def generate_industry_plan_b_kit(out_dir: Path) -> Dict[str, Any]:
         "b1_webpki_proxies/postgresql_p384_tls13.conf": POSTGRESQL_P384_TLS13_CONF,
         "b1_webpki_proxies/redis_valkey_p384_tls13.conf": REDIS_VALKEY_P384_TLS13_CONF,
         "b1_webpki_proxies/kafka_broker_p384_tls13.properties": KAFKA_BROKER_P384_TLS13_PROPERTIES,
+        "b1_webpki_proxies/php_tls13_p384_hardened.php": PHP_TLS13_P384_HARDENED_PHP,
+        "b1_webpki_proxies/mysql_mariadb_p384_tls13.cnf": MYSQL_MARIADB_P384_TLS13_CNF,
+        "b1_webpki_proxies/mongodb_p384_tls13.yaml": MONGODB_P384_TLS13_YAML,
+        "b1_webpki_proxies/rabbitmq_p384_tls13.conf": RABBITMQ_P384_TLS13_CONF,
+        "b1_webpki_proxies/nodejs_tls13_p384_server.mjs": NODEJS_TLS13_P384_SERVER_MJS,
+        "b1_webpki_proxies/gunicorn_uvicorn_tls13_p384.py": GUNICORN_UVICORN_TLS13_P384_PY,
         "b2_bn254_zk/gnark_bls12_381_migration.go": GNARK_BLS12_381_MIGRATION_GO,
         "b2_bn254_zk/StarkBridgeSettlementAdapter.sol": STARK_VERIFIER_BRIDGE_ADAPTER_SOL,
         "b2_bn254_zk/circom_to_bls12_381_or_stark.sh": CIRCOM_TO_BLS12_381_OR_STARK_SH,
@@ -1533,7 +1777,7 @@ def generate_industry_plan_b_kit(out_dir: Path) -> Dict[str, Any]:
         written.append(rel)
 
     manifest = {
-        "kit_version": "2.5.0-rex004-data-tier-tls13",
+        "kit_version": "2.7.0-rex006-oss-stacks-tls13",
         "scope": "Plan B General Industry Quick-Win Non-PQC & Hybrid Protection Suite (Workstreams B1-B5)",
         "epistemic_basis": "OFFICIAL_POLICY (Chrome 164 Mar 15 2027, NSA PP-26-4956, NIST IR 8547, RFC 8784, RFC 8725, RFC 10024, EIP-2537, BIP-360 P2MR)",
         "workstreams": {
@@ -1546,6 +1790,12 @@ def generate_industry_plan_b_kit(out_dir: Path) -> Dict[str, Any]:
                 "PostgreSQL 16/17+ TLS 1.3 P-384 + SCRAM-SHA-256",
                 "Redis 7.2+ / Valkey 8+ TLS 1.3 P-384 + mTLS",
                 "Apache Kafka 3.7+/4.0+ KRaft Broker TLS 1.3 P-384 + mTLS",
+                "PHP 8.2+/8.4+ Streams & cURL TLS 1.3 P-384",
+                "MySQL 8.0/8.4+ & MariaDB 11+ TLS 1.3 P-384",
+                "MongoDB 7.0/8.0+ requireTLS P-384 + mTLS",
+                "RabbitMQ 3.13+/4.0+ AMQPS TLS 1.3 P-384 + mTLS",
+                "Node.js 20/22/24+ TLS 1.3 P-384 + Optional ML-KEM Hybrid",
+                "Python Gunicorn 22+ / Uvicorn TLS 1.3 P-384",
             ],
             "B2_P0_BN254_ZK": [
                 "gnark BLS12-381 EIP-2537",
@@ -1703,13 +1953,82 @@ _KAFKA_CLIENT_AUTH_NONE_RE = re.compile(
     r"^(\s*(?:listener\.name\.[^.\s:=]+\.)?ssl\.client\.auth\s*[:=]\s*)(['\"]?)(none|requested)(\2\s*)$",
     re.IGNORECASE,
 )
+# REX-006 Top OSS Stack directive-anchored dry-run rewrite regexes (MySQL/MariaDB, MongoDB, RabbitMQ, Node.js env)
+_MYSQL_CTX_ACTIVE_RE = re.compile(
+    r"(?:^\s*\[(?:mysqld|mariadb|mysql|client)\]\s*$|\b(?:require[_-]secure[_-]transport|tls[_-]version|admin_tls_version|innodb_buffer_pool|mysqld)\b)",
+    re.IGNORECASE | re.MULTILINE,
+)
+_MYSQL_REQ_SECURE_OFF_RW_RE = re.compile(
+    r"^(\s*require[_-]secure[_-]transport\s*=\s*)(['\"]?)(off|0|false|no)(\2\s*)$",
+    re.IGNORECASE,
+)
+_MYSQL_SSL_OFF_RW_RE = re.compile(
+    r"^(\s*ssl\s*=\s*)(['\"]?)(0|off|false|no)(\2\s*)$",
+    re.IGNORECASE,
+)
+_MYSQL_SSL_MODE_WEAK_RW_RE = re.compile(
+    r"^(\s*ssl[_-]mode\s*=\s*)(['\"]?)(DISABLED|PREFERRED)(\2\s*)$",
+    re.IGNORECASE,
+)
+_MYSQL_TLS_VER_RW_RE = re.compile(
+    r"^(\s*(?:admin_)?tls[_-]version\s*=\s*)(['\"]?)(.+?)(\2\s*)$",
+    re.IGNORECASE,
+)
+_MYSQL_TLS_VER_EMPTY_RW_RE = re.compile(
+    r"^(\s*(?:admin_)?tls[_-]version\s*=\s*)(['\"])(\2\s*)$",
+    re.IGNORECASE,
+)
+_MONGO_CTX_ACTIVE_RE = re.compile(
+    r"\b(?:certificateKeyFile|allowInvalidCertificates|allowInvalidHostnames|allowConnectionsWithoutCertificates|disabledProtocols|clusterAuthMode|mongod)\b",
+    re.IGNORECASE,
+)
+_MONGO_NET_KEY_ACTIVE_RE = re.compile(r"^\s*net\s*:\s*$", re.IGNORECASE | re.MULTILINE)
+_MONGO_TLS_KEY_ACTIVE_RE = re.compile(r"^\s*(?:tls|ssl)\s*:\s*$", re.IGNORECASE | re.MULTILINE)
+_MONGO_MODE_WEAK_RW_RE = re.compile(
+    r"^(\s*(?:net\.(?:tls|ssl)\.)?mode\s*[:=]\s*)(['\"]?)(disabled|allowTLS|preferTLS|allowSSL|preferSSL)(\2\s*)$",
+    re.IGNORECASE,
+)
+_MONGO_DISABLED_PROTOS_RW_RE = re.compile(
+    r"^(\s*(?:net\.(?:tls|ssl)\.)?disabledProtocols\s*[:=]\s*)(['\"]?)(TLS1_[012](?:\s*,\s*TLS1_[012])*|TLSv1\.[012](?:\s*,\s*TLSv1\.[012])*|none)(\2\s*)$",
+    re.IGNORECASE,
+)
+_MONGO_VERIFY_BYPASS_RW_RE = re.compile(
+    r"^(\s*(?:net\.(?:tls|ssl)\.)?(?:allowInvalidCertificates|allowInvalidHostnames|allowConnectionsWithoutCertificates)\s*[:=]\s*)(['\"]?)(true|1|yes)(\2\s*)$",
+    re.IGNORECASE,
+)
+_RABBITMQ_VERIFY_NONE_RW_RE = re.compile(
+    r"^(\s*(?:management\.)?ssl_options\.verify\s*=\s*)(['\"]?)(verify_none)(\2\s*)$",
+    re.IGNORECASE,
+)
+_RABBITMQ_NO_PEER_RW_RE = re.compile(
+    r"^(\s*(?:management\.)?ssl_options\.fail_if_no_peer_cert\s*=\s*)(['\"]?)(false|0|no)(\2\s*)$",
+    re.IGNORECASE,
+)
+_RABBITMQ_TLS_VER_RW_RE = re.compile(
+    r"^(\s*(?:management\.)?ssl_options\.versions\.[A-Za-z0-9_]+\s*=\s*)(['\"]?)(tlsv1\.2|tlsv1\.1|tlsv1|sslv3)(\2\s*)$",
+    re.IGNORECASE,
+)
+_RABBITMQ_TLS13_PRESENT_RE = re.compile(
+    r"^\s*(?:management\.)?ssl_options\.versions\.[A-Za-z0-9_]+\s*=\s*['\"]?tlsv1\.3['\"]?\s*$",
+    re.IGNORECASE | re.MULTILINE,
+)
+_RABBITMQ_SSL_LISTENER_ACTIVE_RE = re.compile(r"^\s*listeners\.ssl\.[A-Za-z0-9_]+\s*=", re.IGNORECASE | re.MULTILINE)
+_RABBITMQ_TCP_OPEN_RW_RE = re.compile(
+    r"^(\s*)listeners\.tcp\.[A-Za-z0-9_]+\s*=\s*(?!none\b)(\S+)(\s*)$",
+    re.IGNORECASE,
+)
+_NODE_TLS_REJECT_ENV_RW_RE = re.compile(
+    r"^(\s*(?:-\s+|(?:export|ENV)\s+)?['\"]?NODE_TLS_REJECT_UNAUTHORIZED(?:\s*[:=]\s*|\s+))(['\"]?)(0)(\2['\"]?\s*)$",
+    re.IGNORECASE,
+)
 
 # Complete 100% coverage of CONFIG_AUDIT_RULES (tls_pki_auditor) + BN254 rules (bn254_migration)
 _RULE_TO_WORKSTREAM: Dict[str, Tuple[str, str, str]] = {
     # B1 [P0] WebPKI / TLS / Curves / Forbidden Symmetric
     "chrome164-p256-ca-distrust": ("B1", "P0", "Re-chain CA/intermediate to P-384 (Let's Encrypt E5/E6 or step-ca P-384) before Mar 15, 2027"),
-    "tls-legacy-protocol": ("B1", "P0", "Enforce TLSv1.3 minimum using B1 proxy/CDN/data-tier template (nginx/Caddy/HAProxy/Envoy/Apache/K8s/Traefik/AWS/OpenSSL 3.5+/PostgreSQL/Redis/Kafka)"),
+    "tls-legacy-protocol": ("B1", "P0", "Enforce TLSv1.3 minimum using B1 proxy/CDN/data-tier/OSS template (nginx/Caddy/HAProxy/Envoy/Apache/K8s/Traefik/AWS/OpenSSL 3.5+/PostgreSQL/Redis/Kafka/PHP/MySQL/MongoDB/RabbitMQ/Node/Gunicorn)"),
     "data-tier-tls-or-auth-weak": ("B1", "P0", "Harden PostgreSQL/Redis/Kafka data-tier TLS 1.3 P-384, mTLS, hostname verification & SCRAM-SHA-256 (REX-004 templates)"),
+    "oss-runtime-tls-weak": ("B1", "P0", "Harden PHP/MySQL/MongoDB/RabbitMQ/Node.js/Python TLS 1.3 P-384 & peer verification (REX-006 templates)"),
     "crypto-forbidden-symmetric-cipher": ("B1", "P0", "Eliminate AES-ECB/3DES/RC4 immediately; enforce AES-256-GCM AEAD on TLS 1.3"),
     "ecc-p256-standalone": ("B1", "P0", "Upgrade key exchange to X25519MLKEM768:secp384r1 and leaf/CA certs to P-384"),
     "ecc-binary-or-legacy-curve": ("B1", "P0", "Remove P-192/P-224/K-233/B-233 immediately; migrate to P-384/RFC 10024"),
@@ -1868,6 +2187,10 @@ def _rewrite_config_line_safely(
     is_pg_file: bool = False,
     has_redis_tls_port: bool = False,
     is_properties_file: bool = False,
+    is_mongo_file: bool = False,
+    is_mysql_file: bool = False,
+    has_rabbitmq_tls13: bool = False,
+    has_rabbitmq_ssl_listener: bool = False,
 ) -> Tuple[str, List[str]]:
     """Apply conservative, directive-anchored Plan B rewrites preserving comments, CRLF, and unrelated flags."""
     code, comment, eol = _split_line_and_comment(raw_line, is_properties=is_properties_file)
@@ -2100,6 +2423,78 @@ def _rewrite_config_line_safely(
         updated = f"{m.group(1)}{m.group(2)}required{m.group(4)}"
         notes.append("Enforce Kafka mTLS (ssl.client.auth=required) (REX-004)")
 
+    # 12. REX-006 Top OSS Web/Runtime/Data-Tier TLS 1.3 directives (MySQL/MariaDB, MongoDB, RabbitMQ, Node.js env)
+    m = _MYSQL_REQ_SECURE_OFF_RW_RE.match(updated)
+    if m:
+        updated = f"{m.group(1)}{m.group(2)}ON{m.group(4)}"
+        notes.append("Enforce MySQL/MariaDB require_secure_transport = ON (REX-006)")
+    if is_mysql_file:
+        m = _MYSQL_SSL_OFF_RW_RE.match(updated)
+        if m:
+            updated = f"{m.group(1)}{m.group(2)}ON{m.group(4)}"
+            notes.append("Enable MySQL/MariaDB TLS (ssl = ON) (REX-006)")
+    m = _MYSQL_SSL_MODE_WEAK_RW_RE.match(updated)
+    if m:
+        updated = f"{m.group(1)}{m.group(2)}VERIFY_IDENTITY{m.group(4)}"
+        notes.append("Enforce MySQL/MariaDB client ssl-mode = VERIFY_IDENTITY (REX-006)")
+    m = _MYSQL_TLS_VER_RW_RE.match(updated)
+    if m and re.search(r"\b(?:TLSv1(?:\.[012])?|SSLv[23])\b", m.group(3), re.IGNORECASE):
+        updated = f"{m.group(1)}{m.group(2)}TLSv1.3{m.group(4)}"
+        notes.append("Enforce MySQL/MariaDB tls_version = TLSv1.3 only (REX-006)")
+    m = _MYSQL_TLS_VER_EMPTY_RW_RE.match(updated)
+    if m:
+        updated = f"{m.group(1)}{m.group(2)}TLSv1.3{m.group(3)}"
+        notes.append("Replace empty MySQL/MariaDB tls_version with TLSv1.3 (REX-006)")
+    if is_mongo_file:
+        m = _MONGO_MODE_WEAK_RW_RE.match(updated)
+        if m:
+            sep_pad = " " if m.group(1).endswith(":") else ""
+            updated = f"{m.group(1)}{sep_pad}{m.group(2)}requireTLS{m.group(4)}"
+            notes.append("Enforce MongoDB net.tls.mode: requireTLS (REX-006)")
+    m = _MONGO_DISABLED_PROTOS_RW_RE.match(updated)
+    if m:
+        raw_dp = m.group(3).strip().lower()
+        dp_set = {tok.strip() for tok in raw_dp.split(",") if tok.strip()}
+        if raw_dp == "none" or not (
+            ("tls1_0" in dp_set or "tlsv1.0" in dp_set)
+            and ("tls1_1" in dp_set or "tlsv1.1" in dp_set)
+            and ("tls1_2" in dp_set or "tlsv1.2" in dp_set)
+        ):
+            sep_pad = " " if m.group(1).endswith(":") else ""
+            updated = f"{m.group(1)}{sep_pad}{m.group(2)}TLS1_0,TLS1_1,TLS1_2{m.group(4)}"
+            notes.append("Enforce MongoDB disabledProtocols: TLS1_0,TLS1_1,TLS1_2 (REX-006)")
+    m = _MONGO_VERIFY_BYPASS_RW_RE.match(updated)
+    if m:
+        sep_pad = " " if m.group(1).endswith(":") else ""
+        updated = f"{m.group(1)}{sep_pad}{m.group(2)}false{m.group(4)}"
+        notes.append("Disable MongoDB TLS verification bypass flag (REX-006)")
+    m = _RABBITMQ_VERIFY_NONE_RW_RE.match(updated)
+    if m:
+        updated = f"{m.group(1)}{m.group(2)}verify_peer{m.group(4)}"
+        notes.append("Enforce RabbitMQ ssl_options.verify = verify_peer (REX-006)")
+    m = _RABBITMQ_NO_PEER_RW_RE.match(updated)
+    if m:
+        updated = f"{m.group(1)}{m.group(2)}true{m.group(4)}"
+        notes.append("Enforce RabbitMQ ssl_options.fail_if_no_peer_cert = true (REX-006)")
+    if has_rabbitmq_ssl_listener:
+        m = _RABBITMQ_TCP_OPEN_RW_RE.match(updated)
+        if m:
+            updated = f"{m.group(1)}listeners.tcp = none{m.group(3)}"
+            notes.append("Disable RabbitMQ cleartext TCP listener alongside TLS (listeners.tcp = none) (REX-006)")
+    m = _RABBITMQ_TLS_VER_RW_RE.match(updated)
+    if m:
+        if has_rabbitmq_tls13:
+            updated = f"# {updated.lstrip()} # disabled legacy TLS slot (REX-006)"
+            notes.append("Disable duplicate legacy RabbitMQ ssl_options.versions slot (tlsv1.3 already active) (REX-006)")
+        else:
+            updated = f"{m.group(1)}{m.group(2)}tlsv1.3{m.group(4)}"
+            notes.append("Enforce RabbitMQ ssl_options.versions TLS 1.3 only (REX-006)")
+    m = _NODE_TLS_REJECT_ENV_RW_RE.match(updated)
+    if m:
+        sep_pad = " " if m.group(1).endswith(":") else ""
+        updated = f"{m.group(1)}{sep_pad}{m.group(2)}1{m.group(4)}"
+        notes.append("Restore Node.js TLS verification (NODE_TLS_REJECT_UNAUTHORIZED=1) (REX-006)")
+
     return f"{updated}{trail_ws}{comment}{eol}", notes
 
 
@@ -2107,6 +2502,7 @@ _RULE_TO_STANDARD_FALLBACK: Dict[str, str] = {
     "chrome164-p256-ca-distrust": "p-256",
     "tls-legacy-protocol": "tlsv1.2",
     "data-tier-tls-or-auth-weak": "tlsv1.2",
+    "oss-runtime-tls-weak": "tlsv1.2",
     "crypto-forbidden-symmetric-cipher": "aes-256-ecb",
     "ecc-p256-standalone": "p-256",
     "ecc-binary-or-legacy-curve": "p-192",
@@ -2261,8 +2657,8 @@ def generate_industry_remediation_plan(
 
     # Generate safe dry-run unified diffs on scannable config files (never mutating disk!)
     ignore_dirs = {".git", ".venv", "__pycache__", "node_modules", "target", ".pytest_cache"}
-    config_exts = {".conf", ".cfg", ".cnf", ".ini", ".yaml", ".yml", ".toml", ".tf", ".caddyfile", ".nginx", ".properties"}
-    config_names = {"caddyfile", "sshd_config", "ssh_config"}
+    config_exts = {".conf", ".cfg", ".cnf", ".ini", ".yaml", ".yml", ".toml", ".tf", ".caddyfile", ".nginx", ".properties", ".env", ".sh"}
+    config_names = {"caddyfile", "sshd_config", "ssh_config", ".env", "dockerfile"}
     root_resolved = target_dir.resolve()
     dry_run_diffs: List[Dict[str, Any]] = []
 
@@ -2277,7 +2673,12 @@ def generate_industry_remediation_plan(
             continue
         if not path.is_file():
             continue
-        if path.suffix.lower() not in config_exts and path.name.lower() not in config_names:
+        pname_l = path.name.lower()
+        if (
+            path.suffix.lower() not in config_exts
+            and pname_l not in config_names
+            and not pname_l.startswith((".env.", "dockerfile."))
+        ):
             continue
         try:
             orig_lines = path.read_text(encoding="utf-8", errors="ignore").splitlines(keepends=True)
@@ -2321,6 +2722,19 @@ def generate_industry_remediation_plan(
             )
         )
         has_redis_tls_port = bool(_REDIS_TLS_PORT_ACTIVE_RE.search(full_active_rw))
+        is_mongo = (
+            "mongo" in pname_l
+            or bool(_MONGO_CTX_ACTIVE_RE.search(full_active_rw))
+            or (bool(_MONGO_NET_KEY_ACTIVE_RE.search(full_active_rw)) and bool(_MONGO_TLS_KEY_ACTIVE_RE.search(full_active_rw)))
+        )
+        is_mysql = (
+            pname_l in {"my.cnf", "my.ini"}
+            or "mysql" in pname_l
+            or "mariadb" in pname_l
+            or bool(_MYSQL_CTX_ACTIVE_RE.search(full_active_rw))
+        )
+        has_rabbitmq_tls13 = bool(_RABBITMQ_TLS13_PRESENT_RE.search(full_active_rw))
+        has_rabbitmq_ssl_listener = bool(_RABBITMQ_SSL_LISTENER_ACTIVE_RE.search(full_active_rw))
         new_lines: List[str] = []
         applied_notes: List[str] = []
         for line in orig_lines:
@@ -2331,6 +2745,10 @@ def generate_industry_remediation_plan(
                 is_pg_file=is_pg,
                 has_redis_tls_port=has_redis_tls_port,
                 is_properties_file=is_props,
+                is_mongo_file=is_mongo,
+                is_mysql_file=is_mysql,
+                has_rabbitmq_tls13=has_rabbitmq_tls13,
+                has_rabbitmq_ssl_listener=has_rabbitmq_ssl_listener,
             )
             new_lines.append(rewritten)
             for n in line_notes:
