@@ -1,4 +1,4 @@
-"""Standard Cryptographic Algorithm Matcher & Plan B Migration Matrix (`v1.2.0`).
+"""Standard Cryptographic Algorithm Matcher & Plan B Migration Matrix (`v1.3.0`).
 
 Provides deterministic, collision-free, fail-closed matching from standard cryptographic
 identifiers (algorithm names, ASN.1 OIDs, IANA TLS NamedGroups/cipher suites, IKEv2 DH
@@ -63,6 +63,30 @@ class StandardAlgorithmMatch:
     rationale: str
 
 
+# NIST IR 8547 is cited at the version this code was checked against. The initial public draft
+# (Nov 2024) deprecates 112-bit RSA/ECC after 2030 and disallows all RSA/ECC (including >= 128-bit
+# P-256/P-384/RSA-3072) after 2035. Re-check against the final publication before relying on dates.
+IR8547_IPD = "NIST IR 8547 ipd (initial public draft, Nov 2024)"
+
+# FIPS 205 SLH-DSA parameter sets and their NIST CSOR signature OIDs (2.16.840.1.101.3.4.3.20-.31).
+_SLH_DSA_PARAMETER_SET_OIDS: Tuple[Tuple[str, str], ...] = (
+    ("slh-dsa-sha2-128s", "2.16.840.1.101.3.4.3.20"),
+    ("slh-dsa-sha2-128f", "2.16.840.1.101.3.4.3.21"),
+    ("slh-dsa-sha2-192s", "2.16.840.1.101.3.4.3.22"),
+    ("slh-dsa-sha2-192f", "2.16.840.1.101.3.4.3.23"),
+    ("slh-dsa-sha2-256s", "2.16.840.1.101.3.4.3.24"),
+    ("slh-dsa-sha2-256f", "2.16.840.1.101.3.4.3.25"),
+    ("slh-dsa-shake-128s", "2.16.840.1.101.3.4.3.26"),
+    ("slh-dsa-shake-128f", "2.16.840.1.101.3.4.3.27"),
+    ("slh-dsa-shake-192s", "2.16.840.1.101.3.4.3.28"),
+    ("slh-dsa-shake-192f", "2.16.840.1.101.3.4.3.29"),
+    ("slh-dsa-shake-256s", "2.16.840.1.101.3.4.3.30"),
+    ("slh-dsa-shake-256f", "2.16.840.1.101.3.4.3.31"),
+)
+_SLH_DSA_ALIASES: Tuple[str, ...] = tuple(
+    tok for name, oid in _SLH_DSA_PARAMETER_SET_OIDS for tok in (name, f"id-{name}", oid)
+)
+
 STANDARD_ALGORITHM_CATALOG: Tuple[StandardAlgorithmMatch, ...] = (
     # ------------------------------------------------------------------
     # B1 [P0/P1] WebPKI / TLS / Legacy ECC, RSA & Symmetric Ciphers
@@ -87,7 +111,7 @@ STANDARD_ALGORITHM_CATALOG: Tuple[StandardAlgorithmMatch, ...] = (
         current_status="FORBIDDEN",
         classical_security_bits=80.0,
         quantum_resistant_or_hndl_safe=False,
-        plan_b_quick_match="Remove immediately -> AES-256-GCM + NIST-P384 / RSA-3072+ on TLS 1.3",
+        plan_b_quick_match="Remove immediately -> AES-256-GCM on TLS 1.3 with hybrid ML-KEM key exchange (X25519MLKEM768 first); RSA-3072/4096 certificates as the interim authentication hedge",
         long_term_pqc_target="AES-256-GCM + ML-KEM-1024 (FIPS 203) + ML-DSA-87 (FIPS 204)",
         patch_kit_artifacts=(
             "patches/industry_plan_b/b1_webpki_proxies/haproxy_p384_tls13.cfg",
@@ -117,7 +141,7 @@ STANDARD_ALGORITHM_CATALOG: Tuple[StandardAlgorithmMatch, ...] = (
         current_status="FORBIDDEN",
         classical_security_bits=95.8,
         quantum_resistant_or_hndl_safe=False,
-        plan_b_quick_match="Remove immediately -> NIST-P384 (secp384r1) + TLS 1.3 + runux-crypto-fw edge drop",
+        plan_b_quick_match="Remove immediately -> key exchange: hybrid ML-KEM (X25519MLKEM768) first; authentication: RSA-3072/4096 (WebPKI) or ML-DSA/SLH-DSA (internal PKI); P-384 only where CNSA 1.0 compliance requires it (it does not mitigate a structural ECDLP advance)",
         long_term_pqc_target="ML-KEM-1024 (FIPS 203) + ML-DSA-87 (FIPS 204)",
         patch_kit_artifacts=(
             "patches/wave3/runux_kernel/src/pp26_4956_ebpf_guard.rs",
@@ -149,7 +173,7 @@ STANDARD_ALGORITHM_CATALOG: Tuple[StandardAlgorithmMatch, ...] = (
         current_status="FORBIDDEN",
         classical_security_bits=112.0,
         quantum_resistant_or_hndl_safe=False,
-        plan_b_quick_match="TLS 1.3 (RFC 8446, 0x0304) with TLS_AES_256_GCM_SHA384 + secp384r1",
+        plan_b_quick_match="TLS 1.3 (RFC 8446, 0x0304) with TLS_AES_256_GCM_SHA384 + X25519MLKEM768 offered first (OpenSSL >= 3.5), keeping X25519/secp384r1/prime256v1 as fallbacks until hybrid share is measured",
         long_term_pqc_target="TLS 1.3 + RFC 10024 PQ/T Hybrid (X25519MLKEM768 / SecP384r1MLKEM1024)",
         patch_kit_artifacts=(
             "patches/industry_plan_b/b1_webpki_proxies/haproxy_p384_tls13.cfg",
@@ -168,7 +192,7 @@ STANDARD_ALGORITHM_CATALOG: Tuple[StandardAlgorithmMatch, ...] = (
         aliases=(
             "p-256", "p256", "secp256r1", "prime256v1", "nistp256",
             "1.2.840.10045.3.1.7", "0x0017", "ike-group-19", "group19", "dh19", "ecp256",
-            "ecdsa-p256", "ecdsa-with-sha256", "1.2.840.10045.4.3.2",
+            "ecdsa-p256", "ecdh-sha2-nistp256",
         ),
         standard_ids={
             "oid": "1.2.840.10045.3.1.7",
@@ -182,7 +206,7 @@ STANDARD_ALGORITHM_CATALOG: Tuple[StandardAlgorithmMatch, ...] = (
         current_status="DEPRECATED_DEADLINE",
         classical_security_bits=127.8,
         quantum_resistant_or_hndl_safe=False,
-        plan_b_quick_match="NIST-P384 (secp384r1 / ecdsa-with-SHA384) + TLS 1.3 (Let's Encrypt E5/E6 -> ISRG Root X2/X1)",
+        plan_b_quick_match="Key exchange: offer X25519MLKEM768 first (keep X25519/secp384r1/prime256v1 fallbacks); WebPKI/CA authentication hedge: RSA-3072/4096; internal PKI/firmware: ML-DSA/SLH-DSA/LMS. P-384 satisfies Chrome 164 / CNSA 1.0 but does not mitigate a structural ECDLP advance",
         long_term_pqc_target="RFC 10024 X25519MLKEM768 (0x11EC) / SecP384r1MLKEM1024 (0x11ED) + ML-DSA-87 (FIPS 204)",
         patch_kit_artifacts=(
             "patches/wave1/p0_webpki_tls/nginx_p384_tls13.conf",
@@ -199,7 +223,7 @@ STANDARD_ALGORITHM_CATALOG: Tuple[StandardAlgorithmMatch, ...] = (
         aliases=("rsa-2048", "rsa2048", "dsa-2048", "dsa2048", "rsa-2048-pkcs1"),
         standard_ids={
             "standards": "NIST SP 800-57 / RFC 8017 (2048-bit modulus)",
-            "policy": "NSA PP-26-4956 Action 3 (requires RSA >= 3072 interim); NIST IR 8547 (deprecated > 2030)",
+            "policy": f"NSA PP-26-4956 Action 3 (requires RSA >= 3072 interim); {IR8547_IPD}: 112-bit RSA deprecated after 2030, disallowed after 2035",
         },
         epistemic_tag="OFFICIAL_POLICY",
         plan_b_workstream="B1",
@@ -207,7 +231,7 @@ STANDARD_ALGORITHM_CATALOG: Tuple[StandardAlgorithmMatch, ...] = (
         current_status="DEPRECATED_DEADLINE",
         classical_security_bits=112.0,
         quantum_resistant_or_hndl_safe=False,
-        plan_b_quick_match="NIST-P384 (ecdsa-with-SHA384) or RSA-3072/4096 (verified >=3072b modulus) + TLS 1.3",
+        plan_b_quick_match="RSA-3072/4096 (verified >=3072b modulus) as the interim WebPKI/CA hedge + TLS 1.3 with hybrid ML-KEM key exchange; ML-DSA/SLH-DSA for internal PKI; P-384 only for CNSA 1.0 compliance",
         long_term_pqc_target="ML-DSA-87 (FIPS 204) / SLH-DSA (FIPS 205) + RFC 10024 Hybrid TLS",
         patch_kit_artifacts=(
             "patches/wave1/p0_webpki_tls/cert_manager_p384_issuer.yaml",
@@ -230,7 +254,7 @@ STANDARD_ALGORITHM_CATALOG: Tuple[StandardAlgorithmMatch, ...] = (
         current_status="DEPRECATED_DEADLINE",
         classical_security_bits=127.8,
         quantum_resistant_or_hndl_safe=False,
-        plan_b_quick_match="Migrate TLS/WebPKI to NIST-P384 (secp384r1) + TLS 1.3",
+        plan_b_quick_match="TLS 1.3 with X25519MLKEM768 offered first; RSA-3072/4096 WebPKI certificates as the non-ECC authentication hedge (P-384 only for CNSA 1.0 compliance; no protection against a structural ECDLP advance)",
         long_term_pqc_target="RFC 10024 SecP384r1MLKEM1024 (0x11ED) / FrodoKEM-ML-KEM Hybrid + ML-DSA-87",
         patch_kit_artifacts=(
             "patches/wave1/p0_webpki_tls/nginx_p384_tls13.conf",
@@ -257,7 +281,7 @@ STANDARD_ALGORITHM_CATALOG: Tuple[StandardAlgorithmMatch, ...] = (
         current_status="DEPRECATED_DEADLINE",
         classical_security_bits=191.8,
         quantum_resistant_or_hndl_safe=False,
-        plan_b_quick_match="Use NIST-P384 for public WebPKI TLS 1.3; retain BP-384/512 only where BSI TR-02102 mandates it + add PQC hybrid",
+        plan_b_quick_match="Add hybrid ML-KEM key exchange first; retain BP-384/512 only where BSI TR-02102 mandates it; RSA-3072/4096 or ML-DSA for authentication (switching curves does not mitigate a structural ECDLP advance)",
         long_term_pqc_target="RFC 10024 SecP384r1MLKEM1024 (0x11ED) / FrodoKEM-ML-KEM Hybrid + ML-DSA-87",
         patch_kit_artifacts=("patches/industry_plan_b/b1_webpki_proxies/envoy_p384_tls13.yaml",),
         rationale="Strong 192b/256b classical margin, but excluded from Chrome/WebPKI TLS 1.3 and exposed to quantum HNDL without PQC hybrid.",
@@ -377,7 +401,7 @@ STANDARD_ALGORITHM_CATALOG: Tuple[StandardAlgorithmMatch, ...] = (
         current_status="FORBIDDEN",
         classical_security_bits=66.0,
         quantum_resistant_or_hndl_safe=False,
-        plan_b_quick_match="Remove immediately -> IKEv2 ECP-384 (Group 20) or MODP-4096 (Group 16) + Mandatory RFC 8784 256-bit PPK",
+        plan_b_quick_match="Remove immediately -> IKEv2 RFC 9370 ML-KEM additional key exchange + RFC 8784 PPK (permit first, insist once both peers confirm), MODP-3072+ (Group 15/16) as the non-ECC fallback; do not move IKE onto ECP-384 alone",
         long_term_pqc_target="IKEv2 RFC 9370 Intermediate Exchange (ML-KEM-1024) + RFC 8784 Mandatory 256-bit PPK",
         patch_kit_artifacts=(
             "patches/wave1/p1_vpn_psk_ppk/strongswan_rfc8784_ppk.conf",
@@ -389,10 +413,14 @@ STANDARD_ALGORITHM_CATALOG: Tuple[StandardAlgorithmMatch, ...] = (
     StandardAlgorithmMatch(
         canonical_name="MODP-1536-2048-FFDHE2048",
         category="VPN/IKE",
-        aliases=("modp1536", "modp2048", "ffdhe2048", "0x0100", "group14", "dh14"),
+        aliases=(
+            "modp1536", "modp2048", "ffdhe2048", "0x0100", "group14", "dh14",
+            "diffie-hellman-group14-sha1", "diffie-hellman-group14-sha256",
+        ),
         standard_ids={
             "tls_group": "0x0100 (ffdhe2048)",
             "ike_dh_group": "14 (MODP-2048)",
+            "ssh_kex": "diffie-hellman-group14-sha1 (SHA-1 exchange hash), diffie-hellman-group14-sha256",
             "policy": "NSA PP-26-4956 Action 2/3 (below 3072/4096-bit FFDH interim floor)",
         },
         epistemic_tag="OFFICIAL_POLICY",
@@ -401,22 +429,26 @@ STANDARD_ALGORITHM_CATALOG: Tuple[StandardAlgorithmMatch, ...] = (
         current_status="DEPRECATED_DEADLINE",
         classical_security_bits=112.0,
         quantum_resistant_or_hndl_safe=False,
-        plan_b_quick_match="Upgrade to IKEv2 ECP-384 (Group 20) or MODP-4096 (Group 16) + Mandatory RFC 8784 256-bit PPK",
-        long_term_pqc_target="IKEv2 RFC 9370 (ML-KEM-1024) + RFC 8784 Mandatory 256-bit PPK",
+        plan_b_quick_match="IKEv2: RFC 9370 ML-KEM additional key exchange + RFC 8784 PPK, MODP-3072+ (Group 15/16) as the non-ECC fallback (do not rewrite MODP-2048 to ECP-384). SSH: prepend mlkem768x25519-sha256,sntrup761x25519-sha512@openssh.com to KexAlgorithms",
+        long_term_pqc_target="IKEv2 RFC 9370 (ML-KEM-1024) + RFC 8784 256-bit PPK (ppk=insist after both peers confirmed); SSH mlkem768x25519-sha256",
         patch_kit_artifacts=(
             "patches/wave1/p1_vpn_psk_ppk/strongswan_rfc8784_ppk.conf",
             "patches/industry_plan_b/b3_vpn_ipsec/libreswan_rfc8784_ppk.conf",
         ),
-        rationale="2048-bit finite-field DH provides <= 112-bit classical NFS margin, below NSA PP-26-4956 / CNSA 2.0 floors.",
+        rationale="2048-bit finite-field DH provides <= 112-bit classical NFS margin, below NSA PP-26-4956 / CNSA 2.0 floors; replacing it with ECP-384 alone would move the exchange into the ECDLP family this tool tracks.",
     ),
     StandardAlgorithmMatch(
         canonical_name="Curve25519-X25519",
         category="VPN/IKE",
-        aliases=("x25519", "curve25519", "1.3.101.110", "0x001d", "ike-group-31", "group31", "dh31"),
+        aliases=(
+            "x25519", "curve25519", "1.3.101.110", "0x001d", "ike-group-31", "group31", "dh31",
+            "curve25519-sha256", "curve25519-sha256@libssh.org",
+        ),
         standard_ids={
             "oid": "1.3.101.110 (id-X25519)",
             "tls_group": "0x001D (x25519)",
             "ike_dh_group": "31 (Curve25519)",
+            "ssh_kex": "curve25519-sha256 / curve25519-sha256@libssh.org (RFC 8731)",
             "rfc": "RFC 7748",
         },
         epistemic_tag="OFFICIAL_POLICY",
@@ -425,7 +457,7 @@ STANDARD_ALGORITHM_CATALOG: Tuple[StandardAlgorithmMatch, ...] = (
         current_status="AT_RISK_HNDL",
         classical_security_bits=126.3,
         quantum_resistant_or_hndl_safe=False,
-        plan_b_quick_match="WireGuard 256-bit PresharedKey / Rosenpass PSK sidecar (VPN); X25519MLKEM768 or secp384r1 (TLS 1.3)",
+        plan_b_quick_match="WireGuard 256-bit PresharedKey / Rosenpass PSK sidecar (VPN); X25519MLKEM768 offered first (TLS 1.3); SSH: prepend mlkem768x25519-sha256,sntrup761x25519-sha512@openssh.com and keep curve25519-sha256 as fallback",
         long_term_pqc_target="RFC 10024 X25519MLKEM768 (0x11EC) / ML-KEM-1024 (FIPS 203) + 256-bit Symmetric PSK/PPK",
         patch_kit_artifacts=(
             "patches/wave1/p1_vpn_psk_ppk/wireguard_psk_patch.sh",
@@ -497,8 +529,8 @@ STANDARD_ALGORITHM_CATALOG: Tuple[StandardAlgorithmMatch, ...] = (
         current_status="FORBIDDEN",
         classical_security_bits=0.0,
         quantum_resistant_or_hndl_safe=False,
-        plan_b_quick_match="Fail-closed reject 'none' -> enforce ES384 / PS384 (verified >=3072b) or HS384 (>=48B) / HS512 (>=64B) with TTL <= 15 min",
-        long_term_pqc_target="ML-DSA-87 (COSE/JOSE PQC) or internal symmetric HS384/HS512 with short TTL",
+        plan_b_quick_match="Fail-closed reject 'none' -> asymmetric ES384 -> PS384 (verified RSA >= 3072b) -> ML-DSA with TTL <= 15 min; HS384/HS512 only where a single issuer is also the single verifier",
+        long_term_pqc_target="ML-DSA-65/87 (IETF JOSE/COSE ML-DSA draft); HS384/HS512 only for single-issuer = single-verifier tokens",
         patch_kit_artifacts=(
             "patches/industry_plan_b/b4_ssh_jwt_supplychain/jwt_es384_hs384_guard.py",
             "patches/industry_plan_b/b4_ssh_jwt_supplychain/jwt_es384_hs384_guard.mjs",
@@ -546,7 +578,7 @@ STANDARD_ALGORITHM_CATALOG: Tuple[StandardAlgorithmMatch, ...] = (
         current_status="FORBIDDEN",
         classical_security_bits=63.0,
         quantum_resistant_or_hndl_safe=False,
-        plan_b_quick_match="Disable ssh-rsa/ssh-dss immediately -> ecdsa-sha2-nistp384 + 8h step-ssh certs + mlkem768x25519-sha256 KEX",
+        plan_b_quick_match="Replace ssh-rsa with rsa-sha2-512,rsa-sha2-256 (same RSA keys, SHA-2 signatures per RFC 8332 - never locks out RSA users); drop ssh-dss; prepend mlkem768x25519-sha256,sntrup761x25519-sha512@openssh.com to KexAlgorithms",
         long_term_pqc_target="OpenSSH mlkem768x25519-sha256 KEX + ML-DSA-87 SSH certificates",
         patch_kit_artifacts=(
             "patches/wave1/p1_ssh_jwt_signing/sshd_p384_hardened.conf",
@@ -568,14 +600,14 @@ STANDARD_ALGORITHM_CATALOG: Tuple[StandardAlgorithmMatch, ...] = (
         current_status="DEPRECATED_DEADLINE",
         classical_security_bits=112.0,
         quantum_resistant_or_hndl_safe=False,
-        plan_b_quick_match="ES384 / PS384 (verified RSA >= 3072b) for public JWKS, or HS384 (>=48B) / HS512 (>=64B) internal + TTL <= 15 min",
-        long_term_pqc_target="ML-DSA-65/87 (COSE/JOSE PQC drafts) or internal symmetric HS384/HS512 with short TTL",
+        plan_b_quick_match="Cross-service tokens: ES384 -> PS384 (verified RSA >= 3072b) -> ML-DSA, staged via dual-JWKS rollover with TTL <= 15 min; HS384/HS512 only where a single issuer is also the single verifier",
+        long_term_pqc_target="ML-DSA-65/87 (IETF JOSE/COSE ML-DSA draft)",
         patch_kit_artifacts=(
             "patches/wave1/p1_ssh_jwt_signing/jwt_es384_hs384_policy.json",
             "patches/industry_plan_b/b4_ssh_jwt_supplychain/jwt_es384_hs384_guard.py",
             "patches/industry_plan_b/b4_ssh_jwt_supplychain/jwt_es384_hs384_guard.mjs",
         ),
-        rationale="Replaces P-256 (`ES256`) and SHA-256/RSA-2048 (`RS256`/`PS256`) JWT profiles with fail-closed ES384/HS384/HS512 and <= 900s TTL.",
+        rationale="Replaces P-256 (`ES256`) and RSA-2048 (`RS256`/`PS256`) JWT profiles with ES384 -> PS384 -> ML-DSA and <= 900s TTL; a shared HMAC secret held by several verifiers lets any one of them forge tokens, so HS384/HS512 is not a cross-service replacement.",
     ),
     StandardAlgorithmMatch(
         canonical_name="SSH-ED25519-ECDSA256",
@@ -592,14 +624,14 @@ STANDARD_ALGORITHM_CATALOG: Tuple[StandardAlgorithmMatch, ...] = (
         current_status="DEPRECATED_DEADLINE",
         classical_security_bits=126.3,
         quantum_resistant_or_hndl_safe=False,
-        plan_b_quick_match="ecdsa-sha2-nistp384 + 8h short-lived step-ssh certs + sntrup761x25519-sha512 / mlkem768x25519-sha256 KEX",
+        plan_b_quick_match="Prepend mlkem768x25519-sha256,sntrup761x25519-sha512@openssh.com to KexAlgorithms; 8h short-lived SSH certificates; RSA-3072/4096 (rsa-sha2-512) keys as the non-ECC authentication hedge (ecdsa-sha2-nistp384 only for CNSA 1.0 compliance)",
         long_term_pqc_target="OpenSSH mlkem768x25519-sha256 KEX + ML-DSA-87 SSH certificates + Cosign dual-sign",
         patch_kit_artifacts=(
             "patches/wave1/p1_ssh_jwt_signing/sshd_p384_hardened.conf",
             "patches/industry_plan_b/b4_ssh_jwt_supplychain/step_ssh_p384_ca.sh",
             "patches/industry_plan_b/b4_ssh_jwt_supplychain/cosign_dual_sign_workflow.yml",
         ),
-        rationale="Replaces static 256-bit host/user signing keys with P-384 short-lived certificates and hybrid post-quantum SSH KEX.",
+        rationale="Hybrid post-quantum SSH KEX closes HNDL; short-lived certificates shrink the window for forged authentication. Moving to P-384 keys alone does not mitigate a structural ECDLP advance.",
     ),
     StandardAlgorithmMatch(
         canonical_name="Ed448-SIGNATURE",
@@ -616,7 +648,7 @@ STANDARD_ALGORITHM_CATALOG: Tuple[StandardAlgorithmMatch, ...] = (
         current_status="DEPRECATED_DEADLINE",
         classical_security_bits=222.8,
         quantum_resistant_or_hndl_safe=False,
-        plan_b_quick_match="Use NIST-P384 (ecdsa-with-SHA384) for WebPKI/PP-26-4956 interim compliance + short-lived certs",
+        plan_b_quick_match="WebPKI: RSA-3072/4096 as the non-ECC interim hedge (P-384 only for CNSA 1.0 / PP-26-4956 compliance) + short-lived certs; internal PKI: ML-DSA/SLH-DSA",
         long_term_pqc_target="ML-DSA-87 (FIPS 204) / SLH-DSA (FIPS 205)",
         patch_kit_artifacts=(
             "patches/wave1/p0_webpki_tls/cert_manager_p384_issuer.yaml",
@@ -703,14 +735,14 @@ STANDARD_ALGORITHM_CATALOG: Tuple[StandardAlgorithmMatch, ...] = (
         category="WebPKI/TLS",
         aliases=(
             "p-384", "p384", "secp384r1", "nistp384", "es384", "1.3.132.0.34",
-            "0x0018", "group20", "dh20", "ecp384", "ecdsa-with-sha384", "ecdsa-sha2-nistp384",
+            "0x0018", "group20", "dh20", "ecp384", "ecdsa-sha2-nistp384", "ecdh-sha2-nistp384",
         ),
         standard_ids={
             "oid": "1.3.132.0.34",
             "tls_group": "0x0018 (secp384r1)",
             "ike_dh_group": "20 (ECP-384)",
             "jws_alg": "ES384 (FIPS 186-5 Hedged ECDSA)",
-            "policy": "NSA PP-26-4956 Action 3 Interim OK; Chrome 164 Compliant; FIPS 186-5 Hedged ECDSA",
+            "policy": f"NSA PP-26-4956 Action 3 Interim OK; Chrome 164 Compliant; CNSA 1.0; FIPS 186-5 Hedged ECDSA; {IR8547_IPD}: >=128-bit ECC disallowed after 2035",
         },
         epistemic_tag="OFFICIAL_POLICY",
         plan_b_workstream="COMPLIANT",
@@ -718,17 +750,17 @@ STANDARD_ALGORITHM_CATALOG: Tuple[StandardAlgorithmMatch, ...] = (
         current_status="INTERIM_OK",
         classical_security_bits=191.8,
         quantum_resistant_or_hndl_safe=False,
-        plan_b_quick_match="Interim compliant (192b Pollard-rho; [HYPOTHETICAL_STRESS_TEST: 128b even under r/3]); mandate FIPS 186-5 Hedged ECDSA (RFC 6979 + fresh CSPRNG entropy + constant-time ladder + post-sign self-verify) + RFC 10024 hybrid KEX",
-        long_term_pqc_target="SecP384r1MLKEM1024 (0x11ED) + ML-DSA-87 (FIPS 204) before NIST IR 8547 2030 deprecation",
+        plan_b_quick_match="Compliance-only interim (CNSA 1.0 / Chrome 164): P-384 does NOT mitigate a structural ECDLP advance and is not HNDL-safe. Add hybrid ML-KEM KEX first; WebPKI/CA hedge RSA-3072/4096; internal PKI/firmware ML-DSA/SLH-DSA/LMS; sign with FIPS 186-5 hedged ECDSA",
+        long_term_pqc_target=f"SecP384r1MLKEM1024 (0x11ED) + ML-DSA-87 (FIPS 204) before the 2035 disallowance in {IR8547_IPD}",
         patch_kit_artifacts=("patches/wave1/p0_webpki_tls/nginx_p384_tls13.conf",),
-        rationale="Approved NSA PP-26-4956 & Chrome 164 interim bridge. Signing MUST enforce FIPS 186-5 Hedged ECDSA (RFC 6979 + fresh CSPRNG + constant-time ladder + post-sign self-verify) to defeat both partial-nonce HNP lattice attacks and single-fault glitches on pure deterministic RFC 6979.",
+        rationale="Approved NSA PP-26-4956 / CNSA 1.0 / Chrome 164 compliance bridge only: an advance that breaks ECDLP structurally breaks P-384 with it, so it is not a hedge. Signing MUST enforce FIPS 186-5 Hedged ECDSA (RFC 6979 + fresh CSPRNG + constant-time ladder + post-sign self-verify) to defeat both partial-nonce HNP lattice attacks and single-fault glitches on pure deterministic RFC 6979.",
     ),
     StandardAlgorithmMatch(
         canonical_name="NIST-P521",
         category="WebPKI/TLS",
         aliases=(
             "p-521", "p521", "secp521r1", "nistp521", "es512", "1.3.132.0.35",
-            "0x0019", "group21", "dh21", "ecp521", "ecdsa-sha2-nistp521",
+            "0x0019", "group21", "dh21", "ecp521", "ecdsa-sha2-nistp521", "ecdh-sha2-nistp521",
         ),
         standard_ids={
             "oid": "1.3.132.0.35",
@@ -742,7 +774,7 @@ STANDARD_ALGORITHM_CATALOG: Tuple[StandardAlgorithmMatch, ...] = (
         current_status="INTERIM_OK",
         classical_security_bits=260.3,
         quantum_resistant_or_hndl_safe=False,
-        plan_b_quick_match="Interim compliant (260b classical margin); add RFC 10024 ML-KEM hybrid for HNDL",
+        plan_b_quick_match="Compliance-only interim (260b generic classical margin, no protection against a structural ECDLP advance); add RFC 10024 ML-KEM hybrid for HNDL",
         long_term_pqc_target="ML-KEM-1024 (FIPS 203) + ML-DSA-87 (FIPS 204)",
         patch_kit_artifacts=("patches/industry_plan_b/b1_webpki_proxies/haproxy_p384_tls13.cfg",),
         rationale="Highest classical prime-curve margin (260.3 bits); interim compliant while transitioning to FIPS 203/204.",
@@ -750,9 +782,13 @@ STANDARD_ALGORITHM_CATALOG: Tuple[StandardAlgorithmMatch, ...] = (
     StandardAlgorithmMatch(
         canonical_name="RSA-3072-4096",
         category="WebPKI/TLS",
-        aliases=("rsa-3072", "rsa3072", "rsa-4096", "rsa4096", "modp4096", "group16", "dh16"),
+        aliases=(
+            "rsa-3072", "rsa3072", "rsa-4096", "rsa4096", "modp4096", "group16", "dh16",
+            "modp3072", "group15", "dh15", "ffdhe3072", "ffdhe4096",
+        ),
         standard_ids={
-            "ike_dh_group": "16 (MODP-4096)",
+            "ike_dh_group": "15 (MODP-3072), 16 (MODP-4096)",
+            "tls_groups": "0x0101 (ffdhe3072), 0x0102 (ffdhe4096)",
             "policy": "NSA PP-26-4956 Action 3 Interim Floor (Explicitly verified >= 3072-bit RSA / >= 4096-bit MODP)",
         },
         epistemic_tag="OFFICIAL_POLICY",
@@ -761,10 +797,10 @@ STANDARD_ALGORITHM_CATALOG: Tuple[StandardAlgorithmMatch, ...] = (
         current_status="INTERIM_OK",
         classical_security_bits=128.0,
         quantum_resistant_or_hndl_safe=False,
-        plan_b_quick_match="Acceptable interim floor when modulus >= 3072b is verified; prefer P-384 and pair KEX with RFC 10024/8784",
+        plan_b_quick_match="Interim non-ECC hedge once modulus >= 3072b is verified: the WebPKI/CA authentication choice that survives a classical-only ECDLP advance; pair key exchange with RFC 10024 ML-KEM hybrids / RFC 8784 PPK",
         long_term_pqc_target="ML-DSA-87 (FIPS 204) / SLH-DSA (FIPS 205)",
         patch_kit_artifacts=("patches/wave1/p1_ssh_jwt_signing/sshd_p384_hardened.conf",),
-        rationale="Meets NSA PP-26-4956 Action 3 interim floor (>=3072-bit RSA / >=4096-bit MODP) while migrating to CNSA 2.0 PQC.",
+        rationale=f"Meets NSA PP-26-4956 Action 3 interim floor (>=3072-bit RSA) and does not depend on ECDLP; still Shor-vulnerable ({IR8547_IPD}: >=128-bit RSA disallowed after 2035).",
     ),
     StandardAlgorithmMatch(
         canonical_name="SHA-256",
@@ -883,7 +919,7 @@ STANDARD_ALGORITHM_CATALOG: Tuple[StandardAlgorithmMatch, ...] = (
         current_status="COMMERCIAL_PQC_COMPLIANT",
         classical_security_bits=192.0,
         quantum_resistant_or_hndl_safe=True,
-        plan_b_quick_match="Closes SSH HNDL immediately; combine with ecdsa-sha2-nistp384 short-lived step-ssh certificates",
+        plan_b_quick_match="Closes SSH HNDL; list it first in KexAlgorithms and keep curve25519-sha256 as fallback (mlkem768x25519-sha256 needs OpenSSH >= 9.9; check with `ssh -Q kex` and `sshd -t`)",
         long_term_pqc_target="OpenSSH ML-KEM-1024 hybrid KEX + ML-DSA-87 SSH certificates",
         patch_kit_artifacts=("patches/wave1/p1_ssh_jwt_signing/sshd_p384_hardened.conf",),
         rationale="Protects SSH session confidentiality against quantum HNDL today across OpenSSH 9.x/10.x.",
@@ -891,9 +927,13 @@ STANDARD_ALGORITHM_CATALOG: Tuple[StandardAlgorithmMatch, ...] = (
     StandardAlgorithmMatch(
         canonical_name="RFC10024-X25519MLKEM768",
         category="PQC/Hybrid",
-        aliases=("x25519mlkem768", "0x11ec", "secp256r1mlkem768", "0x11eb", "mlkem768", "ml-kem-768", "0x0201", "fips-203-768"),
+        aliases=(
+            "x25519mlkem768", "0x11ec", "secp256r1mlkem768", "0x11eb", "mlkem768", "ml-kem-768", "0x0201", "fips-203-768",
+            "2.16.840.1.101.3.4.4.2", "id-alg-ml-kem-768",
+        ),
         standard_ids={
             "tls_group": "0x11EC (X25519MLKEM768), 0x11EB (SecP256r1MLKEM768)",
+            "oid": "2.16.840.1.101.3.4.4.2 (id-alg-ml-kem-768)",
             "rfc": "IETF RFC 10024 (PQ/T Hybrid TLS 1.3) + NIST FIPS 203 Category 3",
             "policy": "Commercial PQC Compliant (Upgrade to SecP384r1MLKEM1024 for NSA CNSA 2.0 Cat 5)",
         },
@@ -914,9 +954,14 @@ STANDARD_ALGORITHM_CATALOG: Tuple[StandardAlgorithmMatch, ...] = (
     StandardAlgorithmMatch(
         canonical_name="NIST-PQC-CAT1-CAT3",
         category="PQC/Hybrid",
-        aliases=("ml-kem-512", "mlkem512", "0x0200", "ml-dsa-44", "mldsa44", "ml-dsa-65", "mldsa65"),
+        aliases=(
+            "ml-kem-512", "mlkem512", "0x0200", "ml-dsa-44", "mldsa44", "ml-dsa-65", "mldsa65",
+            "2.16.840.1.101.3.4.4.1", "id-alg-ml-kem-512",
+            "2.16.840.1.101.3.4.3.17", "id-ml-dsa-44", "2.16.840.1.101.3.4.3.18", "id-ml-dsa-65",
+        ),
         standard_ids={
             "standards": "NIST FIPS 203 (ML-KEM-512 Cat 1) / FIPS 204 (ML-DSA-44/65 Cat 2/3)",
+            "oids": "2.16.840.1.101.3.4.4.1 (ML-KEM-512), 2.16.840.1.101.3.4.3.17 (ML-DSA-44), 2.16.840.1.101.3.4.3.18 (ML-DSA-65)",
             "policy": "Commercial NIST PQC (Below NSA CNSA 2.0 Category 5 ML-KEM-1024 / ML-DSA-87)",
         },
         epistemic_tag="OFFICIAL_POLICY",
@@ -933,9 +978,10 @@ STANDARD_ALGORITHM_CATALOG: Tuple[StandardAlgorithmMatch, ...] = (
     StandardAlgorithmMatch(
         canonical_name="SLH-DSA-FIPS205",
         category="PQC/Hybrid",
-        aliases=("slh-dsa", "slh-dsa-sha2-256s", "slh-dsa-shake-256f", "sphincs+"),
+        aliases=("slh-dsa", "sphincs+") + _SLH_DSA_ALIASES,
         standard_ids={
             "standards": "NIST FIPS 205 (Stateless Hash-Based Digital Signature Standard)",
+            "oids": "2.16.840.1.101.3.4.3.20-.31 (id-slh-dsa-sha2-128s ... id-slh-dsa-shake-256f, NIST CSOR)",
             "policy": "Commercial NIST PQC Standard (Not on NSA CNSA 2.0 list; CNSA 2.0 uses ML-DSA-87 + LMS/XMSS)",
         },
         epistemic_tag="OFFICIAL_POLICY",
@@ -944,7 +990,7 @@ STANDARD_ALGORITHM_CATALOG: Tuple[StandardAlgorithmMatch, ...] = (
         current_status="COMMERCIAL_PQC_COMPLIANT",
         classical_security_bits=256.0,
         quantum_resistant_or_hndl_safe=True,
-        plan_b_quick_match="Conservative stateless hash-based signature (zero lattice assumptions); use ML-DSA-87 or LMS/XMSS if CNSA 2.0 mandated",
+        plan_b_quick_match="Conservative stateless hash-based signature (zero lattice assumptions) for internal PKI and long-lived roots; not on the CNSA 2.0 list (CNSA 2.0 firmware signing uses LMS/XMSS, general signing ML-DSA-87)",
         long_term_pqc_target="SLH-DSA (FIPS 205) / ML-DSA-87 (FIPS 204)",
         patch_kit_artifacts=("patches/industry_plan_b/b4_ssh_jwt_supplychain/cosign_dual_sign_workflow.yml",),
         rationale="Stateless hash-based FIPS 205 signature resilient to lattice breakthroughs; commercially standardized outside CNSA 2.0.",
@@ -980,7 +1026,7 @@ STANDARD_ALGORITHM_CATALOG: Tuple[StandardAlgorithmMatch, ...] = (
         aliases=("hs384", "hs512"),
         standard_ids={
             "rfc": "RFC 7518 (HMAC-SHA-384 / HMAC-SHA-512)",
-            "policy": "Plan B B4 Single-Issuer / Same-Trust-Domain Internal Token Guard ONLY (>=48B HS384, >=64B HS512, TTL <= 15m; use ES384/ML-DSA-87 across services)",
+            "policy": "Plan B B4 single issuer = single verifier tokens ONLY (>=48B HS384, >=64B HS512, TTL <= 15m); cross-service: ES384 -> PS384 -> ML-DSA",
         },
         epistemic_tag="OFFICIAL_POLICY",
         plan_b_workstream="COMPLIANT",
@@ -988,8 +1034,8 @@ STANDARD_ALGORITHM_CATALOG: Tuple[StandardAlgorithmMatch, ...] = (
         current_status="CNSA_2_0_COMPLIANT",
         classical_security_bits=192.0,
         quantum_resistant_or_hndl_safe=True,
-        plan_b_quick_match="Restrict strictly to single-issuer / same-trust-domain internal tokens (>=48B/64B secret, zero external verifier blast radius); mandate asymmetric ES384 (Hedged) whenever multiple verifier microservices exist",
-        long_term_pqc_target="Single-issuer internal HS384/HS512 ONLY, or asymmetric ML-DSA-87 (FIPS 204) / Hedged ES384 for multi-service verifiers",
+        plan_b_quick_match="Only where a single issuer is also the single verifier (>=48B/64B secret, never shared with another service); every cross-service token uses asymmetric ES384 -> PS384 -> ML-DSA",
+        long_term_pqc_target="HS384/HS512 for single-issuer = single-verifier tokens only; ES384 -> PS384 -> ML-DSA-65/87 (IETF JOSE/COSE draft) for every multi-service verifier",
         patch_kit_artifacts=(
             "patches/industry_plan_b/b4_ssh_jwt_supplychain/jwt_es384_hs384_guard.py",
             "patches/industry_plan_b/b4_ssh_jwt_supplychain/jwt_es384_hs384_guard.mjs",
@@ -1053,7 +1099,7 @@ STANDARD_ALGORITHM_CATALOG: Tuple[StandardAlgorithmMatch, ...] = (
         current_status="CNSA_2_0_COMPLIANT",
         classical_security_bits=256.0,
         quantum_resistant_or_hndl_safe=True,
-        plan_b_quick_match="Mandate hardware HSM/TPM monotonic state counter (NEVER VM/container disk state, as WOTS+ leaf reuse breaks security) or migrate to stateless SLH-DSA / ML-DSA-87",
+        plan_b_quick_match="CNSA 2.0 firmware/software signing: LMS/XMSS with a hardware HSM/TPM monotonic state counter (NEVER VM/container disk state, as WOTS+ leaf reuse breaks security), or ML-DSA-87; stateless SLH-DSA is a non-CNSA alternative",
         long_term_pqc_target="LMS/XMSS strictly inside HSM/TPM monotonic-counter hardware, or stateless SLH-DSA (FIPS 205) / ML-DSA-87 (FIPS 204)",
         patch_kit_artifacts=("patches/industry_plan_b/b4_ssh_jwt_supplychain/cosign_dual_sign_workflow.yml",),
         rationale="Hash-based WOTS+ one-time leaves suffer catastrophic forgery after even a single VM/container snapshot rollback reuses a leaf index; require hardware HSM/TPM monotonic counter isolation or stateless SLH-DSA / ML-DSA-87.",
@@ -1141,6 +1187,75 @@ def _build_alias_index() -> Dict[str, StandardAlgorithmMatch]:
 
 _ALIAS_INDEX: Dict[str, StandardAlgorithmMatch] = _build_alias_index()
 
+# ---------------------------------------------------------------------------
+# Family-only identifiers (key size / curve NOT encoded in the identifier)
+# ---------------------------------------------------------------------------
+# X.509 `rsaEncryption`, `sha384WithRSAEncryption`, `ecdsa-with-SHA384` and SSH `rsa-sha2-512` name an
+# algorithm family and a hash, never the modulus size or the curve: `ecdsa-with-SHA384` is routinely
+# used with P-256 keys and vice versa. They therefore never decide the match on their own when a
+# size-specific identifier of the same family is present in the same probe set. Alone, they fall
+# back fail-closed to the weakest commonly deployed family member and say so in `generic_note`.
+_GENERIC_FAMILY_FALLBACK: Dict[str, str] = {"RSA": "RSA-2048", "ECDSA": "NIST-P256"}
+_GENERIC_FAMILY_MEMBERS: Dict[str, frozenset] = {
+    "RSA": frozenset({"RSA-1024-3DES-RC4-LEGACY", "RSA-2048", "RSA-3072-4096"}),
+    "ECDSA": frozenset({
+        "LEGACY-ECC-SUB256", "NIST-P256", "NIST-P384", "NIST-P521",
+        "BRAINPOOL-P256", "BRAINPOOL-P384-P512", "secp256k1",
+    }),
+}
+_GENERIC_IDENTIFIERS: Dict[str, str] = {
+    # RSA (PKCS #1 / RFC 8017 OIDs; RFC 8332 SSH names)
+    "rsaencryption": "RSA",
+    "1.2.840.113549.1.1.1": "RSA",
+    "sha256withrsaencryption": "RSA",
+    "1.2.840.113549.1.1.11": "RSA",
+    "sha384withrsaencryption": "RSA",
+    "1.2.840.113549.1.1.12": "RSA",
+    "sha512withrsaencryption": "RSA",
+    "1.2.840.113549.1.1.13": "RSA",
+    "rsassapss": "RSA",
+    "rsassa-pss": "RSA",
+    "1.2.840.113549.1.1.10": "RSA",
+    "rsa-sha2-256": "RSA",
+    "rsa-sha2-512": "RSA",
+    "rsa-sha2-256-cert-v01@openssh.com": "RSA",
+    "rsa-sha2-512-cert-v01@openssh.com": "RSA",
+    # ECDSA (RFC 5480 / RFC 5758 OIDs)
+    "id-ecpublickey": "ECDSA",
+    "1.2.840.10045.2.1": "ECDSA",
+    "ecdsa-with-sha224": "ECDSA",
+    "1.2.840.10045.4.3.1": "ECDSA",
+    "ecdsa-with-sha256": "ECDSA",
+    "1.2.840.10045.4.3.2": "ECDSA",
+    "ecdsa-with-sha384": "ECDSA",
+    "1.2.840.10045.4.3.3": "ECDSA",
+    "ecdsa-with-sha512": "ECDSA",
+    "1.2.840.10045.4.3.4": "ECDSA",
+}
+_GENERIC_NOTES: Dict[str, str] = {
+    "RSA": (
+        "Identifier names RSA but not the modulus size; treated as RSA-2048 until the modulus is "
+        "verified (>= 3072 bits is the interim floor)."
+    ),
+    "ECDSA": (
+        "Identifier names ECDSA (and a hash) but not the curve; treated as P-256 until the key's curve "
+        "is verified. A signature hash such as SHA-384 does not imply the P-384 curve."
+    ),
+}
+
+
+def _build_generic_index() -> Dict[str, str]:
+    idx: Dict[str, str] = {}
+    for raw, fam in _GENERIC_IDENTIFIERS.items():
+        for form in (raw, _norm_key(raw), raw.replace("-", "").replace("_", "")):
+            if form in _ALIAS_INDEX:
+                raise ValueError(f"Generic identifier {raw!r} collides with catalog alias {form!r}")
+            idx[form] = fam
+    return idx
+
+
+_GENERIC_INDEX: Dict[str, str] = _build_generic_index()
+
 
 def risk_precedence_key(entry: Dict[str, Any]) -> Tuple[int, int, float, str]:
     """Worst-case sort key (smaller tuple = higher cryptographic risk)."""
@@ -1164,6 +1279,18 @@ def match_standard_algorithm(query: str) -> Optional[Dict[str, Any]]:
             out = asdict(hit)
             out["matched_query"] = query
             out["matched_standard"] = hit.canonical_name
+            out["generic_identifier"] = False
+            return out
+    for key in candidates:
+        fam = _GENERIC_INDEX.get(key)
+        if fam is not None:
+            fallback = _ALIAS_INDEX[_GENERIC_FAMILY_FALLBACK[fam].lower()]
+            out = asdict(fallback)
+            out["matched_query"] = query
+            out["matched_standard"] = fallback.canonical_name
+            out["generic_identifier"] = True
+            out["identifier_family"] = fam
+            out["generic_note"] = _GENERIC_NOTES[fam]
             return out
     return None
 
@@ -1171,12 +1298,24 @@ def match_standard_algorithm(query: str) -> Optional[Dict[str, Any]]:
 def match_worst_case_standards(tokens: Sequence[str]) -> Tuple[Optional[Dict[str, Any]], List[Dict[str, Any]]]:
     """Match all tokens without first-match-wins bias and return `(worst_case_match, all_unique_matches)`."""
     by_name: Dict[str, Dict[str, Any]] = {}
+    generic_hits: List[Dict[str, Any]] = []
     for tok in tokens:
         if not isinstance(tok, str) or not tok.strip():
             continue
         hit = match_standard_algorithm(tok)
-        if hit is not None:
+        if hit is None:
+            continue
+        if hit.get("generic_identifier"):
+            generic_hits.append(hit)
+        else:
             by_name.setdefault(hit["canonical_name"], hit)
+    # Family-only identifiers (rsaEncryption, ecdsa-with-SHA384, rsa-sha2-512, ...) yield to any
+    # size-specific identifier of the same family; alone they keep their fail-closed fallback.
+    for ghit in generic_hits:
+        members = _GENERIC_FAMILY_MEMBERS.get(str(ghit.get("identifier_family")), frozenset())
+        if any(name in members for name in by_name):
+            continue
+        by_name.setdefault(ghit["canonical_name"], ghit)
     if not by_name:
         return None, []
     ordered = sorted(by_name.values(), key=risk_precedence_key)
@@ -1358,6 +1497,7 @@ def match_cbom_to_plan_b(cbom_doc: Dict[str, Any]) -> Dict[str, Any]:
                 "priority": prio,
                 "current_status": worst_hit["current_status"],
                 "quantum_resistant_or_hndl_safe": worst_hit["quantum_resistant_or_hndl_safe"],
+                "generic_identifier_only": bool(worst_hit.get("generic_identifier")),
                 "plan_b_quick_match": worst_hit["plan_b_quick_match"],
                 "long_term_pqc_target": worst_hit["long_term_pqc_target"],
                 "patch_kit_artifacts": list(worst_hit["patch_kit_artifacts"]),
@@ -1367,9 +1507,10 @@ def match_cbom_to_plan_b(cbom_doc: Dict[str, Any]) -> Dict[str, Any]:
             unmapped_assets.append(str(comp.get("name", "unknown")))
 
     empty_cbom_warning = scanned_crypto_assets == 0
+    hndl_exposed = [m["cbom_component"] for m in matched_assets if not m["quantum_resistant_or_hndl_safe"]]
     return {
         "matcher": "SocrateAI-Standard-Crypto-PlanB-Matcher",
-        "version": "1.2.0",
+        "version": "1.3.0",
         "components_scanned": scanned_crypto_assets,
         "non_crypto_components_skipped": non_crypto_skipped,
         "matched_count": len(matched_assets),
@@ -1377,6 +1518,9 @@ def match_cbom_to_plan_b(cbom_doc: Dict[str, Any]) -> Dict[str, Any]:
         "empty_cbom_warning": empty_cbom_warning,
         "priority_counts": counts,
         "action_required": empty_cbom_warning or (counts["P0"] + counts["P1"] + counts["UNMAPPED"]) > 0,
+        # INTERIM_OK (e.g. P-384, RSA-3072) is a compliance status, not HNDL safety: count those separately.
+        "hndl_exposed_count": len(hndl_exposed),
+        "hndl_exposed_components": hndl_exposed,
         "matches": matched_assets,
         "unmapped_components": unmapped_assets,
     }

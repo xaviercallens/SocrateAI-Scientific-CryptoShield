@@ -1613,6 +1613,23 @@ class TestIndustryPlanBSolution(unittest.TestCase):
             # L1: Plan B kit passes SocrateAI's OWN config & BN254 self-audit cleanly!
             # (Only expected interim finding is ecc-bls12-381-pairing inside the explicit BLS12-381 EIP-2537 migration template.)
             rep_all = audit_config_directory(out)
+
+            # Compatible-profile fallbacks are intentional (findings P2/P4): classical groups are allowed only on a
+            # line that offers X25519MLKEM768 first, TLS 1.2 only in a file that also enables TLS 1.3, and the
+            # legacy JWS algs only on the guard's LEGACY_ASYMMETRIC_ALGS migration-stage line.
+            def _intended_fallback(f: dict) -> bool:
+                rel, _, lineno = f["location"].rpartition(":")
+                text = (out / rel).read_text(encoding="utf-8")
+                line = text.splitlines()[int(lineno) - 1]
+                if rel.startswith("b1_webpki_proxies/") and f["rule_id"] in ("ecc-p256-standalone", "ecc-25519-standalone"):
+                    block = "\n".join(text.splitlines()[max(0, int(lineno) - 4): int(lineno)])
+                    return "x25519mlkem768" in (line + block).lower()
+                if rel.startswith("b1_webpki_proxies/") and f["rule_id"] == "tls-legacy-protocol":
+                    return any(t in text for t in ("TLSv1.3", "TLSv1_3", "tls1.3", "VersionTLS13"))
+                if rel == "b4_ssh_jwt_supplychain/jwt_es384_hs384_guard.py":
+                    return line.startswith("LEGACY_ASYMMETRIC_ALGS")
+                return False
+
             bad = [
                 f for f in rep_all["findings"]
                 if f["severity"] in ("CRITICAL", "HIGH")
@@ -1624,6 +1641,7 @@ class TestIndustryPlanBSolution(unittest.TestCase):
                         or "manifest.json" in f["location"]
                     )
                 )
+                and not _intended_fallback(f)
             ]
             self.assertEqual(bad, [], f"Plan B kit triggered unexpected CRITICAL/HIGH self-audit findings: {bad}")
             bn_self = audit_bn254_directory(out / "b2_bn254_zk")
@@ -1789,7 +1807,8 @@ class TestIndustryPlanBSolution(unittest.TestCase):
             self.assertIn("+ssl_protocols TLSv1.3;", diffs_by_file["nginx.conf"])
             # Negated -ssh-rsa untouched; PubkeyAcceptedAlgorithms deduplicated & inline comment preserved!
             self.assertNotIn("-ecdsa-sha2-nistp384", diffs_by_file["sshd_config"])
-            self.assertIn("+PubkeyAcceptedAlgorithms ecdsa-sha2-nistp384 # legacy", diffs_by_file["sshd_config"])
+            # P1: ssh-rsa becomes rsa-sha2-512,rsa-sha2-256 (same RSA keys), ssh-dss is dropped, nothing moves to nistp384
+            self.assertIn("+PubkeyAcceptedAlgorithms ecdsa-sha2-nistp384,rsa-sha2-512,rsa-sha2-256 # legacy", diffs_by_file["sshd_config"])
             self.assertIn("+      minVersion: VersionTLS13 # legacy traefik", diffs_by_file["traefik.yaml"])
             self.assertIn('+minVersion = "VersionTLS13"', diffs_by_file["traefik.toml"])
             # MEDIUM-1 (// HCL comment) + HIGH-2 (FS-2018-06) + HIGH-3 (PQ-2025-09 preserved, never downgraded!)
@@ -2817,7 +2836,8 @@ class TestPlanBWaveB1EmergencyAndBenchmarks(unittest.TestCase):
         cnf_path = ROOT / "patches/industry_plan_b/b1_webpki_proxies/openssl35_rfc10024_hybrid.cnf"
         cnf_text = cnf_path.read_text(encoding="utf-8")
         self.assertIn("Options      = -SessionTicket,ServerPreference", cnf_text)
-        self.assertIn("?X25519MLKEM768:?SecP384r1MLKEM1024:secp384r1:secp521r1", cnf_text)
+        # P2: hybrids first, classical fallbacks kept
+        self.assertIn("?X25519MLKEM768:?SecP384r1MLKEM1024:X25519:secp384r1:prime256v1", cnf_text)
         self.assertIn("rsa_pss_pss_sha384", cnf_text)
         self.assertIn("CipherString = @SECLEVEL=3", cnf_text)
 
