@@ -1,5 +1,5 @@
 {
-  "kit_version": "1.5.1-planb-wave-b2",
+  "kit_version": "2.1.0-planb-wave-b3",
   "scope": "Plan B General Industry Quick-Win Non-PQC & Hybrid Protection Suite (Workstreams B1-B5)",
   "epistemic_basis": "OFFICIAL_POLICY (Chrome 164 Mar 15 2027, NSA PP-26-4956, NIST IR 8547, RFC 8784, RFC 10024, EIP-2537)",
   "workstreams": {
@@ -21,6 +21,8 @@
     ],
     "B3_P1_VPN_IPsec": [
       "Libreswan RFC 8784 Mandatory PPK",
+      "StrongSwan swanctl.conf RFC 8784 PPK + RFC 9370 ML-KEM-1024",
+      "Rosenpass Post-Quantum Hybrid PSK Sidecar for WireGuard",
       "WireGuard Coordinated PSK Rotator"
     ],
     "B4_P1_SSH_JWT_SupplyChain": [
@@ -33,7 +35,7 @@
       "Offline Custody Sweep & Safe/EIP-7702 Planner (CLI industry-plan)"
     ]
   },
-  "file_count": 18,
+  "file_count": 20,
   "files": [
     "b1_webpki_proxies/Caddyfile.p384_tls13",
     "b1_webpki_proxies/apache_p384_tls13.conf",
@@ -48,6 +50,8 @@
     "b2_bn254_zk/circom_to_bls12_381_or_stark.sh",
     "b2_bn254_zk/gnark_bls12_381_migration.go",
     "b3_vpn_ipsec/libreswan_rfc8784_ppk.conf",
+    "b3_vpn_ipsec/rosenpass_wireguard_hybrid.toml",
+    "b3_vpn_ipsec/strongswan_rfc8784_ppk_swanctl.conf",
     "b3_vpn_ipsec/wireguard_psk_rotator.sh",
     "b4_ssh_jwt_supplychain/cosign_dual_sign_workflow.yml",
     "b4_ssh_jwt_supplychain/jwt_es384_hs384_guard.mjs",

@@ -65,9 +65,9 @@ CONFIG_AUDIT_RULES: Sequence[Tuple[str, str, str, str, str, str]] = (
         "ecc-p256-standalone",
         "HIGH",
         "NSA PP-26-4956 / Chrome 164 (Mar 15, 2027)",
-        r"\b(?:prime256v1|secp256r1|nistp256|p-?256|ecp256|es256|curvep256|ec256|ec_prime256v1|ec_secp256r1|brainpoolp256[rt]1|1\.2\.840\.10045\.3\.1\.7)\b",
-        "256-bit elliptic curve (P-256/BrainpoolP256/CurveP256/EC_prime256v1) referenced; excluded by NSA PP-26-4956 & Chrome 164 CA policy.",
-        "Replace CA keys with P-384 / RSA-3072+ before Mar 15, 2027; adopt RFC 10024 hybrids and ML-DSA-87.",
+        r"\b(?:prime256v1|secp256r1|nistp256|p-?256|ecp256|es256|curvep256|ec256|ec_prime256v1|ec_secp256r1|dh_group_19|brainpoolp256[rt]1|1\.2\.840\.10045\.3\.1\.7)\b",
+        "256-bit elliptic curve (P-256/BrainpoolP256/CurveP256/EC_prime256v1/DH Group 19) referenced; excluded by NSA PP-26-4956 & Chrome 164 CA policy.",
+        "Replace CA keys with P-384 / RSA-3072+ before Mar 15, 2027; adopt RFC 10024 hybrids, IKEv2 ECP-384 (dh20), and ML-DSA-87.",
     ),
     (
         "ecc-25519-standalone",
@@ -104,10 +104,10 @@ CONFIG_AUDIT_RULES: Sequence[Tuple[str, str, str, str, str, str]] = (
     (
         "crypto-deprecated-dh-ike",
         "HIGH",
-        "NSA PP-26-4956 Action 2",
-        r"\b(?:modp(?:768|1024|1536|2048)|ffdhe2048|dh_group_(?:1|2|5|14|2[234])|group(?:1|2|5|14|2[234])|diffie-hellman-group(?:1|2|5|14)-sha\d+|diffie-hellman-group-exchange-sha1|ssh-dss|ssh-rsa)\b",
-        "Deprecated Diffie-Hellman / IKE group or legacy SSH RSA/DSA algorithm detected.",
-        "Disable deprecated DH/IKE/SSH algorithms; enforce TLS 1.3 / ECP-384 / MODP-4096 / rsa-sha2-512.",
+        "NSA PP-26-4956 Action 2 / RFC 8784",
+        r"(?:\b(?:modp(?:768|1024|1536|2048)|modp1024s160|modp2048s(?:224|256)|ffdhe2048|ecp(?:192|224)|dh_group_(?:1|2|5|14|2[234])|diffie-hellman-group(?:1|2|5|14)-sha\d+|diffie-hellman-group-exchange-sha1|ssh-dss|ssh-rsa)\b|\bkeyexchange\s*=\s*ikev1\b|\bikev2\s*=\s*(?:no|never|permit|propose)\b|\bppk\s*=\s*(?:no|never|permit)\b|\bppk_required\s*=\s*(?:no|false|0)\b)",
+        "Deprecated Diffie-Hellman / IKE group (incl. IKEv1, RFC 5114 groups 22-24, weak/disabled RFC 8784 PPK) or legacy SSH RSA/DSA algorithm detected.",
+        "Disable IKEv1 & deprecated DH/IKE/SSH algorithms; enforce IKEv2 ECP-384 (dh20) + mandatory RFC 8784 PPK (`ppk=insist` / `ppk_required = yes`) or WireGuard + Rosenpass PQ-PSK.",
     ),
     (
         "tls-legacy-protocol",
@@ -1464,6 +1464,67 @@ def audit_config_directory(target_dir: Path, ignore_dirs: Optional[Sequence[str]
                             )
                         )
                         break
+
+            # Wave B3 context-gated VPN / IPsec checks (zero false positives on Python/JS/Go variable names!)
+            is_swanctl_ctx = path.name.lower() == "swanctl.conf" or (
+                bool(re.search(r"\bconnections\s*\{", full_active, re.IGNORECASE))
+                and bool(re.search(r"\b(?:proposals|esp_proposals|ike_proposals|ppk_required|ppk_id)\s*=", full_active, re.IGNORECASE))
+            )
+            is_vpn_file_ctx = is_swanctl_ctx or path.suffix.lower() in {".conf", ".cnf", ".cfg", ".ini"} or bool(
+                re.search(r"\b(?:ike|esp|phase2alg|proposals|esp_proposals|ike_proposals|ipsec|swanctl|libreswan|strongswan|isakmp|keyexchange)\b", full_active, re.IGNORECASE)
+            )
+            _SWANCTL_VER_WEAK_RE = re.compile(r"^\s*version\s*=\s*([01])\b", re.IGNORECASE)
+            _SHORT_DH_DEPRECATED_RE = re.compile(r"\b(?:dh(?:1|2|5|14|2[234])|group(?:1|2|5|14|2[234]))\b", re.IGNORECASE)
+            _SHORT_DH19_P256_RE = re.compile(r"\b(?:dh19|group19)\b", re.IGNORECASE)
+            _VPN_LINE_CTX_RE = re.compile(r"\b(?:ike|esp|phase2alg|proposals|esp_proposals|ike_proposals|pfs|dh|group|ipsec|crypto|kex|isakmp|oakley)\b", re.IGNORECASE)
+            _CODE_LHS_ASSIGN_RE = re.compile(r"^\s*(?:(?:const|let|var)\s+)?(?:dh|group)\d+\s*=", re.IGNORECASE)
+
+            if is_swanctl_ctx:
+                for lineno, act in active_lines:
+                    vm = _SWANCTL_VER_WEAK_RE.match(act)
+                    if vm is not None:
+                        findings.append(
+                            AuditFinding(
+                                rule_id="crypto-deprecated-dh-ike",
+                                severity="HIGH",
+                                standard="NSA PP-26-4956 Action 2 / RFC 8784",
+                                location=f"{rel}:{lineno}",
+                                summary=f"StrongSwan swanctl.conf allows legacy IKEv1 (`version = {vm.group(1)}`); IKEv1 cannot carry RFC 8784 PPK or RFC 9370 ML-KEM.",
+                                remediation="Enforce `version = 2` (IKEv2 only) with ECP-384 + mandatory RFC 8784 PPK (`ppk_required = yes`).",
+                                matched_token=f"version={vm.group(1)}",
+                            )
+                        )
+
+            if is_vpn_file_ctx:
+                for lineno, act in active_lines:
+                    if _CODE_LHS_ASSIGN_RE.match(act):
+                        continue
+                    if path.suffix.lower() not in {".conf", ".cnf", ".cfg", ".ini"} and not _VPN_LINE_CTX_RE.search(act):
+                        continue
+                    for dm in _SHORT_DH_DEPRECATED_RE.finditer(act):
+                        findings.append(
+                            AuditFinding(
+                                rule_id="crypto-deprecated-dh-ike",
+                                severity="HIGH",
+                                standard="NSA PP-26-4956 Action 2 / RFC 8784",
+                                location=f"{rel}:{lineno}",
+                                summary=f"Deprecated VPN/IPsec Diffie-Hellman group token ({dm.group(0)}) detected.",
+                                remediation="Replace with ECP-384 (dh20 / ecp384) + mandatory RFC 8784 PPK (`ppk=insist` / `ppk_required = yes`).",
+                                matched_token=dm.group(0),
+                            )
+                        )
+                    for p256m in _SHORT_DH19_P256_RE.finditer(act):
+                        findings.append(
+                            AuditFinding(
+                                rule_id="ecc-p256-standalone",
+                                severity="HIGH",
+                                standard="NSA PP-26-4956 / Chrome 164 (Mar 15, 2027)",
+                                location=f"{rel}:{lineno}",
+                                summary=f"256-bit elliptic curve DH Group 19 ({p256m.group(0)} / NIST P-256) referenced in VPN/IPsec config.",
+                                remediation="Upgrade to IKEv2 ECP-384 (dh20 / ecp384) + RFC 8784 PPK / RFC 9370 ML-KEM-1024.",
+                                matched_token=p256m.group(0),
+                            )
+                        )
 
     return {
         "epistemic_tag": "OFFICIAL_POLICY",

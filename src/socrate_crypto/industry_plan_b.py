@@ -651,6 +651,66 @@ conn enterprise-site-to-site-ppk
     auto=start
 """
 
+STRONGSWAN_RFC8784_PPK_SWANCTL_CONF = """# Plan B [P1.1 / Wave B3] — StrongSwan 6.0+ `swanctl.conf` Hardened IKEv2 + RFC 8784 Mandatory PPK + RFC 9370 ML-KEM-1024
+# Note: FIPS 203 `ke1_mlkem1024` requires StrongSwan 6.0+; StrongSwan 5.9.14+ automatically falls back to
+# `aes256gcm16-prfsha384-ecp384` while still enforcing RFC 8784 mandatory 256-bit PPK (`ppk_required = yes`).
+# Deploy to `/etc/swanctl/conf.d/enterprise_ppk.conf` and place your 256-bit PPK in a separate `0600` file
+# under `/etc/swanctl/conf.d/ppk_site_ab.conf` (auto-included by default `swanctl.conf`; NEVER commit PPKs to Git!).
+connections {
+    enterprise-site-to-site-ppk {
+        version = 2
+        proposals = aes256gcm16-prfsha384-ecp384-ke1_mlkem1024,aes256gcm16-prfsha384-ecp384
+        rekey_time = 4h
+        dpd_delay = 30s
+        ppk_id = site-ab-ppk-2026q4
+        ppk_required = yes
+
+        local_addrs = 198.51.100.10
+        remote_addrs = 203.0.113.20
+
+        local {
+            auth = pubkey
+            certs = gw-a-p384.crt
+            id = gw-a.example.com
+        }
+        remote {
+            auth = pubkey
+            id = gw-b.example.com
+        }
+        children {
+            corp-net {
+                local_ts = 10.10.0.0/16
+                remote_ts = 10.20.0.0/16
+                esp_proposals = aes256gcm16-ecp384-ke1_mlkem1024,aes256gcm16-ecp384
+                rekey_time = 1h
+                start_action = start
+                dpd_action = restart
+            }
+        }
+    }
+}
+"""
+
+ROSENPASS_WIREGUARD_HYBRID_TOML = """# Plan B [P1.1 / Wave B3] — Rosenpass Post-Quantum Hybrid PSK Sidecar for WireGuard (Direct Broker Mode)
+# Continuously rotates WireGuard's 256-bit PresharedKey every ~2 minutes using Classic McEliece + ML-KEM/Kyber,
+# eliminating Harvest-Now-Decrypt-Later (HNDL) risk on existing WireGuard tunnels without writing ephemeral PSKs to disk.
+# Provision keys out-of-band with: `umask 077 && rosenpass gen-keys /etc/rosenpass/config.toml`
+# (NEVER store private keys in Git; uses direct `[peers.wireguard]` broker mode — do NOT mix with `key_out` file sinks).
+
+public_key = "/etc/rosenpass/pqpk"
+secret_key = "/etc/rosenpass/pqsk"
+listen = ["0.0.0.0:9999"]
+verbosity = "Quiet"
+
+[[peers]]
+public_key = "/etc/rosenpass/peers/gw-b.pqpk"
+endpoint = "203.0.113.20:9999"
+
+[peers.wireguard]
+device = "wg0"
+peer = "REPLACE_WITH_PEER_B_WIREGUARD_PUBLIC_KEY_B64="
+"""
+
 WIREGUARD_PSK_ROTATOR_SH = """#!/usr/bin/env bash
 set -euo pipefail
 # Plan B [P1.1] — Coordinated 256-Bit WireGuard PresharedKey Rotation Utility (DRY-RUN BY DEFAULT)
@@ -1047,6 +1107,8 @@ def generate_industry_plan_b_kit(out_dir: Path) -> Dict[str, Any]:
         "b2_bn254_zk/StarkBridgeSettlementAdapter.sol": STARK_VERIFIER_BRIDGE_ADAPTER_SOL,
         "b2_bn254_zk/circom_to_bls12_381_or_stark.sh": CIRCOM_TO_BLS12_381_OR_STARK_SH,
         "b3_vpn_ipsec/libreswan_rfc8784_ppk.conf": LIBRESWAN_RFC8784_PPK_CONF,
+        "b3_vpn_ipsec/strongswan_rfc8784_ppk_swanctl.conf": STRONGSWAN_RFC8784_PPK_SWANCTL_CONF,
+        "b3_vpn_ipsec/rosenpass_wireguard_hybrid.toml": ROSENPASS_WIREGUARD_HYBRID_TOML,
         "b3_vpn_ipsec/wireguard_psk_rotator.sh": WIREGUARD_PSK_ROTATOR_SH,
         "b4_ssh_jwt_supplychain/jwt_es384_hs384_guard.py": JWT_ES384_HS384_GUARD_PY,
         "b4_ssh_jwt_supplychain/jwt_es384_hs384_guard.mjs": JWT_ES384_HS384_GUARD_MJS,
@@ -1064,7 +1126,7 @@ def generate_industry_plan_b_kit(out_dir: Path) -> Dict[str, Any]:
         written.append(rel)
 
     manifest = {
-        "kit_version": "1.5.1-planb-wave-b2",
+        "kit_version": "2.1.0-planb-wave-b3",
         "scope": "Plan B General Industry Quick-Win Non-PQC & Hybrid Protection Suite (Workstreams B1-B5)",
         "epistemic_basis": "OFFICIAL_POLICY (Chrome 164 Mar 15 2027, NSA PP-26-4956, NIST IR 8547, RFC 8784, RFC 10024, EIP-2537)",
         "workstreams": {
@@ -1080,7 +1142,12 @@ def generate_industry_plan_b_kit(out_dir: Path) -> Dict[str, Any]:
                 "Hash-Based STARK Settlement Adapter",
                 "Circom/snarkjs/Arkworks -> BLS12-381 / STARK Dry-Run Exit Helper",
             ],
-            "B3_P1_VPN_IPsec": ["Libreswan RFC 8784 Mandatory PPK", "WireGuard Coordinated PSK Rotator"],
+            "B3_P1_VPN_IPsec": [
+                "Libreswan RFC 8784 Mandatory PPK",
+                "StrongSwan swanctl.conf RFC 8784 PPK + RFC 9370 ML-KEM-1024",
+                "Rosenpass Post-Quantum Hybrid PSK Sidecar for WireGuard",
+                "WireGuard Coordinated PSK Rotator",
+            ],
             "B4_P1_SSH_JWT_SupplyChain": ["Python HS384/HS512/ES384 Guard", "Node.js HS384/HS512/ES384 Guard", "step-ssh P-384 CA", "Cosign Fail-Closed Dual-Sign Workflow"],
             "B5_P1_secp256k1_Custody": ["Offline Custody Sweep & Safe/EIP-7702 Planner (CLI industry-plan)"],
         },
@@ -1100,7 +1167,18 @@ _NGINX_ECDH_RE = re.compile(r"^(\s*ssl_ecdh_curve\s+)([^;]+)(;.*)$", re.IGNORECA
 _APACHE_SSL_PROTO_RE = re.compile(r"^(\s*SSLProtocol\s+)(.+)$", re.IGNORECASE)
 _HAPROXY_BIND_OPT_RE = re.compile(r"^(\s*ssl-default-bind-options\s+)(.+)$", re.IGNORECASE)
 _HAPROXY_MIN_VER_RE = re.compile(r"\bssl-min-ver\s+\S+", re.IGNORECASE)
-_IKE_DIRECTIVE_RE = re.compile(r"^(\s*(?:ike|esp|proposals|esp_proposals|ssl_dhparam|ssl_ecdh_curve)\s*[=:]?\s*)(.+)$", re.IGNORECASE)
+_STRONGSWAN_PROPOSAL_RE = re.compile(
+    r"^(\s*(?:proposals|ike_proposals|esp_proposals|ah_proposals)\s*=\s*)(.+)$",
+    re.IGNORECASE,
+)
+_LIBRESWAN_PROPOSAL_RE = re.compile(
+    r"^(\s*(?:ike|esp|phase2alg)\s*=\s*)(.+)$",
+    re.IGNORECASE,
+)
+_WEAK_VPN_DH_TOKEN_RE = re.compile(
+    r"^(?:modp(?:768|1024|1536|2048)|modp1024s160|modp2048s(?:224|256)|ecp(?:192|224|256)|dh(?:1|2|5|14|19|2[234]))$",
+    re.IGNORECASE,
+)
 _SSH_ALG_DIRECTIVE_RE = re.compile(
     r"^(\s*(?:HostKeyAlgorithms|PubkeyAcceptedAlgorithms|PubkeyAcceptedKeyTypes|CASignatureAlgorithms)\s+)(.+)$",
     re.IGNORECASE,
@@ -1117,6 +1195,11 @@ _AWS_CLOUDFRONT_MIN_PROTO_RE = re.compile(
     r"^(\s*minimum_protocol_version\s*=\s*)(['\"])(SSLv3|TLSv1(?:_\d{4})?|TLSv1\.[012]_\d{4})(\2,?\s*)$",
     re.IGNORECASE,
 )
+_IKE_KEYEXCHANGE_V1_RE = re.compile(r"^(\s*keyexchange\s*=\s*)(ikev1)(\s*)$", re.IGNORECASE)
+_LIBRESWAN_IKEV2_NO_RE = re.compile(r"^(\s*ikev2\s*=\s*)(no|never|permit|propose)(\s*)$", re.IGNORECASE)
+_LIBRESWAN_PPK_WEAK_RE = re.compile(r"^(\s*ppk\s*=\s*)(no|never|permit)(\s*)$", re.IGNORECASE)
+_SWANCTL_PPK_REQ_NO_RE = re.compile(r"^(\s*ppk_required\s*=\s*)(no|false|0)(\s*)$", re.IGNORECASE)
+_SWANCTL_VERSION_WEAK_RE = re.compile(r"^(\s*version\s*=\s*)([01])(\s*)$", re.IGNORECASE)
 
 # Complete 100% coverage of CONFIG_AUDIT_RULES (tls_pki_auditor) + BN254 rules (bn254_migration)
 _RULE_TO_WORKSTREAM: Dict[str, Tuple[str, str, str]] = {
@@ -1179,7 +1262,52 @@ def _split_line_and_comment(raw_line: str) -> Tuple[str, str, str]:
     return body, "", eol
 
 
-def _rewrite_config_line_safely(raw_line: str) -> Tuple[str, List[str]]:
+def _rewrite_proposal_dh_list(raw_val: str, target_dh: str, sep: str) -> Tuple[str, bool]:
+    """Replace weak/P-256 DH tokens inside comma-separated IKE/ESP proposals and deduplicate cleanly."""
+    changed = False
+    out_proposals: List[str] = []
+    for prop in raw_val.split(","):
+        p_lead = prop[: len(prop) - len(prop.lstrip())]
+        p_trail = prop[len(prop.rstrip()) :]
+        core = prop.strip()
+        if not core:
+            out_proposals.append(prop)
+            continue
+        parts = core.split(sep)
+        new_parts: List[str] = []
+        seen_lower: set = set()
+        for part in parts:
+            # Handle Libreswan `cipher-hash;dh22` or StrongSwan `cipher-hash-modp2048`
+            if sep == ";" and "-" in part and not _WEAK_VPN_DH_TOKEN_RE.match(part):
+                sub_parts = part.split("-")
+                new_sub: List[str] = []
+                for sp in sub_parts:
+                    if _WEAK_VPN_DH_TOKEN_RE.match(sp):
+                        changed = True
+                        if target_dh.lower() not in seen_lower:
+                            new_sub.append(target_dh)
+                            seen_lower.add(target_dh.lower())
+                    else:
+                        new_sub.append(sp)
+                rebuilt = "-".join(new_sub)
+                new_parts.append(rebuilt)
+                seen_lower.add(rebuilt.lower())
+            elif _WEAK_VPN_DH_TOKEN_RE.match(part):
+                changed = True
+                if target_dh.lower() not in seen_lower:
+                    new_parts.append(target_dh)
+                    seen_lower.add(target_dh.lower())
+            else:
+                if part.lower() == target_dh.lower() and target_dh.lower() in seen_lower:
+                    changed = True
+                    continue
+                new_parts.append(part)
+                seen_lower.add(part.lower())
+        out_proposals.append(f"{p_lead}{sep.join(new_parts)}{p_trail}")
+    return ",".join(out_proposals), changed
+
+
+def _rewrite_config_line_safely(raw_line: str, *, is_swanctl_file: bool = False) -> Tuple[str, List[str]]:
     """Apply conservative, directive-anchored Plan B rewrites preserving comments, CRLF, and unrelated flags."""
     code, comment, eol = _split_line_and_comment(raw_line)
     if not code.strip():
@@ -1224,15 +1352,21 @@ def _rewrite_config_line_safely(raw_line: str) -> Tuple[str, List[str]]:
             updated = f"{m.group(1)}ssl-min-ver TLSv1.3 {opts}"
             notes.append("Add HAProxy ssl-min-ver TLSv1.3 while preserving existing flags")
 
-    # 5. IKE/DH directives ONLY (anchored; never touches arbitrary YAML/TOML descriptions)
-    m = _IKE_DIRECTIVE_RE.match(updated)
+    # 5A. StrongSwan proposals ONLY (strict `=`, maps weak/P-256 DH tokens -> `ecp384` + deduplicates!)
+    m = _STRONGSWAN_PROPOSAL_RE.match(updated)
     if m:
-        val = m.group(2)
-        val2 = re.sub(r"\bmodp(?:768|1024|1536|2048)\b", "ecp384", val, flags=re.IGNORECASE)
-        val2 = re.sub(r"\bffdhe2048\b", "secp384r1", val2, flags=re.IGNORECASE)
-        if val2 != val:
+        val2, changed_sw = _rewrite_proposal_dh_list(m.group(2), "ecp384", "-")
+        if changed_sw:
             updated = f"{m.group(1)}{val2}"
-            notes.append("Replace deprecated MODP<=2048/ffdhe2048 DH group with ECP-384/secp384r1")
+            notes.append("Replace deprecated/P-256 DH group in StrongSwan proposals with deduplicated ecp384")
+
+    # 5B. Libreswan ike=/esp=/phase2alg= ONLY (strict `=`, maps weak/P-256 DH tokens -> `dh20` + deduplicates!)
+    m = _LIBRESWAN_PROPOSAL_RE.match(updated)
+    if m:
+        val2, changed_ls = _rewrite_proposal_dh_list(m.group(2), "dh20", ";")
+        if changed_ls:
+            updated = f"{m.group(1)}{val2}"
+            notes.append("Replace deprecated/P-256 DH group in Libreswan ike/esp/phase2alg with deduplicated dh20")
 
     # 6. OpenSSH algorithm directives ONLY: skip negation tokens (`-ssh-rsa`) & deduplicate lists!
     m = _SSH_ALG_DIRECTIVE_RE.match(updated)
@@ -1272,11 +1406,34 @@ def _rewrite_config_line_safely(raw_line: str) -> Tuple[str, List[str]]:
         updated = f"{m.group(1)}{m.group(2)}{target_policy}{m.group(4)}"
         notes.append(f"Upgrade AWS ALB ssl_policy to TLS 1.3-only ({target_policy})")
 
-    # 9. Terraform AWS CloudFront minimum_protocol_version: SSLv3/TLSv1..TLSv1.2_2021 -> TLSv1.3_2025
+    # 9. Terraform AWS CloudFront minimum_protocol_version: SSLv3/TLSv1..TLSv1.2_2025 -> TLSv1.3_2025
     m = _AWS_CLOUDFRONT_MIN_PROTO_RE.match(updated)
     if m:
         updated = f"{m.group(1)}{m.group(2)}TLSv1.3_2025{m.group(4)}"
         notes.append("Upgrade AWS CloudFront minimum_protocol_version to TLSv1.3_2025 (NSA PP-26-4956 Action 2)")
+
+    # 10. VPN / IPsec Wave B3 directives: enforce IKEv2 + mandatory RFC 8784 PPK
+    m = _IKE_KEYEXCHANGE_V1_RE.match(updated)
+    if m:
+        updated = f"{m.group(1)}ikev2{m.group(3)}"
+        notes.append("Upgrade legacy keyexchange=ikev1 to ikev2 (required for RFC 8784 PPK / RFC 9370 ML-KEM)")
+    m = _LIBRESWAN_IKEV2_NO_RE.match(updated)
+    if m:
+        updated = f"{m.group(1)}insist{m.group(3)}"
+        notes.append("Enforce Libreswan ikev2=insist (disable IKEv1 fallback)")
+    m = _LIBRESWAN_PPK_WEAK_RE.match(updated)
+    if m:
+        updated = f"{m.group(1)}insist{m.group(3)}"
+        notes.append("Enforce Libreswan RFC 8784 mandatory PPK (ppk=insist)")
+    m = _SWANCTL_PPK_REQ_NO_RE.match(updated)
+    if m:
+        updated = f"{m.group(1)}yes{m.group(3)}"
+        notes.append("Enforce StrongSwan RFC 8784 mandatory PPK (ppk_required = yes)")
+    if is_swanctl_file:
+        m = _SWANCTL_VERSION_WEAK_RE.match(updated)
+        if m:
+            updated = f"{m.group(1)}2{m.group(3)}"
+            notes.append("Enforce StrongSwan swanctl.conf IKEv2-only (version = 2)")
 
     return f"{updated}{trail_ws}{comment}{eol}", notes
 
@@ -1444,10 +1601,15 @@ def generate_industry_remediation_plan(
         except OSError:
             continue
 
+        full_orig = "".join(orig_lines)
+        is_swanctl = path.name.lower() == "swanctl.conf" or (
+            bool(re.search(r"\bconnections\s*\{", full_orig, re.IGNORECASE))
+            and bool(re.search(r"\b(?:proposals|esp_proposals|ike_proposals|ppk_required|ppk_id)\s*=", full_orig, re.IGNORECASE))
+        )
         new_lines: List[str] = []
         applied_notes: List[str] = []
         for line in orig_lines:
-            rewritten, line_notes = _rewrite_config_line_safely(line)
+            rewritten, line_notes = _rewrite_config_line_safely(line, is_swanctl_file=is_swanctl)
             new_lines.append(rewritten)
             for n in line_notes:
                 if n not in applied_notes:

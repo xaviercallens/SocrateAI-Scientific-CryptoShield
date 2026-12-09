@@ -1,0 +1,30 @@
+{
+  "proposal_bullets": [
+    "StrongSwan 6.0+ `swanctl.conf` Hardened Template (`strongswan_rfc8784_ppk_swanctl.conf`): Enforces `version = 2`, FIPS 203 RFC 9370 `ke1_mlkem1024` on BOTH IKE (`proposals`) and Child SA PFS (`esp_proposals`) with automatic `ecp384` fallback for StrongSwan 5.9.14+, mandatory RFC 8784 256-bit PPK (`ppk_required = yes`), and `0600` secret placement in `/etc/swanctl/conf.d/ppk_site_ab.conf`.",
+    "WireGuard + Rosenpass Post-Quantum Hybrid PSK Sidecar Template (`rosenpass_wireguard_hybrid.toml`): Uses clean direct `[peers.wireguard]` broker mode (no conflicting `key_out` disk sink) to rotate WireGuard's 256-bit `PresharedKey` every ~2 minutes via Classic McEliece + ML-KEM/Kyber (20 Plan B templates total).",
+    "Context-Gated VPN / IPsec Static Auditor (`tls_pki_auditor.py`): Detects StrongSwan `version = 1`/`0` (IKEv1), Libreswan silent-downgrade `ppk=permit` / `ikev2=permit`/`propose`, StrongSwan `ppk_required = 0`/`false`/`no`, RFC 5114 small-subgroup groups (`modp1024s160`, `modp2048s224/256`), and VPN `dh19`/`dh22`/`group22` with ZERO false positives on general-purpose code variables (`dh1`, `group1`).",
+    "Separator-Anchored Deduplicating Dry-Run Rewriter (`industry_plan_b.py` & `standard_matcher.py`): Splits StrongSwan (`proposals`/`ike_proposals`/`esp_proposals` -> deduplicated `ecp384`) and Libreswan (`ike`/`esp`/`phase2alg` -> deduplicated `dh20`), never corrupting Nginx `ssl_dhparam` paths or non-IKE keys, and upgrades `version = 1` -> `2` in `swanctl.conf`."
+  ],
+  "patch_templates": [
+    {
+      "path": "patches/industry_plan_b/b3_vpn_ipsec/strongswan_rfc8784_ppk_swanctl.conf",
+      "standard": "NSA PP-26-4956 Action 2 / RFC 8784 / RFC 9370",
+      "purpose": "StrongSwan 6.0+ swanctl.conf enforcing IKEv2 + mandatory RFC 8784 PPK + ML-KEM-1024 on IKE & ESP"
+    },
+    {
+      "path": "patches/industry_plan_b/b3_vpn_ipsec/rosenpass_wireguard_hybrid.toml",
+      "standard": "HNDL PQ-Hybrid WireGuard PSK Sidecar",
+      "purpose": "Direct [peers.wireguard] broker mode rotating WireGuard PSKs every ~2 min (no disk PSK sink)"
+    },
+    {
+      "path": "patches/industry_plan_b/b3_vpn_ipsec/libreswan_rfc8784_ppk.conf",
+      "standard": "NSA PP-26-4956 / RFC 8784",
+      "purpose": "Libreswan 4.x/5.x IKEv2 insist + ppk=insist + AES-256-GCM + dh20 profile"
+    },
+    {
+      "path": "patches/industry_plan_b/b3_vpn_ipsec/wireguard_psk_rotator.sh",
+      "standard": "CNSA 2.0 256-bit Symmetric HNDL Floor",
+      "purpose": "Coordinated dry-run-by-default 256-bit WireGuard PSK rotation utility"
+    }
+  ]
+}

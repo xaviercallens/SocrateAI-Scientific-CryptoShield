@@ -271,6 +271,7 @@ def build_wave_report_html(
     jepa = local_b.get("jepa_sec_micro_inference", {})
     planb = local_b.get("plan_b_wave_b1_dry_run_audit", {})
     planb2 = local_b.get("plan_b_wave_b2_bn254_zk_audit")
+    planb3 = local_b.get("plan_b_wave_b3_vpn_ipsec_audit")
     rust_t = local_b.get("rust_runux_crypto_fw_tests", {})
 
     b2_bench_row = ""
@@ -283,6 +284,17 @@ def build_wave_report_html(
             f"      <td>{_esc(planb2.get('p95_ms', 0))} ms</td>\n"
             f"      <td>{_esc(planb2.get('p99_ms', 0))} ms</td>\n"
             f"      <td>{_esc(planb2.get('finding_count', 0))} findings, +{_esc(planb2.get('eip2537_stnfs_gain_bits', 25.0))}b STNFS gain</td>\n"
+            "    </tr>\n"
+        )
+    if isinstance(planb3, dict):
+        b2_bench_row += (
+            "    <tr>\n"
+            "      <td><strong>Plan B B3 VPN/IPsec Auditor</strong></td>\n"
+            "      <td>IKEv1 / dh22 / RFC 5114 / disabled PPK scan + safe dry-run diffs</td>\n"
+            f"      <td>{_esc(planb3.get('p50_ms', 0))} ms</td>\n"
+            f"      <td>{_esc(planb3.get('p95_ms', 0))} ms</td>\n"
+            f"      <td>{_esc(planb3.get('p99_ms', 0))} ms</td>\n"
+            f"      <td>{_esc(planb3.get('total_findings', 0))} findings, {_esc(planb3.get('dry_run_patch_diffs_count', 0))} diffs</td>\n"
             "    </tr>\n"
         )
 

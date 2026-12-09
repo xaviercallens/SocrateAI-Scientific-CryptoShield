@@ -1,0 +1,18 @@
+# Plan B [P1.1 / Wave B3] — Rosenpass Post-Quantum Hybrid PSK Sidecar for WireGuard (Direct Broker Mode)
+# Continuously rotates WireGuard's 256-bit PresharedKey every ~2 minutes using Classic McEliece + ML-KEM/Kyber,
+# eliminating Harvest-Now-Decrypt-Later (HNDL) risk on existing WireGuard tunnels without writing ephemeral PSKs to disk.
+# Provision keys out-of-band with: `umask 077 && rosenpass gen-keys /etc/rosenpass/config.toml`
+# (NEVER store private keys in Git; uses direct `[peers.wireguard]` broker mode — do NOT mix with `key_out` file sinks).
+
+public_key = "/etc/rosenpass/pqpk"
+secret_key = "/etc/rosenpass/pqsk"
+listen = ["0.0.0.0:9999"]
+verbosity = "Quiet"
+
+[[peers]]
+public_key = "/etc/rosenpass/peers/gw-b.pqpk"
+endpoint = "203.0.113.20:9999"
+
+[peers.wireguard]
+device = "wg0"
+peer = "REPLACE_WITH_PEER_B_WIREGUARD_PUBLIC_KEY_B64="
