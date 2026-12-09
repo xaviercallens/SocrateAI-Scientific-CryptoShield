@@ -3425,9 +3425,14 @@ class TestLeakResilienceLoopV160(unittest.TestCase):
                 "SEED_PHRASE = ABANDON ABILITY ABLE ABOUT ABOVE ABSENT ABSORB ABSTRACT ABSURD ABUSE ACCESS ACCIDENT\n",
                 encoding="utf-8",
             )
+            # D6: without a seed-phrase field name, a word array is flagged only when it is a real
+            # BIP-39 mnemonic (official 2048-word list + checksum). The old fixture contained a
+            # non-BIP-39 word ("falcon") and an invalid checksum; generate a valid one at run time.
+            from socrate_crypto._bip39_english import bip39_mnemonic_from_entropy
+
             (d / "bip39_multiline.json").write_text(
                 json.dumps(
-                    ["zebra", "window", "verify", "tunnel", "shadow", "rocket", "quantum", "planet", "ocean", "mirror", "marble", "kitten", "island", "galaxy", "falcon"],
+                    bip39_mnemonic_from_entropy(os.urandom(20)).split(),
                     indent=2,
                 ) + "\n",
                 encoding="utf-8",

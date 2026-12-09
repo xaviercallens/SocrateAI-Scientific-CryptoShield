@@ -7,7 +7,7 @@ source/config files against:
   DSA, EdDSA, pairings, RSA < 3072, RSA-PSS SHA-1, deprecated DH/IKE groups, and TLS < 1.3.
 - Google Chrome 164 Policy (Mar 15, 2027 00:00:00 UTC): Rejects P-256 and non-allowlisted CA
   keys across roots, intermediates, v1 implicit self-signed roots, and chain issuers.
-- NSA CNSA 2.0 & NIST IR 8547 (Oct 27, 2026) post-quantum migration baselines.
+- NSA CNSA 2.0 and NIST IR 8547 ipd (initial public draft, Nov 2024): 112-bit deprecated after 2030, RSA/ECC disallowed after 2035 (post-quantum migration baselines).
 """
 
 from __future__ import annotations
@@ -18,9 +18,12 @@ import math
 import re
 import subprocess
 import tempfile
+import zlib
 from dataclasses import asdict, dataclass
 from pathlib import Path
 from typing import Any, Dict, List, Optional, Sequence, Tuple, Union
+
+from ._bip39_english import BIP39_INDEX, bip39_checksum_valid
 
 
 @dataclass(frozen=True)
@@ -137,12 +140,29 @@ CONFIG_AUDIT_RULES: Sequence[Tuple[str, str, str, str, str, str]] = (
         "sec-hardcoded-private-key",
         "CRITICAL",
         "OWASP / omer-metin Cybersecurity Validations",
-        r"-----BEGIN (?:EC |RSA |DSA |OPENSSH |ENCRYPTED )?PRIVATE KEY-----",
+        r"-----BEGIN (?:[A-Z0-9]+ ){0,3}PRIVATE KEY-----",
         "Hardcoded private key material detected in file.",
         "Remove private key from source control, rotate immediately, and use HSM/KMS or secrets vault.",
     ),
 )
 
+# Secret header rules kept out of CONFIG_AUDIT_RULES (whose rule ids map to Plan B workstreams);
+# unmapped rule ids fall back to the B4/P1 secret-hygiene workstream in `industry_plan_b`.
+EXTRA_SECRET_RULES: Sequence[Tuple[str, str, str, str, str, str]] = (
+    (
+        "sec-pgp-private-key-block",
+        "CRITICAL",
+        "OWASP / RFC 9580 OpenPGP Secret-Key Hygiene",
+        r"-----BEGIN PGP PRIVATE KEY BLOCK-{5}",  # `-{5}` so this source line does not match itself
+        "OpenPGP secret-key block (ASCII armor) detected in file.",
+        "Remove the secret key from source control, revoke/rotate the OpenPGP key, and keep it on a hardware token or in a vault.",
+    ),
+)
+
+# Since D5 the secret rules (`sec-*`) run on EVERY file whose content sniffs as text (UTF-8/UTF-16),
+# gzip, or a DER/PKCS#12/JKS container, regardless of name. The extension/basename lists below now only
+# scope the crypto-INVENTORY rules (curves, TLS versions, ciphers) so prose such as README files does
+# not produce inventory noise.
 SCANNABLE_EXTENSIONS = {
     ".py", ".go", ".ts", ".tsx", ".js", ".jsx", ".rs", ".sol", ".java", ".c", ".cpp", ".h",
     ".conf", ".cnf", ".cfg", ".ini", ".yaml", ".yml", ".json", ".toml", ".tf", ".nginx",
@@ -156,7 +176,10 @@ SCANNABLE_BASENAMES = {
 
 BINARY_KEY_EXTENSIONS = {".der", ".p12", ".pfx", ".jks", ".keystore", ".kdbx", ".p8", ".pkcs8", ".pkcs12", ".bks"}
 
-MAX_SCANNABLE_TEXT_BYTES = 2 * 1024 * 1024
+MAX_SCANNABLE_TEXT_BYTES = 2 * 1024 * 1024  # head window read in full; larger files get head + tail windows
+_TAIL_SCAN_BYTES = 1024 * 1024
+_MAX_LINE_COUNT_BYTES = 256 * 1024 * 1024  # beyond this, tail findings report line numbers relative to the tail
+_MAX_GZIP_DECOMPRESSED_BYTES = MAX_SCANNABLE_TEXT_BYTES
 _MAX_BINARY_INSPECT_BYTES = 4096
 _MAX_LINE_SCAN_LEN = 65536
 _LONG_LINE_CHUNK_SIZE = 32768
@@ -181,7 +204,7 @@ _NEXT_ASSIGN_RE = re.compile(r"\s+[A-Za-z_][A-Za-z0-9_]*\s*[=:]")
 # Matches headerless standard/URL-safe Base64-encoded PEM (`LS0tLS1CRUdJTi`) or ASN.1 DER SEQUENCE (`M...` >= 36 chars,
 # verified structurally by decoding the first bytes via `_detect_binary_key_container`).
 _HEADERLESS_PEM_ASN1_B64_RE = re.compile(
-    r"(?<![A-Za-z0-9+/_-])((?:LS0tLS1CRUdJTi|M[A-Za-z0-9+/_-]{3})[A-Za-z0-9+/_-]{32,}={0,2})(?![A-Za-z0-9+/_=-])"
+    r"(?<![A-Za-z0-9+/_-])((?:LS0tLS1CRUdJTi|M[A-Za-z0-9+/_-]{3}|T[UF][A-Za-z0-9+/_-]{2})[A-Za-z0-9+/_-]{32,}={0,2})(?![A-Za-z0-9+/_=-])"
 )
 # Covers standard & URL-safe Base64 secrets from 32B unpadded (43 chars) up to 128B RFC 8784 PPKs (172-176 chars).
 _SECRET_B64_RE = re.compile(
@@ -201,197 +224,9 @@ _WORD_RUN_RE = re.compile(
     r"(?<![A-Za-z0-9_])((?:(?:\d{1,2}[.)]\s*)?['\"]?[A-Za-z]{3,8}['\"]?(?:[ \t,;]+(?:\d{1,2}[.)]\s*)?['\"]?[A-Za-z]{3,8}['\"]?){11,23}))(?![A-Za-z0-9_])",
     re.IGNORECASE,
 )
-_MNEMONIC_CTX_RE = re.compile(
-    r"(?:mnemonic|seed_?phrase|bip-?39|recovery|wallet|seed|passphrase)",
-    re.IGNORECASE,
-)
-_NON_BIP39_STOPWORDS = frozenset({
-    "the", "and", "for", "with", "this", "from", "into", "are", "was", "were",
-    "has", "had", "not", "but", "your", "our", "its", "his", "her", "she",
-    "that", "have", "been", "they", "their", "which", "would", "could",
-})
-# Balanced A-Z English BIP-39 anchor set (verified BIP-39 wordlist entries across all 26 letters).
-_BIP39_ANCHOR_WORDS = frozenset({
-    "abandon", "ability", "able", "about", "above", "absent", "absorb", "abstract", "absurd", "abuse",
-    "access", "account", "achieve", "acid", "acoustic", "acquire", "across", "action", "actor", "actual",
-    "adapt", "address", "adjust", "admit", "adult", "advance", "advice", "aerobic", "affair", "afford",
-    "afraid", "again", "agent", "agree", "ahead", "airport", "aisle", "alarm", "album", "alcohol",
-    "alert", "alien", "allow", "almost", "alone", "alpha", "already", "alter", "always", "amateur",
-    "amazing", "among", "amount", "amused", "analyst", "anchor", "ancient", "anger", "angle", "animal",
-    "ankle", "announce", "annual", "another", "answer", "antenna", "antique", "anxiety", "apart", "apple",
-    "approve", "april", "arctic", "arena", "argue", "armor", "around", "arrange", "arrest", "arrive",
-    "arrow", "artist", "artwork", "aspect", "assault", "asset", "assist", "assume", "asthma", "athlete",
-    "atom", "attack", "attend", "auction", "audit", "august", "author", "autumn", "average", "avocado",
-    "avoid", "awake", "aware", "awesome", "awful", "awkward", "axis",
-    "baby", "bachelor", "bacon", "badge", "balance", "balcony", "bamboo", "banana", "banner", "barrel",
-    "basic", "basket", "battle", "beach", "beauty", "because", "become", "before", "begin", "behave",
-    "behind", "believe", "below", "bench", "benefit", "better", "between", "beyond", "bicycle", "blanket",
-    "cabin", "cable", "cactus", "camera", "camp", "canal", "cancel", "candy", "cannon", "canvas",
-    "canyon", "capable", "capital", "captain", "carbon", "cargo", "carpet", "carry", "casino", "castle",
-    "catalog", "catch", "category", "cattle", "caught", "cause", "caution", "ceiling", "celery", "cement",
-    "census", "century", "cereal", "certain", "chair", "chalk", "champion", "change", "chaos", "chapter",
-    "charge", "chase", "cheap", "check", "cheese", "cherry", "chest", "chicken", "chief", "child",
-    "chimney", "choice", "choose", "chronic", "chuckle", "chunk", "cigar", "cinnamon", "circle", "citizen",
-    "civil", "claim", "clap", "clarify", "claw", "clean", "clerk", "clever", "click", "client",
-    "cliff", "climb", "clinic", "clock", "close", "cloth", "cloud", "clown", "cluster", "coach",
-    "coconut", "coffee", "collect", "color", "column", "combine", "comfort", "comic", "common", "company",
-    "concert", "conduct", "confirm", "congress", "connect", "consider", "control", "convince", "cookie", "copper",
-    "coral", "corner", "correct", "cotton", "couch", "country", "couple", "course", "cousin", "cover",
-    "coyote", "crack", "cradle", "craft", "cram", "crane", "crash", "crater", "crawl", "crazy",
-    "cream", "credit", "creek", "cricket", "crime", "crisp", "critic", "cross", "crouch", "crowd",
-    "crucial", "cruel", "cruise", "crumble", "crunch", "crush", "crystal", "culture", "cupboard", "curious",
-    "current", "curtain", "curve", "cushion", "custom", "cycle",
-    "damage", "damp", "dance", "danger", "daring", "daughter", "dawn", "debate", "debris", "decade",
-    "december", "decide", "decline", "decorate", "decrease", "defense", "define", "degree", "delay", "deliver",
-    "demand", "denial", "dentist", "depart", "depend", "deposit", "depth", "deputy", "derive", "describe",
-    "desert", "design", "despair", "destroy", "detail", "detect", "develop", "device", "devote", "diagram",
-    "diamond", "diary", "diesel", "differ", "digital", "dignity", "dilemma", "dinner", "dinosaur", "direct",
-    "disagree", "discover", "disease", "dismiss", "display", "distance", "divert", "divide", "divorce", "dizzy",
-    "doctor", "document", "dolphin", "domain", "donate", "donkey", "donor", "double", "dragon", "drama",
-    "drastic", "dream", "dress", "drift", "drill", "drink", "drive", "during", "dynamic",
-    "eager", "eagle", "early", "earth", "easily", "echo", "ecology", "economy", "editor", "educate",
-    "effort", "either", "elbow", "elder", "electric", "elegant", "element", "elephant", "elevator", "elite",
-    "embark", "embody", "embrace", "emerge", "emotion", "employ", "empower", "empty", "enable", "enact",
-    "endorse", "enemy", "energy", "enforce", "engage", "engine", "enhance", "enjoy", "enlist", "enough",
-    "enrich", "enroll", "ensure", "enter", "entire", "entry", "envelope", "episode", "equal", "equip",
-    "erode", "erosion", "error", "erupt", "escape", "essay", "essence", "estate", "eternal", "ethics",
-    "evidence", "evolve", "exact", "example", "excess", "exchange", "excite", "exclude", "excuse", "execute",
-    "exercise", "exhaust", "exhibit", "exile", "exist", "exotic", "expand", "expect", "expire", "explain",
-    "expose", "express", "extend", "extra", "eyebrow",
-    "fabric", "faculty", "faith", "family", "famous", "fancy", "fantasy", "fashion", "father", "fatigue",
-    "fault", "favorite", "feature", "february", "federal", "female", "fence", "festival", "fetch", "fever",
-    "fiber", "fiction", "field", "figure", "filter", "final", "finger", "finish", "fiscal", "fitness",
-    "flame", "flash", "flavor", "flight", "float", "flock", "floor", "flower", "fluid", "flush",
-    "focus", "follow", "force", "forest", "forget", "fortune", "forum", "forward", "fossil", "foster",
-    "fragile", "frame", "frequent", "fresh", "friend", "fringe", "front", "frost", "frown", "frozen",
-    "fruit", "furnace", "fury", "future",
-    "gadget", "galaxy", "gallery", "garage", "garbage", "garden", "garlic", "garment", "gather", "gauge",
-    "general", "genius", "genre", "gentle", "genuine", "gesture", "ghost", "giant", "giggle", "ginger",
-    "giraffe", "glacier", "glance", "glimpse", "globe", "gloom", "glory", "glove", "goddess", "golden",
-    "goose", "gorilla", "gospel", "gossip", "govern", "grace", "grain", "grant", "grape", "grass",
-    "gravity", "great", "green", "grid", "grief", "grocery", "group", "grunt", "guard", "guess",
-    "guide", "guilt", "guitar",
-    "habit", "hammer", "hamster", "hand", "happy", "harbor", "hard", "harsh", "harvest", "hazard",
-    "health", "heart", "heavy", "hedgehog", "height", "hello", "helmet", "hidden", "history", "hobby",
-    "hockey", "hollow", "honey", "horizon", "horror", "horse", "hospital", "hotel", "hover", "human",
-    "humble", "humor", "hundred", "hungry", "hurdle", "hurry", "hybrid",
-    "ice", "icon", "idea", "identify", "idle", "ignore", "illegal", "illness", "image", "imitate",
-    "immense", "immune", "impact", "impose", "improve", "impulse", "inch", "include", "income", "increase",
-    "index", "indicate", "indoor", "industry", "infant", "inflict", "inform", "inhale", "inherit", "initial",
-    "inject", "injury", "inmate", "inner", "innocent", "input", "inquiry", "insane", "insect", "inside",
-    "inspire", "install", "intact", "interest", "invest", "invite", "involve", "iron", "island", "isolate",
-    "issue", "ivory",
-    "jacket", "jaguar", "jealous", "jeans", "jelly", "jewel", "join", "journey", "judge", "juice",
-    "jump", "jungle", "junior", "junk", "just", "kangaroo", "keen", "kernel", "kettle", "kidney",
-    "kingdom", "kiss", "kitchen", "kite", "kitten", "kiwi", "knee", "knife", "knock", "know",
-    "label", "labor", "ladder", "lady", "lamp", "language", "laptop", "large", "later", "latin",
-    "laugh", "laundry", "lava", "lawn", "lawsuit", "layer", "lazy", "leader", "leaf", "learn",
-    "leave", "lecture", "legal", "legend", "leisure", "lemon", "length", "lens", "leopard", "lesson",
-    "letter", "level", "liar", "liberty", "library", "license", "life", "lift", "light", "limit",
-    "link", "lion", "liquid", "list", "little", "live", "lizard", "load", "loan", "lobster",
-    "local", "lock", "logic", "lonely", "long", "loop", "lottery", "loud", "lounge", "love",
-    "loyal", "lucky", "luggage", "lumber", "lunar", "lunch", "luxury", "lyrics",
-    "machine", "magic", "magnet", "maid", "mail", "main", "major", "make", "mammal", "manage",
-    "mandate", "mango", "mansion", "manual", "maple", "marble", "march", "margin", "marine", "market",
-    "marriage", "mask", "mass", "master", "match", "material", "math", "matrix", "matter", "maximum",
-    "meadow", "mean", "measure", "meat", "mechanic", "medal", "media", "melody", "melt", "member",
-    "memory", "mention", "menu", "mercy", "merge", "merit", "merry", "mesh", "message", "metal",
-    "method", "middle", "midnight", "milk", "million", "mimic", "mind", "minimum", "minor", "minute",
-    "miracle", "mirror", "misery", "miss", "mistake", "mixed", "mixture", "mobile", "model", "modify",
-    "moment", "monitor", "monkey", "monster", "month", "moon", "moral", "more", "morning", "mosquito",
-    "mother", "motion", "motor", "mountain", "mouse", "move", "movie", "much", "muffin", "mule",
-    "multiply", "muscle", "museum", "mushroom", "music", "must", "mutual", "myself", "mystery", "myth",
-    "naive", "name", "napkin", "narrow", "nasty", "nation", "nature", "near", "neck", "need",
-    "negative", "neglect", "neither", "nephew", "nerve", "nest", "network", "neutral", "never", "news",
-    "next", "nice", "night", "noble", "noise", "nominee", "noodle", "normal", "north", "nose",
-    "notable", "note", "nothing", "notice", "novel", "nuclear", "number", "nurse",
-    "oak", "obey", "object", "oblige", "obscure", "observe", "obtain", "obvious", "occur", "ocean",
-    "october", "odor", "off", "offer", "office", "often", "oil", "okay", "olive", "olympic",
-    "omit", "once", "onion", "online", "only", "open", "opera", "opinion", "oppose", "option",
-    "orange", "orbit", "orchard", "order", "ordinary", "organ", "orient", "original", "orphan", "ostrich",
-    "other", "outdoor", "outer", "output", "outside", "oval", "oven", "over", "owner", "oxygen",
-    "oyster", "ozone",
-    "pact", "paddle", "page", "pair", "palace", "palm", "panda", "panel", "panic", "panther",
-    "paper", "parade", "parent", "park", "parrot", "party", "pass", "patch", "path", "patient",
-    "patrol", "pattern", "pause", "pave", "payment", "peace", "peanut", "pear", "peasant", "pelican",
-    "penalty", "pencil", "people", "pepper", "perfect", "permit", "person", "pet", "phone", "photo",
-    "phrase", "physical", "piano", "picnic", "picture", "piece", "pig", "pigeon", "pill", "pilot",
-    "pink", "pioneer", "pipe", "pistol", "pitch", "pizza", "place", "planet", "plastic", "plate",
-    "play", "please", "pledge", "pluck", "plug", "plunge", "poem", "poet", "point", "polar",
-    "pole", "police", "pond", "pony", "pool", "popular", "portion", "position", "possible", "post",
-    "potato", "pottery", "poverty", "powder", "power", "practice", "praise", "predict", "prefer", "prepare",
-    "present", "pretty", "prevent", "price", "pride", "primary", "print", "priority", "prison", "private",
-    "prize", "problem", "process", "produce", "profit", "program", "project", "promote", "proof", "property",
-    "prosper", "protect", "proud", "provide", "public", "pudding", "pull", "pulp", "pulse", "pumpkin",
-    "punch", "pupil", "puppy", "purchase", "purity", "purpose", "purse", "push", "puzzle", "pyramid",
-    "quality", "quantum", "quarter", "question", "quick", "quit", "quiz", "quote",
-    "rabbit", "raccoon", "race", "rack", "radar", "radio", "rail", "rain", "raise", "rally",
-    "ramp", "ranch", "random", "range", "rapid", "rare", "rate", "rather", "raven", "razor",
-    "ready", "real", "reason", "rebel", "rebuild", "recall", "receive", "recipe", "record", "recycle",
-    "reduce", "reflect", "reform", "refuse", "region", "regret", "regular", "reject", "relax", "release",
-    "relief", "rely", "remain", "remember", "remind", "remove", "render", "renew", "rent", "reopen",
-    "repair", "repeat", "replace", "report", "require", "rescue", "resemble", "resist", "resource", "response",
-    "result", "retire", "retreat", "return", "reunion", "reveal", "review", "reward", "rhythm", "ribbon",
-    "rice", "rich", "ride", "ridge", "rifle", "right", "rigid", "ring", "riot", "ripple",
-    "risk", "ritual", "rival", "river", "road", "roast", "robot", "robust", "rocket", "romance",
-    "roof", "rookie", "room", "rose", "rotate", "rough", "round", "route", "royal", "rubber",
-    "rude", "rug", "rule", "runway", "rural",
-    "sad", "saddle", "sadness", "safe", "sail", "salad", "salmon", "salon", "salt", "salute",
-    "same", "sample", "sand", "satisfy", "satoshi", "sauce", "sausage", "save", "scale", "scan",
-    "scare", "scatter", "scene", "scheme", "school", "science", "scissors", "scorpion", "scout", "scrap",
-    "screen", "script", "scrub", "sea", "search", "season", "seat", "second", "secret", "section",
-    "security", "seed", "seek", "segment", "select", "sell", "seminar", "senior", "sense", "sentence",
-    "series", "service", "session", "settle", "setup", "seven", "shadow", "shaft", "shallow", "share",
-    "shed", "shell", "sheriff", "shield", "shift", "shine", "ship", "shiver", "shock", "shoe",
-    "shoot", "shop", "short", "shoulder", "shove", "shrimp", "shrug", "shuffle", "shy", "sibling",
-    "sick", "side", "siege", "sight", "sign", "silent", "silk", "silly", "silver", "similar",
-    "simple", "since", "sing", "siren", "sister", "situate", "six", "size", "skate", "sketch",
-    "ski", "skill", "skin", "skirt", "skull", "slab", "slam", "sleep", "slender", "slice",
-    "slide", "slight", "slim", "slogan", "slot", "slow", "slush", "small", "smart", "smile",
-    "smoke", "smooth", "snack", "snake", "snap", "sniff", "snow", "soap", "soccer", "social",
-    "sock", "soda", "soft", "solar", "soldier", "solid", "solution", "solve", "someone", "song",
-    "soon", "sorry", "sort", "soul", "sound", "soup", "source", "south", "space", "spare",
-    "spatial", "spawn", "speak", "special", "speed", "spell", "spend", "sphere", "spice", "spider",
-    "spike", "spin", "spirit", "split", "spoil", "sponsor", "spoon", "sport", "spot", "spray",
-    "spread", "spring", "spy", "square", "squeeze", "squirrel", "stable", "stadium", "staff", "stage",
-    "stairs", "stamp", "stand", "start", "state", "stay", "steak", "steel", "stem", "step",
-    "stereo", "stick", "still", "sting", "stock", "stomach", "stone", "stool", "story", "stove",
-    "strategy", "street", "strike", "strong", "struggle", "student", "stuff", "stumble", "style", "subject",
-    "submit", "subway", "success", "such", "sudden", "suffer", "sugar", "suggest", "suit", "summer",
-    "sun", "sunny", "sunset", "super", "supply", "supreme", "sure", "surface", "surge", "surprise",
-    "surround", "survey", "suspect", "sustain", "swallow", "swamp", "swap", "swarm", "swear", "sweet",
-    "swift", "swim", "swing", "switch", "sword", "symbol", "symptom", "syrup", "system",
-    "table", "tackle", "tag", "tail", "talent", "talk", "tank", "tape", "target", "task",
-    "taste", "tattoo", "taxi", "teach", "team", "tell", "ten", "tenant", "tennis", "tent",
-    "term", "test", "text", "thank", "theme", "then", "theory", "there", "thing", "thought",
-    "thousand", "three", "thumb", "thunder", "ticket", "tide", "tiger", "tilt", "timber", "time",
-    "tiny", "tip", "tired", "tissue", "title", "toast", "tobacco", "today", "toddler", "toe",
-    "together", "toilet", "token", "tomato", "tomorrow", "tone", "tongue", "tonight", "tool", "tooth",
-    "top", "topic", "topple", "torch", "tornado", "tortoise", "toss", "total", "tourist", "toward",
-    "tower", "town", "toy", "track", "trade", "traffic", "tragic", "train", "transfer", "trap",
-    "trash", "travel", "tray", "treat", "tree", "trend", "trial", "tribe", "trick", "trigger",
-    "trim", "trip", "trophy", "trouble", "truck", "true", "truly", "trumpet", "trust", "truth",
-    "try", "tube", "tuition", "tumble", "tuna", "tunnel", "turkey", "turn", "turtle", "twelve",
-    "twenty", "twice", "twin", "twist", "two", "type", "typical",
-    "ugly", "umbrella", "unable", "unaware", "uncle", "uncover", "under", "undo", "unfair", "unfold",
-    "unhappy", "uniform", "unique", "unit", "universe", "unknown", "unlock", "until", "unusual", "unveil",
-    "update", "upgrade", "uphold", "upon", "upper", "upset", "urban", "urge", "usage", "use",
-    "used", "useful", "useless", "usual", "utility",
-    "vacant", "vacuum", "vague", "valid", "valley", "valve", "van", "vanish", "vapor", "various",
-    "vast", "vault", "vehicle", "velvet", "vendor", "venture", "venue", "verb", "verify", "version",
-    "very", "vessel", "veteran", "viable", "vibrant", "vicious", "victory", "video", "view", "village",
-    "vintage", "violin", "virtual", "virus", "visa", "visit", "visual", "vital", "vivid", "vocal",
-    "voice", "void", "volcano", "volume", "vote", "voyage",
-    "wage", "wagon", "wait", "walk", "wall", "walnut", "want", "warfare", "warm", "warrior",
-    "wash", "wasp", "waste", "water", "wave", "way", "wealth", "weapon", "wear", "weasel",
-    "weather", "web", "wedding", "weekend", "weird", "welcome", "west", "wet", "whale", "what",
-    "wheat", "wheel", "when", "where", "whip", "whisper", "wide", "width", "wife", "wild",
-    "will", "win", "window", "wine", "wing", "wink", "winner", "winter", "wire", "wisdom",
-    "wise", "wish", "witness", "wolf", "woman", "wonder", "wood", "wool", "word", "work",
-    "world", "worry", "worth", "wrap", "wreck", "wrestle", "wrist", "write", "wrong",
-    "yard", "year", "yellow", "you", "young", "youth",
-    "zebra", "zero", "zone", "zoo",
-})
+# BIP-39 detection (D6) uses the full official English wordlist plus checksum validation, see
+# `_bip39_english.py` and `_bip39_verdict`. The former hand-picked "anchor" subset (which contained
+# 9 words that are not in BIP-39, e.g. "cookie", "kernel", "thousand") has been removed.
 
 _STATEFUL_HASHSIG_RE = re.compile(r"\b(?:lms|hss|xmss|xmssmt)\b", re.IGNORECASE)
 _HSM_GUARD_RE = re.compile(
@@ -687,7 +522,7 @@ def audit_pem_chain(pem_path: Union[Path, str]) -> Dict[str, object]:
                 AuditFinding(
                     rule_id="nist-ir8547-classical-stopgap",
                     severity="INFO",
-                    standard="NIST IR 8547 (Oct 27, 2026) / CNSA 2.0",
+                    standard="NIST IR 8547 ipd (initial public draft, Nov 2024): 112-bit deprecated after 2030, RSA/ECC disallowed after 2035 / CNSA 2.0",
                     location=loc,
                     summary=f"Certificate key ({cert.curve_or_bits}) is acceptable as an interim stopgap only (deprecated >2030, disallowed >2035).",
                     remediation="Stand up parallel ML-DSA-87 / CNSA 2.0 PKI roots per NSA PP-26-4956 Action 3.",
@@ -878,6 +713,297 @@ def _detect_binary_key_container(head: bytes, ext: str = "") -> Optional[str]:
     return None
 
 
+# ---------------------------------------------------------------------------
+# Content sniffing, decoding layers and PKCS#12 SafeBag inspection (D5/D6)
+# ---------------------------------------------------------------------------
+_PKCS7_DATA_OID = b"\x2a\x86\x48\x86\xf7\x0d\x01\x07\x01"
+_PKCS7_ENCRYPTED_DATA_OID = b"\x2a\x86\x48\x86\xf7\x0d\x01\x07\x06"
+_PKCS7_ENVELOPED_DATA_OID = b"\x2a\x86\x48\x86\xf7\x0d\x01\x07\x03"
+_PKCS12_BAG_OID_PREFIX = b"\x2a\x86\x48\x86\xf7\x0d\x01\x0c\x0a\x01"
+_PKCS12_BAG_NAMES = {1: "keyBag", 2: "pkcs8ShroudedKeyBag", 3: "certBag", 4: "crlBag", 5: "secretBag", 6: "safeContentsBag"}
+_MAX_PKCS12_PARSE_BYTES = 1024 * 1024
+_MAX_DER_JUNK_PREFIX = 16
+_MAX_DER_TRAILING_SLACK = 64
+
+
+def _ber_tlv(data: bytes, pos: int, end: int, depth: int = 0) -> Optional[Tuple[int, int, int, int]]:
+    """Parse one BER/DER TLV in ``data[pos:end]``.
+
+    Returns ``(tag, content_start, content_end, next_pos)``. Indefinite lengths (BER, used by some
+    PKCS#12 producers) are resolved by walking the children up to the end-of-contents octets.
+    """
+    if depth > 32 or pos + 2 > end:
+        return None
+    tag = data[pos]
+    if tag & 0x1F == 0x1F:
+        return None  # high-tag-number form is never used by the structures inspected here
+    lb = data[pos + 1]
+    hdr = pos + 2
+    if lb == 0x80:
+        if not tag & 0x20:
+            return None
+        cur = hdr
+        while True:
+            if cur + 2 > end:
+                return None
+            if data[cur] == 0 and data[cur + 1] == 0:
+                return tag, hdr, cur, cur + 2
+            child = _ber_tlv(data, cur, end, depth + 1)
+            if child is None:
+                return None
+            cur = child[3]
+    if lb < 0x80:
+        clen = lb
+    else:
+        nlen = lb & 0x7F
+        if nlen > 4 or hdr + nlen > end:
+            return None
+        clen = int.from_bytes(data[hdr : hdr + nlen], "big")
+        hdr += nlen
+    if hdr + clen > end:
+        return None
+    return tag, hdr, hdr + clen, hdr + clen
+
+
+def _ber_children(data: bytes, start: int, end: int) -> Optional[List[Tuple[int, int, int]]]:
+    out: List[Tuple[int, int, int]] = []
+    pos = start
+    while pos < end:
+        if pos + 2 <= end and data[pos] == 0 and data[pos + 1] == 0:
+            break  # end-of-contents of an enclosing indefinite-length value
+        tlv = _ber_tlv(data, pos, end)
+        if tlv is None:
+            return None
+        out.append((tlv[0], tlv[1], tlv[2]))
+        pos = tlv[3]
+        if len(out) > 4096:
+            return None
+    return out
+
+
+def _ber_octets(data: bytes, tag: int, start: int, end: int, depth: int = 0) -> Optional[bytes]:
+    """Return the value of an OCTET STRING (primitive 0x04 or BER-constructed 0x24)."""
+    if tag == 0x04:
+        return data[start:end]
+    if tag == 0x24 and depth < 8:
+        kids = _ber_children(data, start, end)
+        if kids is None:
+            return None
+        parts = []
+        for ktag, ks, ke in kids:
+            part = _ber_octets(data, ktag, ks, ke, depth + 1)
+            if part is None:
+                return None
+            parts.append(part)
+        return b"".join(parts)
+    return None
+
+
+def _pkcs12_scan_safe_contents(buf: bytes, summary: Dict[str, int], depth: int = 0) -> bool:
+    """Count SafeBag types in a SafeContents (SEQUENCE OF SafeBag). Returns False if unparseable."""
+    outer = _ber_tlv(buf, 0, len(buf))
+    if outer is None or outer[0] != 0x30 or depth > 4:
+        return False
+    bags = _ber_children(buf, outer[1], outer[2])
+    if bags is None:
+        return False
+    for btag, bs, be in bags:
+        if btag != 0x30:
+            return False
+        fields = _ber_children(buf, bs, be)
+        if not fields or fields[0][0] != 0x06:
+            return False
+        oid = buf[fields[0][1] : fields[0][2]]
+        if len(oid) == len(_PKCS12_BAG_OID_PREFIX) + 1 and oid.startswith(_PKCS12_BAG_OID_PREFIX):
+            name = _PKCS12_BAG_NAMES.get(oid[-1], "unknownBag")
+        else:
+            name = "unknownBag"
+        summary[name] = summary.get(name, 0) + 1
+        if name == "safeContentsBag" and len(fields) >= 2 and fields[1][0] == 0xA0:
+            nested = buf[fields[1][1] : fields[1][2]]
+            if not _pkcs12_scan_safe_contents(nested, summary, depth + 1):
+                return False
+    return True
+
+
+def _pkcs12_bag_summary(data: bytes) -> Optional[Dict[str, int]]:
+    """Walk a PKCS#12 PFX (RFC 7292) and count SafeBag types without any password.
+
+    ``encryptedData``/``envelopedData`` ContentInfos are counted as ``opaqueContentInfo``: their bag
+    types cannot be seen without the password. Returns None if the structure cannot be parsed.
+    """
+    outer = _ber_tlv(data, 0, len(data))
+    if outer is None or outer[0] != 0x30:
+        return None
+    pfx = _ber_children(data, outer[1], outer[2])
+    if not pfx or len(pfx) < 2 or pfx[0][0] != 0x02 or pfx[1][0] != 0x30:
+        return None
+    ci = _ber_children(data, pfx[1][1], pfx[1][2])
+    if not ci or len(ci) < 2 or ci[0][0] != 0x06 or data[ci[0][1] : ci[0][2]] != _PKCS7_DATA_OID or ci[1][0] != 0xA0:
+        return None  # signedData-protected PFX (public-key integrity mode) is reported as unparsed
+    explicit = _ber_children(data, ci[1][1], ci[1][2])
+    if not explicit:
+        return None
+    auth_safe = _ber_octets(data, explicit[0][0], explicit[0][1], explicit[0][2])
+    if auth_safe is None:
+        return None
+    seq = _ber_tlv(auth_safe, 0, len(auth_safe))
+    if seq is None or seq[0] != 0x30:
+        return None
+    infos = _ber_children(auth_safe, seq[1], seq[2])
+    if infos is None:
+        return None
+    summary: Dict[str, int] = {}
+    for itag, ist, ien in infos:
+        if itag != 0x30:
+            return None
+        parts = _ber_children(auth_safe, ist, ien)
+        if not parts or parts[0][0] != 0x06:
+            return None
+        oid = auth_safe[parts[0][1] : parts[0][2]]
+        if oid == _PKCS7_DATA_OID:
+            if len(parts) < 2 or parts[1][0] != 0xA0:
+                return None
+            inner = _ber_children(auth_safe, parts[1][1], parts[1][2])
+            if not inner:
+                return None
+            safe_contents = _ber_octets(auth_safe, inner[0][0], inner[0][1], inner[0][2])
+            if safe_contents is None or not _pkcs12_scan_safe_contents(safe_contents, summary):
+                return None
+        elif oid in (_PKCS7_ENCRYPTED_DATA_OID, _PKCS7_ENVELOPED_DATA_OID):
+            summary["opaqueContentInfo"] = summary.get("opaqueContentInfo", 0) + 1
+        else:
+            summary["unknownContentInfo"] = summary.get("unknownContentInfo", 0) + 1
+    return summary
+
+
+def _find_der_key_container(data: bytes, ext: str = "", total_len: Optional[int] = None) -> Optional[Tuple[str, int]]:
+    """Structural private-key container check at offset 0, then at up to 16 leading junk bytes.
+
+    A match at a non-zero offset additionally requires the outer DER length to end within
+    64 bytes of the end of the file, so random 0x30 bytes inside other binaries do not match.
+    Returns ``(kind, offset)``.
+    """
+    kind = _detect_binary_key_container(data[:_MAX_BINARY_INSPECT_BYTES], ext)
+    if kind is not None:
+        return kind, 0
+    limit = min(_MAX_DER_JUNK_PREFIX, len(data) - 4)
+    flen = total_len if total_len is not None else len(data)
+    for off in range(1, max(1, limit + 1)):
+        if data[off] != 0x30:
+            continue
+        hdr = _asn1_read_tlv_header(data, off)
+        if hdr is None or hdr[2] is None:
+            continue
+        der_end = hdr[1] + hdr[2]
+        if der_end > flen or flen - der_end > _MAX_DER_TRAILING_SLACK:
+            continue
+        kind = _detect_binary_key_container(data[off : off + _MAX_BINARY_INSPECT_BYTES], ext)
+        if kind is not None:
+            return kind, off
+    return None
+
+
+def _sniff_text(data: bytes) -> Tuple[Optional[str], str]:
+    """Decode ``data`` as text by content (BOM, BOM-less UTF-16 heuristic, UTF-8); None if binary."""
+    if data.startswith(b"\xff\xfe") or data.startswith(b"\xfe\xff"):
+        enc = "utf-16-le" if data[0] == 0xFF else "utf-16-be"
+        body = data[2:]
+        return body[: len(body) - (len(body) % 2)].decode(enc, errors="ignore"), enc
+    sample = data[:_MAX_BINARY_INSPECT_BYTES]
+    if len(sample) >= 16 and b"\x00" in sample:
+        half = len(sample) // 2
+        even_zero = sample[0::2].count(0)
+        odd_zero = sample[1::2].count(0)
+        if odd_zero >= 0.6 * half and even_zero <= 0.05 * half:
+            return data[: len(data) - (len(data) % 2)].decode("utf-16-le", errors="ignore"), "utf-16-le"
+        if even_zero >= 0.6 * half and odd_zero <= 0.05 * half:
+            return data[: len(data) - (len(data) % 2)].decode("utf-16-be", errors="ignore"), "utf-16-be"
+    if b"\x00" in sample:
+        return None, "binary"
+    if data.startswith(b"\xef\xbb\xbf"):
+        data = data[3:]
+    return data.decode("utf-8", errors="ignore"), "utf-8"
+
+
+def _gunzip_bounded(data: bytes, limit: int) -> Optional[bytes]:
+    """Decompress a gzip stream, returning at most ``limit`` bytes (zip-bomb safe)."""
+    try:
+        dec = zlib.decompressobj(wbits=31)
+        out = dec.decompress(data, limit)
+    except zlib.error:
+        return None
+    return out or None
+
+
+_HEX_DER_RE = re.compile(r"(?<![0-9A-Fa-f])(30[0-9A-Fa-f]{70,})(?![0-9A-Fa-f])")
+_BASE32_RE = re.compile(r"(?<![A-Za-z2-7])([A-Z2-7]{56,}={0,6})(?![A-Za-z2-7=])")
+_PUTTY_HEADER_RE = re.compile(r"^PuTTY-User-Key-File-[1-3]:\s*\S+", re.MULTILINE)
+_PUTTY_PRIVATE_RE = re.compile(r"^Private-Lines:\s*\d+", re.MULTILINE)
+_JWK_PRIVATE_MEMBER_RE = re.compile(r'"(d|k|p|q|dp|dq|qi)"\s*:\s*"([A-Za-z0-9_-]{16,})"')
+_JWK_KTY_RE = re.compile(r'"kty"\s*:\s*"(EC|OKP|RSA|oct|AKP)"')
+_MNEMONIC_FIELD_RE = re.compile(
+    r"(?:mnemonic|seed[_ -]?(?:phrase|words)|recovery[_ -]?(?:phrase|words|seed)|secret[_ -]?(?:phrase|recovery)|bip[-_ ]?39|wallet[_ -]?(?:seed|mnemonic|words|phrase|data|backup)|\bseed\b)",
+    re.IGNORECASE,
+)
+_NONSECRET_SEED_CTX_RE = re.compile(
+    r"(?:random|rng|prng|np|numpy|torch|tf|jax|test|shuffle|faker|hypothesis|fuzz|hash|salt)[_ -]?seed|seed[_ -]?(?:value|num|number|int)",
+    re.IGNORECASE,
+)
+
+
+def _decode_hex_der_private_key(hex_blob: str) -> Optional[str]:
+    """Decode a hex string and check it structurally for a DER private-key container."""
+    sample = hex_blob[: 2 * _MAX_BINARY_INSPECT_BYTES]
+    if len(sample) % 2:
+        sample = sample[:-1]
+    try:
+        raw = bytes.fromhex(sample)
+    except ValueError:
+        return None
+    return _detect_binary_key_container(raw, ".der")
+
+
+def _decode_base32_private_key(b32_blob: str) -> Optional[str]:
+    """Decode an RFC 4648 Base32 token and check it for a PEM or DER private-key container."""
+    clean = b32_blob.rstrip("=")
+    clean = clean[: (min(len(clean), 1024) // 8) * 8]
+    if len(clean) < 56:
+        return None
+    try:
+        raw = base64.b32decode(clean)
+    except (ValueError, base64.binascii.Error):
+        return None
+    if b"-----BEGIN " in raw:
+        return "Base32-encoded PEM private key" if b"PRIVATE KEY" in raw else None
+    kind = _detect_binary_key_container(raw, ".der")
+    return f"Base32-encoded {kind}" if kind else None
+
+
+def _bip39_verdict(words: List[str], has_field_ctx: bool) -> Optional[str]:
+    """Decide whether a 12-24 word run is a BIP-39 mnemonic.
+
+    - Without a secret-named field: every word must be in the official 2048-word list AND the
+      BIP-39 checksum must be valid (false-positive rate for random wordlist-only runs: 2^-(n/3)).
+    - In a mnemonic/seed-phrase-named field: at most one word may be outside the list and the
+      checksum is reported but not required (one wrong word is brute-forced in 2048*n tries).
+    """
+    if len(words) not in (12, 15, 18, 21, 24):
+        return None
+    in_list = sum(1 for w in words if w in BIP39_INDEX)
+    checksum_ok = in_list == len(words) and bip39_checksum_valid(words)
+    if checksum_ok:
+        return "valid BIP-39 checksum"
+    if has_field_ctx and in_list >= len(words) - 1:
+        return f"{in_list}/{len(words)} official BIP-39 words in a seed-phrase field, checksum invalid"
+    return None
+
+
+def _mask_secret_token(token: str) -> str:
+    """Fully mask a secret: no leading or trailing characters are kept, only its length."""
+    return f"[REDACTED:{len(token)} chars]"
+
+
 def _is_scannable_file(path: Path) -> bool:
     name = path.name
     return (
@@ -965,7 +1091,7 @@ def _iter_line_chunks(line: str) -> List[str]:
     return chunks
 
 
-def _decode_headerless_b64_private_key(b64_blob: str) -> Optional[str]:
+def _decode_headerless_b64_private_key(b64_blob: str, _depth: int = 0) -> Optional[str]:
     """Verify if a headerless standard/URL-safe Base64 blob decodes to a PEM or ASN.1 private-key container."""
     clean = re.sub(r"\s+", "", b64_blob).replace("-", "+").replace("_", "/")
     if len(clean) < 36:
@@ -982,13 +1108,16 @@ def _decode_headerless_b64_private_key(b64_blob: str) -> Optional[str]:
         if b"PRIVATE KEY" in decoded:
             return "Headerless Base64-encoded PEM private key"
         return None
-    return _detect_binary_key_container(decoded, ".der")
-
-
-def _mask_secret_token(token: str) -> str:
-    if len(token) <= 16:
-        return f"{token[:6]}...[REDACTED:{len(token)}]"
-    return f"{token[:12]}...[REDACTED:{len(token)}]"
+    kind = _detect_binary_key_container(decoded, ".der")
+    if kind is None and _depth == 0 and re.fullmatch(rb"[A-Za-z0-9+/_=-]{36,}", decoded[:192]):
+        # Double Base64 (an encoded blob encoded again): decode one more layer from the full token.
+        try:
+            inner = base64.b64decode(clean + ("=" * ((-len(clean)) % 4)), validate=False)[:384]
+        except Exception:
+            return None
+        inner_kind = _decode_headerless_b64_private_key(inner.decode("ascii", errors="ignore"), _depth=1)
+        return f"double-Base64 {inner_kind}" if inner_kind else None
+    return kind
 
 
 def _validate_live_host_port(host: str, port: int, timeout: float) -> Tuple[str, Optional[str]]:
@@ -1083,23 +1212,508 @@ def audit_live_upstream_tls_cert(
     }
 
 
-def audit_config_directory(target_dir: Path, ignore_dirs: Optional[Sequence[str]] = None) -> Dict[str, object]:
-    """Scan code, configuration, and binary key-container files for ECC/PQC & secret-leakage issues."""
-    skip = set(ignore_dirs or (".git", "__pycache__", ".venv", "node_modules"))
-    findings: List[AuditFinding] = []
-    files_scanned = 0
-    rfc10024_hybrid_found = False
+class _ScanContext:
+    """Per-run compiled rules and accumulated results for `audit_config_directory`."""
 
-    compiled_rules = [
-        (rule_id, sev, std, re.compile(pattern, re.IGNORECASE), summary, remediation)
-        for rule_id, sev, std, pattern, summary, remediation in CONFIG_AUDIT_RULES
-    ]
-    rfc10024_re = re.compile(r"\b(?:X25519MLKEM768|SecP256r1MLKEM768|SecP384r1MLKEM1024)\b", re.IGNORECASE)
-    # AWS CloudFront OriginSslProtocols API enum caps at "TLSv1.2" (CloudFront auto-negotiates TLS 1.3 with TLS 1.3 origins).
-    cf_origin_tls12_only_re = re.compile(
-        r"^\s*origin_ssl_protocols\s*=\s*\[\s*['\"]TLSv1\.2['\"]\s*,?\s*\]\s*$",
-        re.IGNORECASE,
+    def __init__(self) -> None:
+        self.findings: List[AuditFinding] = []
+        self.rfc10024_hybrid_found = False
+        self.compiled_rules = [
+            (rule_id, sev, std, re.compile(pattern, re.IGNORECASE), summary, remediation)
+            for rule_id, sev, std, pattern, summary, remediation in tuple(CONFIG_AUDIT_RULES) + tuple(EXTRA_SECRET_RULES)
+        ]
+        self.rfc10024_re = re.compile(r"\b(?:X25519MLKEM768|SecP256r1MLKEM768|SecP384r1MLKEM1024)\b", re.IGNORECASE)
+        # AWS CloudFront OriginSslProtocols API enum caps at "TLSv1.2" (CloudFront auto-negotiates TLS 1.3 with TLS 1.3 origins).
+        self.cf_origin_tls12_only_re = re.compile(
+            r"^\s*origin_ssl_protocols\s*=\s*\[\s*['\"]TLSv1\.2['\"]\s*,?\s*\]\s*$",
+            re.IGNORECASE,
+        )
+
+    def add(self, **kw: Any) -> None:
+        self.findings.append(AuditFinding(**kw))
+
+
+def _container_finding(ctx: _ScanContext, rel: Path, data: bytes, ext: str, total_len: int, layer: str) -> bool:
+    """Report a binary private-key container (with PKCS#12 SafeBag typing). True if the blob was a container."""
+    found = _find_der_key_container(data, ext, total_len)
+    if found is None:
+        return False
+    kind, offset = found
+    where = f" at byte offset {offset}" if offset else ""
+    if kind.startswith("ASN.1 PKCS#12"):
+        bags = _pkcs12_bag_summary(data[offset : offset + _MAX_PKCS12_PARSE_BYTES])
+        if bags is not None:
+            key_bags = bags.get("keyBag", 0) + bags.get("pkcs8ShroudedKeyBag", 0)
+            secret_bags = bags.get("secretBag", 0)
+            opaque = bags.get("opaqueContentInfo", 0) + bags.get("unknownContentInfo", 0) + bags.get("unknownBag", 0)
+            bag_txt = ", ".join(f"{k}={v}" for k, v in sorted(bags.items()))
+            if key_bags or secret_bags:
+                ctx.add(
+                    rule_id="sec-binary-private-key-container",
+                    severity="CRITICAL",
+                    standard="OWASP / PKCS#12 (RFC 7292) Key Hygiene",
+                    location=f"{rel}:1",
+                    summary=f"PKCS#12 store with {key_bags} private-key bag(s) and {secret_bags} secret bag(s){layer}{where} ({bag_txt}).",
+                    remediation="Remove the PKCS#12 key store from the repository, rotate the keys, and store them in KMS/HSM.",
+                    matched_token="ASN.1 PKCS#12 (PFX) container with key bags",
+                )
+            elif opaque:
+                ctx.add(
+                    rule_id="sec-pkcs12-opaque-contents",
+                    severity="HIGH",
+                    standard="OWASP / PKCS#12 (RFC 7292) Key Hygiene",
+                    location=f"{rel}:1",
+                    summary=f"PKCS#12 store with password-encrypted contents whose bag types cannot be inspected{layer}{where} ({bag_txt}); no private-key bag is visible.",
+                    remediation="Confirm it is a certificates-only trust store (e.g. `openssl pkcs12 -info -nokeys`); if it holds keys, remove it and rotate them.",
+                    matched_token="ASN.1 PKCS#12 (PFX) container, encrypted contents",
+                )
+            else:
+                ctx.add(
+                    rule_id="pki-pkcs12-certificates-only",
+                    severity="INFO",
+                    standard="PKCS#12 (RFC 7292) Inventory",
+                    location=f"{rel}:1",
+                    summary=f"PKCS#12 trust store containing certificates only{layer}{where} ({bag_txt}); no private key.",
+                    remediation="No secret exposure. Review the trusted certificates with the PEM chain auditor if needed.",
+                    matched_token="ASN.1 PKCS#12 (PFX) certificates only",
+                )
+            return True
+        kind = "ASN.1 PKCS#12 (PFX) container (SafeBags not parseable; treated as holding keys)"
+    ctx.add(
+        rule_id="sec-binary-private-key-container",
+        severity="CRITICAL",
+        standard="OWASP / PKCS#8 / PKCS#12 / JKS Key Hygiene",
+        location=f"{rel}:1",
+        summary=f"Binary private-key container ({kind}){layer}{where} committed in workspace.",
+        remediation="Remove binary keystore/private-key container from repository, rotate keys, and store in KMS/HSM.",
+        matched_token=kind,
     )
+    return True
+
+
+def _scan_text_content(
+    ctx: _ScanContext,
+    text: str,
+    rel: Path,
+    *,
+    line_base: int,
+    inventory_rules: bool,
+    is_sol: bool,
+    layer: str,
+) -> List[Tuple[int, str]]:
+    """Run the line-oriented secret rules (and, when in scope, inventory rules) over decoded text.
+
+    Returns the active (comment-stripped) lines for the file-level contextual checks.
+    """
+    findings_add = ctx.add
+    all_lines = text.splitlines()
+    public_pem_body_lines = _find_closed_public_pem_body_lines(all_lines)
+    active_lines: List[Tuple[int, str]] = []
+
+    def _loc(lineno: int) -> str:
+        return f"{rel}:{line_base + lineno}"
+
+    b64_run_start = 0
+    b64_run_buf: List[str] = []
+    word_arr_start = 0
+    word_arr_buf: List[str] = []
+    word_arr_ctx = ""
+
+    def _flush_b64_run() -> None:
+        nonlocal b64_run_start, b64_run_buf
+        if len(b64_run_buf) >= 2:
+            joined = "".join(b64_run_buf)
+            if len(joined) >= 56:
+                kind = _decode_headerless_b64_private_key(joined)
+                if kind is not None and _shannon_entropy(joined[:128]) >= 3.5:
+                    findings_add(
+                        rule_id="sec-headerless-base64-key",
+                        severity="CRITICAL",
+                        standard="OWASP / PKCS#8 / SEC1 Secret Hygiene (Scenario #7)",
+                        location=_loc(b64_run_start),
+                        summary=f"Multiline headerless Base64 private key blob ({kind}){layer} detected.",
+                        remediation="Remove encoded private key from source/config, rotate immediately, and inject via KMS/vault.",
+                        matched_token=_mask_secret_token(joined),
+                    )
+        b64_run_start = 0
+        b64_run_buf = []
+
+    def _flush_word_arr() -> None:
+        nonlocal word_arr_start, word_arr_buf, word_arr_ctx
+        verdict = _bip39_verdict(word_arr_buf, bool(_MNEMONIC_FIELD_RE.search(word_arr_ctx)))
+        if verdict is not None:
+            findings_add(
+                rule_id="sec-bip39-mnemonic-seed",
+                severity="CRITICAL",
+                standard="BIP-39 / Custody Secret Hygiene (Scenario #7)",
+                location=_loc(word_arr_start),
+                summary=f"Multiline {len(word_arr_buf)}-word BIP-39 mnemonic seed array detected ({verdict}){layer}.",
+                remediation="Purge mnemonic seed from repository/history immediately and sweep funds to fresh hardware/HSM-backed custody.",
+                matched_token=f"[REDACTED BIP-39 mnemonic: {len(word_arr_buf)} words]",
+            )
+        word_arr_start = 0
+        word_arr_buf = []
+        word_arr_ctx = ""
+
+    prev_line_ctx = ""
+    for lineno, line in enumerate(all_lines, start=1):
+        if lineno in public_pem_body_lines:
+            _flush_b64_run()
+            _flush_word_arr()
+            prev_line_ctx = ""
+            continue
+
+        stripped_line = line.strip()
+        if _PURE_B64_LINE_RE.match(stripped_line) and len(b64_run_buf) < 128:
+            if not b64_run_buf:
+                b64_run_start = lineno
+            b64_run_buf.append(stripped_line)
+        else:
+            _flush_b64_run()
+
+        wm = _QUOTED_SINGLE_WORD_LINE_RE.match(line)
+        if wm and len(word_arr_buf) < 24:
+            if not word_arr_buf:
+                word_arr_start = lineno
+                word_arr_ctx = prev_line_ctx
+            word_arr_buf.append(wm.group(1).lower())
+        else:
+            _flush_word_arr()
+            prev_line_ctx = stripped_line[:160]
+
+        active = _strip_line_comment(line)
+        if inventory_rules and active and active.strip():
+            active_lines.append((lineno, active))
+        # H1 fix: Only count RFC 10024 hybrid when present in non-comment active directives!
+        if inventory_rules and active and ctx.rfc10024_re.search(active):
+            ctx.rfc10024_hybrid_found = True
+
+        seen_rule_tokens: set = set()
+
+        def _emit_rule(rule_id: str, sev: str, std: str, rx: Any, summary: str, remediation: str, chunk: str) -> None:
+            for m in rx.finditer(chunk):
+                dedup = (rule_id, m.group(0))
+                if dedup in seen_rule_tokens:
+                    continue
+                seen_rule_tokens.add(dedup)
+                findings_add(
+                    rule_id=rule_id,
+                    severity=sev,
+                    standard=std,
+                    location=_loc(lineno),
+                    summary=summary + (layer if rule_id.startswith("sec-") else ""),
+                    remediation=remediation,
+                    matched_token=m.group(0),
+                )
+
+        # Inventory rules: active (comment-stripped) text only, and only for code/config files.
+        if inventory_rules and active and not is_sol:
+            for active_chunk in _iter_line_chunks(active):
+                for rule_id, sev, std, rx, summary, remediation in ctx.compiled_rules:
+                    if rule_id.startswith("sec-"):
+                        continue
+                    if rule_id == "tls-legacy-protocol" and ctx.cf_origin_tls12_only_re.match(active_chunk):
+                        continue
+                    _emit_rule(rule_id, sev, std, rx, summary, remediation, active_chunk)
+
+        for chunk in _iter_line_chunks(line):
+            # Secret header rules run on the full line (keys inside comments are still leaked keys).
+            for rule_id, sev, std, rx, summary, remediation in ctx.compiled_rules:
+                if rule_id.startswith("sec-") or (is_sol and inventory_rules):
+                    _emit_rule(rule_id, sev, std, rx, summary, remediation, chunk)
+
+            # Scenario #7: Raw hex private keys (64/96/128 hex chars in local secret context, entropy >= 3.2)
+            for m in _RAW_HEX_KEY_RE.finditer(chunk):
+                hex_digits = m.group(1)
+                if _shannon_entropy(hex_digits) < 3.2:
+                    continue
+                left_ctx, right_ctx = _local_field_context(chunk, m.start(), m.end())
+                local_ctx = left_ctx + " " + right_ctx
+                is_explicit_priv = bool(_EXPLICIT_SECRET_KEY_RE.search(left_ctx))
+                # D6: `RANDOM_SEED = "<sha256 hex>"`, `rng_seed`, `test_seed`... are not secrets.
+                secret_ctx = _NONSECRET_SEED_CTX_RE.sub(" ", local_ctx)
+                if is_explicit_priv or (_HEX_SECRET_CTX_RE.search(secret_ctx) and not _PUBLIC_DIGEST_CTX_RE.search(local_ctx)):
+                    dedup = ("sec-raw-hex-private-key", hex_digits[:16])
+                    if dedup in seen_rule_tokens:
+                        continue
+                    seen_rule_tokens.add(dedup)
+                    findings_add(
+                        rule_id="sec-raw-hex-private-key",
+                        severity="CRITICAL",
+                        standard="OWASP / Secret Hygiene (Scenario #7)",
+                        location=_loc(lineno),
+                        summary=f"High-entropy raw hex private key or secret material detected{layer}.",
+                        remediation="Remove raw hex key from source/config, rotate immediately, and load via KMS/HSM or ZeroizingSecretBuf.",
+                        matched_token=_mask_secret_token(m.group(0)),
+                    )
+
+            # D5: hex-encoded DER private-key containers (e.g. `bytes.fromhex("3081...")`).
+            if "30" in chunk:
+                for m in _HEX_DER_RE.finditer(chunk):
+                    kind = _decode_hex_der_private_key(m.group(1))
+                    if kind is None:
+                        continue
+                    dedup = ("sec-hex-der-private-key", m.group(1)[:32])
+                    if dedup in seen_rule_tokens:
+                        continue
+                    seen_rule_tokens.add(dedup)
+                    findings_add(
+                        rule_id="sec-hex-der-private-key",
+                        severity="CRITICAL",
+                        standard="OWASP / PKCS#8 / SEC1 Secret Hygiene",
+                        location=_loc(lineno),
+                        summary=f"Hex-encoded DER private key ({kind}){layer} detected.",
+                        remediation="Remove the encoded private key from source/config, rotate it, and inject it via KMS/vault.",
+                        matched_token=_mask_secret_token(m.group(1)),
+                    )
+
+            # D5: Base32-encoded PEM/DER private keys.
+            for m in _BASE32_RE.finditer(chunk):
+                kind = _decode_base32_private_key(m.group(1))
+                if kind is None:
+                    continue
+                dedup = ("sec-base32-private-key", m.group(1)[:32])
+                if dedup in seen_rule_tokens:
+                    continue
+                seen_rule_tokens.add(dedup)
+                findings_add(
+                    rule_id="sec-base32-private-key",
+                    severity="CRITICAL",
+                    standard="OWASP / PKCS#8 / SEC1 Secret Hygiene",
+                    location=_loc(lineno),
+                    summary=f"{kind}{layer} detected.",
+                    remediation="Remove the encoded private key from source/config, rotate it, and inject it via KMS/vault.",
+                    matched_token=_mask_secret_token(m.group(1)),
+                )
+
+            # Scenario #7: Headerless Base64 PEM/ASN.1 private keys (structurally decoded -> P-256/P-384/P-521/Ed25519/RSA/PQC)
+            matched_b64_spans: set = set()
+            for m in _HEADERLESS_PEM_ASN1_B64_RE.finditer(chunk):
+                tok = m.group(1)
+                if _shannon_entropy(tok) < 3.5:
+                    continue
+                kind = _decode_headerless_b64_private_key(tok)
+                if kind is None:
+                    continue
+                matched_b64_spans.add((m.start(), m.end()))
+                dedup = ("sec-headerless-base64-key", tok[:16])
+                if dedup in seen_rule_tokens:
+                    continue
+                seen_rule_tokens.add(dedup)
+                findings_add(
+                    rule_id="sec-headerless-base64-key",
+                    severity="CRITICAL",
+                    standard="OWASP / PKCS#8 / SEC1 Secret Hygiene (Scenario #7)",
+                    location=_loc(lineno),
+                    summary=f"Headerless Base64 private key blob ({kind}){layer} detected.",
+                    remediation="Remove encoded private key from source/config, rotate immediately, and inject via KMS/vault.",
+                    matched_token=_mask_secret_token(tok),
+                )
+
+            for m in _SECRET_B64_RE.finditer(chunk):
+                if any(s <= m.start() and m.end() <= e for s, e in matched_b64_spans):
+                    continue
+                tok = m.group(1)
+                if _shannon_entropy(tok) < 4.2:
+                    continue
+                if "/" in tok and (not any(c.isupper() for c in tok) or (tok.startswith("/") and tok.count("/") >= 3)):
+                    # File paths such as `src/esp_rfc8784_ppk` or `/home/u/proj/src/psk_tool` (random Base64 is
+                    # ~never all lower-case, and rarely starts with "/" with >= 3 slashes: ~2^-10).
+                    continue
+                left_ctx, right_ctx = _local_field_context(chunk, m.start(), m.end())
+                local_ctx = left_ctx + " " + right_ctx
+                is_explicit_priv = bool(_EXPLICIT_SECRET_KEY_RE.search(left_ctx))
+                if ("=" in left_ctx or ":" in left_ctx or "=" in right_ctx or ":" in right_ctx) and (
+                    is_explicit_priv or (_B64_SECRET_CTX_RE.search(local_ctx) and not _B64_PUBLIC_CTX_RE.search(local_ctx))
+                ):
+                    dedup = ("sec-headerless-base64-key", tok[:16])
+                    if dedup in seen_rule_tokens:
+                        continue
+                    seen_rule_tokens.add(dedup)
+                    findings_add(
+                        rule_id="sec-headerless-base64-key",
+                        severity="CRITICAL",
+                        standard="OWASP / WireGuard & Secret Key Hygiene (Scenario #7)",
+                        location=_loc(lineno),
+                        summary=f"High-entropy 32B-128B Base64 secret/PSK/PPK/private key detected in assignment context{layer}.",
+                        remediation="Move Base64 private keys/PSKs/PPKs out of tracked files into chmod 0600 vault/KMS storage and rotate.",
+                        matched_token=_mask_secret_token(tok),
+                    )
+
+            # Scenario #7 / D6: BIP-39 mnemonics, validated against the official 2048-word list + checksum.
+            for m in _WORD_RUN_RE.finditer(chunk):
+                words = [w.lower() for w in re.findall(r"[A-Za-z]{3,8}", m.group(1))]
+                if len(words) not in (12, 15, 18, 21, 24):
+                    continue
+                left_ctx, right_ctx = _local_field_context(chunk, m.start(), m.end())
+                has_ctx = bool(_MNEMONIC_FIELD_RE.search(left_ctx + " " + right_ctx))
+                verdict = _bip39_verdict(words, has_ctx)
+                if verdict is None:
+                    continue
+                dedup = ("sec-bip39-mnemonic-seed", m.start())
+                if dedup in seen_rule_tokens:
+                    continue
+                seen_rule_tokens.add(dedup)
+                findings_add(
+                    rule_id="sec-bip39-mnemonic-seed",
+                    severity="CRITICAL",
+                    standard="BIP-39 / Custody Secret Hygiene (Scenario #7)",
+                    location=_loc(lineno),
+                    summary=f"{len(words)}-word BIP-39 mnemonic seed phrase detected ({verdict}){layer}.",
+                    remediation="Purge mnemonic seed from repository/history immediately and sweep funds to fresh hardware/HSM-backed custody.",
+                    matched_token=f"[REDACTED BIP-39 mnemonic: {len(words)} words]",
+                )
+
+    _flush_b64_run()
+    _flush_word_arr()
+
+    # D5: whole-text rules (multi-line structures).
+    def _line_of(pos: int) -> int:
+        return text.count("\n", 0, pos) + 1
+
+    hdr = _PUTTY_HEADER_RE.search(text)
+    if hdr is not None and _PUTTY_PRIVATE_RE.search(text, hdr.end()):
+        findings_add(
+            rule_id="sec-putty-private-key",
+            severity="CRITICAL",
+            standard="OWASP / SSH Key Hygiene (PuTTY .ppk)",
+            location=_loc(_line_of(hdr.start())),
+            summary=f"PuTTY private key file (PPK, with Private-Lines section){layer} detected.",
+            remediation="Remove the PPK file from source control, rotate the SSH key pair, and use an agent or hardware token.",
+            matched_token=hdr.group(0)[:64],
+        )
+
+    if '"kty"' in text:
+        jwk_hits = 0
+        for m in _JWK_PRIVATE_MEMBER_RE.finditer(text):
+            window = text[max(0, m.start() - 4096) : m.end() + 4096]
+            kty = _JWK_KTY_RE.search(window)
+            if kty is None:
+                continue
+            member, kty_val = m.group(1), kty.group(1)
+            if (kty_val == "oct") != (member == "k"):
+                continue  # symmetric JWKs carry "k"; asymmetric private JWKs carry "d" (and RSA CRT members)
+            if member not in ("d", "k"):
+                continue
+            jwk_hits += 1
+            findings_add(
+                rule_id="sec-jwk-private-key",
+                severity="CRITICAL",
+                standard="RFC 7517 / RFC 7518 JWK Secret Hygiene",
+                location=_loc(_line_of(m.start())),
+                summary=f"JSON Web Key with private member \"{member}\" (kty={kty_val}){layer} detected.",
+                remediation="Publish only the public JWK (no \"d\"/\"k\" members); rotate the key and move the private JWK to KMS/vault.",
+                matched_token=_mask_secret_token(m.group(2)),
+            )
+            if jwk_hits >= 32:
+                break
+
+    return active_lines
+
+
+def _file_level_checks(ctx: _ScanContext, rel: Path, active_lines: List[Tuple[int, str]]) -> None:
+    """Scenario #4 & #8: file-level contextual checks across active (non-comment) configuration/code."""
+    if not active_lines:
+        return
+    full_active = "\n".join(a for _, a in active_lines)
+    if _STATEFUL_HASHSIG_RE.search(full_active) and not _HSM_GUARD_RE.search(full_active):
+        for lineno, act in active_lines:
+            hm = _STATEFUL_HASHSIG_RE.search(act)
+            if hm is not None:
+                ctx.add(
+                    rule_id="crypto-stateful-hashsig-no-hsm",
+                    severity="HIGH",
+                    standard="NIST SP 800-208 / NSA CNSA 2.0 (Scenario #4)",
+                    location=f"{rel}:{lineno}",
+                    summary=f"Stateful hash-based signature ({hm.group(0)}) configured without an HSM/TPM monotonic state-counter guard.",
+                    remediation="Bind LMS/HSS/XMSS signing state strictly to an HSM/TPM hardware monotonic counter (never VM/container disk snapshots) or migrate to stateless SLH-DSA / ML-DSA-87.",
+                    matched_token=hm.group(0),
+                )
+                break
+
+    if _SHARED_HMAC_ALG_RE.search(full_active) and _MULTI_VERIFIER_CTX_RE.search(full_active):
+        for lineno, act in active_lines:
+            jm = _SHARED_HMAC_ALG_RE.search(act)
+            if jm is not None:
+                ctx.add(
+                    rule_id="crypto-shared-hmac-blast-radius",
+                    severity="MEDIUM",
+                    standard="RFC 7518 / Plan B B4 Asymmetric Verifier Isolation (Scenario #8)",
+                    location=f"{rel}:{lineno}",
+                    summary=f"Shared symmetric JWT/MAC ({jm.group(0)}) paired with multi-service/external verifier context increases key-compromise blast radius.",
+                    remediation="Restrict HS384/HS512 strictly to single-trust-domain internal tokens; use asymmetric ES384 (FIPS 186-5 Hedged) or ML-DSA-87 (FIPS 204) for multi-service verifiers.",
+                    matched_token=jm.group(0),
+                )
+                break
+
+
+def _analyze_blob(
+    ctx: _ScanContext,
+    data: bytes,
+    rel: Path,
+    *,
+    ext: str,
+    total_len: int,
+    inventory_rules: bool,
+    is_sol: bool,
+    depth: int = 0,
+    layer: str = "",
+) -> bool:
+    """Sniff ``data`` by content and run the matching detectors. Returns True if anything was scanned."""
+    if data[:3] == b"\x1f\x8b\x08" and depth < 2:
+        inner = _gunzip_bounded(data, _MAX_GZIP_DECOMPRESSED_BYTES)
+        if inner is None:
+            return False
+        return _analyze_blob(
+            ctx, inner, rel, ext="", total_len=len(inner), inventory_rules=False,
+            is_sol=False, depth=depth + 1, layer=layer + " (inside gzip stream)",
+        )
+    if _container_finding(ctx, rel, data, ext, total_len, layer):
+        return True
+    text, encoding = _sniff_text(data)
+    if text is None:
+        return False
+    enc_layer = layer + (f" (decoded from {encoding.upper()})" if encoding.startswith("utf-16") else "")
+    active = _scan_text_content(
+        ctx, text, rel, line_base=0, inventory_rules=inventory_rules, is_sol=is_sol, layer=enc_layer,
+    )
+    if inventory_rules:
+        _file_level_checks(ctx, rel, active)
+    return True
+
+
+def _count_newlines(path: Path, start: int, end: int) -> Optional[int]:
+    """Count b"\\n" in ``path[start:end]`` by streaming (bounded by `_MAX_LINE_COUNT_BYTES`)."""
+    if end - start > _MAX_LINE_COUNT_BYTES:
+        return None
+    total = 0
+    try:
+        with path.open("rb") as fh:
+            fh.seek(start)
+            remaining = end - start
+            while remaining > 0:
+                buf = fh.read(min(1024 * 1024, remaining))
+                if not buf:
+                    break
+                total += buf.count(b"\n")
+                remaining -= len(buf)
+    except OSError:
+        return None
+    return total
+
+
+def audit_config_directory(target_dir: Path, ignore_dirs: Optional[Sequence[str]] = None) -> Dict[str, object]:
+    """Scan every file for secrets (content-sniffed) and code/config files for ECC/PQC inventory issues.
+
+    Secret detectors run on any file whose content is text (UTF-8, UTF-16 with or without BOM), gzip,
+    or a DER/PKCS#12/JKS/KDBX container, independent of its name or extension. Files up to
+    `MAX_SCANNABLE_TEXT_BYTES + _TAIL_SCAN_BYTES` are read in full; larger files are scanned in a
+    head window (`MAX_SCANNABLE_TEXT_BYTES`) plus a tail window (`_TAIL_SCAN_BYTES`), so work per file
+    stays bounded and total work stays linear in the bytes read.
+    """
+    skip = set(ignore_dirs or (".git", "__pycache__", ".venv", "node_modules"))
+    ctx = _ScanContext()
+    files_scanned = 0
 
     root_resolved = target_dir.resolve()
     for path in sorted(target_dir.rglob("*")):
@@ -1122,354 +1736,62 @@ def audit_config_directory(target_dir: Path, ignore_dirs: Optional[Sequence[str]
                 sentinel_raw = ""
             files_scanned += 1
             if "POST_RESTORE_ROTATION_REQUIRED" in sentinel_raw:
-                findings.append(
-                    AuditFinding(
-                        rule_id="crypto-post-restore-rotation-required",
-                        severity="HIGH",
-                        standard="NIST SP 800-38D / RFC 8452 Snapshot Nonce-Reuse Guard (Scenario #4)",
-                        location=f"{rel}:1",
-                        summary="Unacknowledged post-restore snapshot rotation sentinel detected; AEAD/HSM keys must be rotated before production traffic.",
-                        remediation="Rotate all AES-256-GCM / session / LMS-XMSS keys (or migrate to AES-256-GCM-SIV RFC 8452) and remove .cryptoshield_post_restore_reseed.json once verified.",
-                        matched_token="POST_RESTORE_ROTATION_REQUIRED",
-                    )
+                ctx.add(
+                    rule_id="crypto-post-restore-rotation-required",
+                    severity="HIGH",
+                    standard="NIST SP 800-38D / RFC 8452 Snapshot Nonce-Reuse Guard (Scenario #4)",
+                    location=f"{rel}:1",
+                    summary="Unacknowledged post-restore snapshot rotation sentinel detected; AEAD/HSM keys must be rotated before production traffic.",
+                    remediation="Rotate all AES-256-GCM / session / LMS-XMSS keys (or migrate to AES-256-GCM-SIV RFC 8452) and remove .cryptoshield_post_restore_reseed.json once verified.",
+                    matched_token="POST_RESTORE_ROTATION_REQUIRED",
                 )
             continue
 
-        # Extension-agnostic binary key-container check (closes Loop 1 HIGH #2 rename/OID bypass!)
         try:
+            size = path.stat().st_size
             with path.open("rb") as fh:
-                head = fh.read(_MAX_BINARY_INSPECT_BYTES)
+                if size <= MAX_SCANNABLE_TEXT_BYTES + _TAIL_SCAN_BYTES:
+                    head = fh.read()
+                    tail = b""
+                else:
+                    head = fh.read(MAX_SCANNABLE_TEXT_BYTES)
+                    fh.seek(size - _TAIL_SCAN_BYTES)
+                    tail = fh.read(_TAIL_SCAN_BYTES)
         except OSError:
             continue
+        if not head:
+            continue
 
-        is_binary_ext = _is_binary_key_file(path)
-        looks_binary_container = (
-            is_binary_ext
-            or b"\x00" in head
-            or head.startswith((b"\x30", b"\xfe\xed\xfe\xed", b"\xce\xce\xce\xce", b"\x03\xd9\xa2\x9a"))
+        ext = path.suffix.lower()
+        inventory_rules = _is_scannable_file(path)
+        is_sol = ext == ".sol"
+        scanned = _analyze_blob(
+            ctx, head, rel, ext=ext, total_len=size, inventory_rules=inventory_rules, is_sol=is_sol,
         )
-        if looks_binary_container:
-            container_kind = _detect_binary_key_container(head, path.suffix.lower())
-            if container_kind is not None:
-                files_scanned += 1
-                findings.append(
-                    AuditFinding(
-                        rule_id="sec-binary-private-key-container",
-                        severity="CRITICAL",
-                        standard="OWASP / PKCS#8 / PKCS#12 / JKS Key Hygiene",
-                        location=f"{rel}:1",
-                        summary=f"Binary private-key container ({container_kind}) committed in workspace.",
-                        remediation="Remove binary keystore/private-key container from repository, rotate keys, and store in KMS/HSM.",
-                        matched_token=container_kind,
-                    )
+        if tail:
+            # Bounded tail window: secret rules only, starting at the first full line of the window.
+            text, encoding = _sniff_text(tail if not _encoding_is_utf16(head) else tail[(size - _TAIL_SCAN_BYTES) % 2 :])
+            if text is not None:
+                nl = text.find("\n")
+                text = text[nl + 1 :] if nl != -1 else ""
+                tail_start = size - _TAIL_SCAN_BYTES
+                counted = _count_newlines(path, 0, tail_start) if not encoding.startswith("utf-16") else None
+                line_base = (counted + 1) if counted is not None else 0
+                where = "" if counted is not None else f" (tail window at byte {tail_start}; line relative to window)"
+                _scan_text_content(
+                    ctx, text, rel, line_base=line_base, inventory_rules=False, is_sol=False,
+                    layer=f" (tail scan of {size}-byte file{where})",
                 )
-                continue
-            if is_binary_ext:
-                files_scanned += 1
-                continue
+                scanned = True
+        if scanned or _is_binary_key_file(path):
+            files_scanned += 1
 
-        if not _is_scannable_file(path):
-            continue
-        try:
-            st = path.stat()
-            if st.st_size > MAX_SCANNABLE_TEXT_BYTES:
-                continue
-            raw = path.read_bytes()
-        except OSError:
-            continue
-        if len(raw) > MAX_SCANNABLE_TEXT_BYTES or b"\x00" in raw[:_MAX_BINARY_INSPECT_BYTES]:
-            continue
-        text = raw.decode("utf-8", errors="ignore")
-        files_scanned += 1
-
-        all_lines = text.splitlines()
-        public_pem_body_lines = _find_closed_public_pem_body_lines(all_lines)
-        active_lines: List[Tuple[int, str]] = []
-
-        # Also detect multiline-wrapped headerless Base64 ASN.1 private keys & multiline BIP-39 JSON/YAML arrays
-        b64_run_start = 0
-        b64_run_buf: List[str] = []
-        word_arr_start = 0
-        word_arr_buf: List[str] = []
-        word_arr_ctx = ""
-
-        def _flush_b64_run() -> None:
-            nonlocal b64_run_start, b64_run_buf
-            if len(b64_run_buf) >= 2:
-                joined = "".join(b64_run_buf)
-                if len(joined) >= 56:
-                    kind = _decode_headerless_b64_private_key(joined)
-                    if kind is not None and _shannon_entropy(joined[:128]) >= 3.5:
-                        findings.append(
-                            AuditFinding(
-                                rule_id="sec-headerless-base64-key",
-                                severity="CRITICAL",
-                                standard="OWASP / PKCS#8 / SEC1 Secret Hygiene (Scenario #7)",
-                                location=f"{rel}:{b64_run_start}",
-                                summary=f"Multiline headerless Base64 private key blob ({kind}) detected.",
-                                remediation="Remove encoded private key from source/config, rotate immediately, and inject via KMS/vault.",
-                                matched_token=_mask_secret_token(joined[:64]),
-                            )
-                        )
-            b64_run_start = 0
-            b64_run_buf = []
-
-        def _flush_word_arr() -> None:
-            nonlocal word_arr_start, word_arr_buf, word_arr_ctx
-            if len(word_arr_buf) in (12, 15, 18, 21, 24):
-                if not any(w in _NON_BIP39_STOPWORDS for w in word_arr_buf):
-                    anchor_hits = sum(1 for w in word_arr_buf if w in _BIP39_ANCHOR_WORDS)
-                    has_ctx = bool(_MNEMONIC_CTX_RE.search(word_arr_ctx))
-                    if (has_ctx and anchor_hits >= 4) or anchor_hits >= int(0.65 * len(word_arr_buf)):
-                        findings.append(
-                            AuditFinding(
-                                rule_id="sec-bip39-mnemonic-seed",
-                                severity="CRITICAL",
-                                standard="BIP-39 / Custody Secret Hygiene (Scenario #7)",
-                                location=f"{rel}:{word_arr_start}",
-                                summary=f"Potential multiline {len(word_arr_buf)}-word BIP-39 mnemonic seed array detected ({anchor_hits}/{len(word_arr_buf)} anchor words).",
-                                remediation="Purge mnemonic seed from repository/history immediately and sweep funds to fresh hardware/HSM-backed custody.",
-                                matched_token=f"{word_arr_buf[0]} {word_arr_buf[1]} ... ({len(word_arr_buf)} words)",
-                            )
-                        )
-            word_arr_start = 0
-            word_arr_buf = []
-            word_arr_ctx = ""
-
-        prev_line_ctx = ""
-        for lineno, line in enumerate(all_lines, start=1):
-            if lineno in public_pem_body_lines:
-                _flush_b64_run()
-                _flush_word_arr()
-                prev_line_ctx = ""
-                continue
-
-            stripped_line = line.strip()
-            if _PURE_B64_LINE_RE.match(stripped_line) and len(b64_run_buf) < 128:
-                if not b64_run_buf:
-                    b64_run_start = lineno
-                b64_run_buf.append(stripped_line)
-            else:
-                _flush_b64_run()
-
-            wm = _QUOTED_SINGLE_WORD_LINE_RE.match(line)
-            if wm and len(word_arr_buf) < 24:
-                if not word_arr_buf:
-                    word_arr_start = lineno
-                    word_arr_ctx = prev_line_ctx
-                word_arr_buf.append(wm.group(1).lower())
-            else:
-                _flush_word_arr()
-                prev_line_ctx = stripped_line[:160]
-
-            active = _strip_line_comment(line)
-            if active and active.strip():
-                active_lines.append((lineno, active))
-            # H1 fix: Only count RFC 10024 hybrid when present in non-comment active directives!
-            if active and rfc10024_re.search(active):
-                rfc10024_hybrid_found = True
-
-            # Scan line in bounded overlapping chunks so >65 KiB minified lines CANNOT evade detection
-            # while active-only rules strictly use already-comment-stripped `active` (Loop 3 LOW-1)!
-            seen_rule_tokens: set = set()
-            is_sol = path.suffix.lower() == ".sol"
-            if active:
-                for active_chunk in _iter_line_chunks(active):
-                    for rule_id, sev, std, rx, summary, remediation in compiled_rules:
-                        if rule_id == "sec-hardcoded-private-key" or is_sol:
-                            continue
-                        if rule_id == "tls-legacy-protocol" and cf_origin_tls12_only_re.match(active_chunk):
-                            continue
-                        for m in rx.finditer(active_chunk):
-                            dedup = (rule_id, m.group(0))
-                            if dedup in seen_rule_tokens:
-                                continue
-                            seen_rule_tokens.add(dedup)
-                            findings.append(
-                                AuditFinding(
-                                    rule_id=rule_id,
-                                    severity=sev,
-                                    standard=std,
-                                    location=f"{rel}:{lineno}",
-                                    summary=summary,
-                                    remediation=remediation,
-                                    matched_token=m.group(0),
-                                )
-                            )
-
-            for chunk in _iter_line_chunks(line):
-                for rule_id, sev, std, rx, summary, remediation in compiled_rules:
-                    if not (rule_id == "sec-hardcoded-private-key" or is_sol):
-                        continue
-                    for m in rx.finditer(chunk):
-                        dedup = (rule_id, m.group(0))
-                        if dedup in seen_rule_tokens:
-                            continue
-                        seen_rule_tokens.add(dedup)
-                        findings.append(
-                            AuditFinding(
-                                rule_id=rule_id,
-                                severity=sev,
-                                standard=std,
-                                location=f"{rel}:{lineno}",
-                                summary=summary,
-                                remediation=remediation,
-                                matched_token=m.group(0),
-                            )
-                        )
-
-                # Scenario #7: Raw hex private keys (64/96/128 hex chars in local secret context, entropy >= 3.2)
-                for m in _RAW_HEX_KEY_RE.finditer(chunk):
-                    hex_digits = m.group(1)
-                    if _shannon_entropy(hex_digits) < 3.2:
-                        continue
-                    left_ctx, right_ctx = _local_field_context(chunk, m.start(), m.end())
-                    local_ctx = left_ctx + " " + right_ctx
-                    is_explicit_priv = bool(_EXPLICIT_SECRET_KEY_RE.search(left_ctx))
-                    if is_explicit_priv or (_HEX_SECRET_CTX_RE.search(local_ctx) and not _PUBLIC_DIGEST_CTX_RE.search(local_ctx)):
-                        dedup = ("sec-raw-hex-private-key", hex_digits[:16])
-                        if dedup in seen_rule_tokens:
-                            continue
-                        seen_rule_tokens.add(dedup)
-                        findings.append(
-                            AuditFinding(
-                                rule_id="sec-raw-hex-private-key",
-                                severity="CRITICAL",
-                                standard="OWASP / Secret Hygiene (Scenario #7)",
-                                location=f"{rel}:{lineno}",
-                                summary="High-entropy raw hex private key or secret material detected.",
-                                remediation="Remove raw hex key from source/config, rotate immediately, and load via KMS/HSM or ZeroizingSecretBuf.",
-                                matched_token=_mask_secret_token(m.group(0)),
-                            )
-                        )
-
-                # Scenario #7: Headerless Base64 PEM/ASN.1 private keys (structurally decoded -> P-256/P-384/P-521/Ed25519/RSA/PQC)
-                matched_b64_spans: set = set()
-                for m in _HEADERLESS_PEM_ASN1_B64_RE.finditer(chunk):
-                    tok = m.group(1)
-                    if _shannon_entropy(tok) < 3.5:
-                        continue
-                    kind = _decode_headerless_b64_private_key(tok)
-                    if kind is None:
-                        continue
-                    matched_b64_spans.add((m.start(), m.end()))
-                    dedup = ("sec-headerless-base64-key", tok[:16])
-                    if dedup in seen_rule_tokens:
-                        continue
-                    seen_rule_tokens.add(dedup)
-                    findings.append(
-                        AuditFinding(
-                            rule_id="sec-headerless-base64-key",
-                            severity="CRITICAL",
-                            standard="OWASP / PKCS#8 / SEC1 Secret Hygiene (Scenario #7)",
-                            location=f"{rel}:{lineno}",
-                            summary=f"Headerless Base64 private key blob ({kind}) detected.",
-                            remediation="Remove encoded private key from source/config, rotate immediately, and inject via KMS/vault.",
-                            matched_token=_mask_secret_token(tok),
-                        )
-                    )
-
-                for m in _SECRET_B64_RE.finditer(chunk):
-                    if any(s <= m.start() and m.end() <= e for s, e in matched_b64_spans):
-                        continue
-                    tok = m.group(1)
-                    if _shannon_entropy(tok) < 4.2:
-                        continue
-                    left_ctx, right_ctx = _local_field_context(chunk, m.start(), m.end())
-                    local_ctx = left_ctx + " " + right_ctx
-                    is_explicit_priv = bool(_EXPLICIT_SECRET_KEY_RE.search(left_ctx))
-                    if ("=" in left_ctx or ":" in left_ctx or "=" in right_ctx or ":" in right_ctx) and (
-                        is_explicit_priv or (_B64_SECRET_CTX_RE.search(local_ctx) and not _B64_PUBLIC_CTX_RE.search(local_ctx))
-                    ):
-                        dedup = ("sec-headerless-base64-key", tok[:16])
-                        if dedup in seen_rule_tokens:
-                            continue
-                        seen_rule_tokens.add(dedup)
-                        findings.append(
-                            AuditFinding(
-                                rule_id="sec-headerless-base64-key",
-                                severity="CRITICAL",
-                                standard="OWASP / WireGuard & Secret Key Hygiene (Scenario #7)",
-                                location=f"{rel}:{lineno}",
-                                summary="High-entropy 32B-128B Base64 secret/PSK/PPK/private key detected in assignment context.",
-                                remediation="Move Base64 private keys/PSKs/PPKs out of tracked files into chmod 0600 vault/KMS storage and rotate.",
-                                matched_token=_mask_secret_token(tok),
-                            )
-                        )
-
-                # Scenario #7: BIP-39 12/15/18/21/24-word mnemonic seed phrases (upper/lowercase, spaces, commas, JSON, numbered)
-                for m in _WORD_RUN_RE.finditer(chunk):
-                    words = [w.lower() for w in re.findall(r"[A-Za-z]{3,8}", m.group(1))]
-                    if len(words) not in (12, 15, 18, 21, 24):
-                        continue
-                    if any(w in _NON_BIP39_STOPWORDS for w in words):
-                        continue
-                    anchor_hits = sum(1 for w in words if w in _BIP39_ANCHOR_WORDS)
-                    left_ctx, right_ctx = _local_field_context(chunk, m.start(), m.end())
-                    local_ctx = left_ctx + " " + right_ctx
-                    has_ctx = bool(_MNEMONIC_CTX_RE.search(local_ctx) or _MNEMONIC_CTX_RE.search(chunk[: min(len(chunk), 160)]))
-                    if (has_ctx and anchor_hits >= 4) or anchor_hits >= int(0.65 * len(words)):
-                        dedup = ("sec-bip39-mnemonic-seed", " ".join(words[:3]))
-                        if dedup in seen_rule_tokens:
-                            continue
-                        seen_rule_tokens.add(dedup)
-                        findings.append(
-                            AuditFinding(
-                                rule_id="sec-bip39-mnemonic-seed",
-                                severity="CRITICAL",
-                                standard="BIP-39 / Custody Secret Hygiene (Scenario #7)",
-                                location=f"{rel}:{lineno}",
-                                summary=f"Potential {len(words)}-word BIP-39 mnemonic seed phrase detected ({anchor_hits}/{len(words)} anchor words).",
-                                remediation="Purge mnemonic seed from repository/history immediately and sweep funds to fresh hardware/HSM-backed custody.",
-                                matched_token=f"{words[0]} {words[1]} ... ({len(words)} words)",
-                            )
-                        )
-
-        _flush_b64_run()
-        _flush_word_arr()
-
-        # Scenario #4 & #8: File-level contextual checks across active (non-comment) configuration/code
-        if active_lines:
-            full_active = "\n".join(a for _, a in active_lines)
-            if _STATEFUL_HASHSIG_RE.search(full_active) and not _HSM_GUARD_RE.search(full_active):
-                for lineno, act in active_lines:
-                    hm = _STATEFUL_HASHSIG_RE.search(act)
-                    if hm is not None:
-                        findings.append(
-                            AuditFinding(
-                                rule_id="crypto-stateful-hashsig-no-hsm",
-                                severity="HIGH",
-                                standard="NIST SP 800-208 / NSA CNSA 2.0 (Scenario #4)",
-                                location=f"{rel}:{lineno}",
-                                summary=f"Stateful hash-based signature ({hm.group(0)}) configured without an HSM/TPM monotonic state-counter guard.",
-                                remediation="Bind LMS/HSS/XMSS signing state strictly to an HSM/TPM hardware monotonic counter (never VM/container disk snapshots) or migrate to stateless SLH-DSA / ML-DSA-87.",
-                                matched_token=hm.group(0),
-                            )
-                        )
-                        break
-
-            if _SHARED_HMAC_ALG_RE.search(full_active) and _MULTI_VERIFIER_CTX_RE.search(full_active):
-                for lineno, act in active_lines:
-                    jm = _SHARED_HMAC_ALG_RE.search(act)
-                    if jm is not None:
-                        findings.append(
-                            AuditFinding(
-                                rule_id="crypto-shared-hmac-blast-radius",
-                                severity="MEDIUM",
-                                standard="RFC 7518 / Plan B B4 Asymmetric Verifier Isolation (Scenario #8)",
-                                location=f"{rel}:{lineno}",
-                                summary=f"Shared symmetric JWT/MAC ({jm.group(0)}) paired with multi-service/external verifier context increases key-compromise blast radius.",
-                                remediation="Restrict HS384/HS512 strictly to single-trust-domain internal tokens; use asymmetric ES384 (FIPS 186-5 Hedged) or ML-DSA-87 (FIPS 204) for multi-service verifiers.",
-                                matched_token=jm.group(0),
-                            )
-                        )
-                        break
-
+    findings = ctx.findings
     return {
         "epistemic_tag": "OFFICIAL_POLICY",
         "target_directory": str(target_dir),
         "files_scanned": files_scanned,
-        "rfc_10024_hybrid_detected": rfc10024_hybrid_found,
+        "rfc_10024_hybrid_detected": ctx.rfc10024_hybrid_found,
         "finding_count": len(findings),
         "severity_counts": {
             sev: sum(1 for f in findings if f.severity == sev)
@@ -1477,3 +1799,8 @@ def audit_config_directory(target_dir: Path, ignore_dirs: Optional[Sequence[str]
         },
         "findings": [asdict(f) for f in findings],
     }
+
+
+def _encoding_is_utf16(data: bytes) -> bool:
+    """True if ``data`` sniffs as UTF-16 (used to keep the tail window code-unit aligned)."""
+    return _sniff_text(data[:_MAX_BINARY_INSPECT_BYTES])[1].startswith("utf-16")
