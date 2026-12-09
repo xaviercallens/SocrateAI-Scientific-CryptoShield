@@ -376,6 +376,50 @@ def run_local_benchmarks(iterations: int = 200) -> Dict[str, Any]:
         **_summarize_ms(b5_times_ms),
     }
 
+    # 3F. REX-004 Data-Tier TLS 1.3 (PostgreSQL, Redis/Valkey, Apache Kafka) Dry-Run Audit Benchmark
+    rex4_times_ms: List[float] = []
+    last_rex4_summary: Dict[str, Any] = {}
+    with tempfile.TemporaryDirectory(prefix="socrate_bench_rex004_") as td_r4:
+        root_r4 = Path(td_r4)
+        (root_r4 / "postgresql.conf").write_text(
+            "ssl = off\n"
+            "ssl_min_protocol_version = 'TLSv1.2'\n"
+            "ssl_max_protocol_version = 'TLSv1.2'\n"
+            "ssl_ecdh_curve = 'prime256v1'\n"
+            "password_encryption = 'md5'\n",
+            encoding="utf-8",
+        )
+        (root_r4 / "redis.conf").write_text(
+            "port 6379\n"
+            "tls-port 6380\n"
+            'tls-protocols "TLSv1.2 TLSv1.3"\n'
+            "tls-auth-clients no\n"
+            "tls-replication no\n",
+            encoding="utf-8",
+        )
+        (root_r4 / "kafka_server.properties").write_text(
+            "listeners=PLAINTEXT://0.0.0.0:9092\n"
+            "security.inter.broker.protocol=PLAINTEXT\n"
+            "ssl.protocol=TLSv1.2\n"
+            "ssl.enabled.protocols=TLSv1.2,TLSv1.3\n"
+            "ssl.endpoint.identification.algorithm=\n"
+            "ssl.client.auth=none\n",
+            encoding="utf-8",
+        )
+        for _ in range(10):
+            t0 = time.perf_counter_ns()
+            r4_plan = generate_industry_remediation_plan(root_r4)
+            rex4_times_ms.append((time.perf_counter_ns() - t0) / 1_000_000.0)
+            last_rex4_summary = {
+                "total_findings": r4_plan["total_findings"],
+                "dry_run_patch_diffs_count": r4_plan["dry_run_patch_diffs_count"],
+                "matched_standards": [m["canonical_name"] for m in r4_plan["standard_algorithm_matches"]],
+            }
+    results["rex004_data_tier_tls13_audit"] = {
+        **last_rex4_summary,
+        **_summarize_ms(rex4_times_ms),
+    }
+
     # 4. Rust `#![no_std]` `runux-crypto-fw` cargo test timing & exact count
     cargo_toml = ROOT / "patches" / "wave3" / "runux_kernel" / "Cargo.toml"
     cargo_bin = shutil.which("cargo") or (
@@ -816,6 +860,10 @@ def main(argv: Optional[List[str]] = None) -> int:
         or int(b5_res.get("btc_bip360_p2mr_count", 0)) != 1
     ):
         print("ERROR: Wave B5 secp256k1 custody local benchmark gate failed!", file=sys.stderr)
+        return 1
+    r4_res = lb.get("rex004_data_tier_tls13_audit")
+    if not isinstance(r4_res, dict) or int(r4_res.get("total_findings", 0)) < 12 or int(r4_res.get("dry_run_patch_diffs_count", 0)) < 3:
+        print("ERROR: REX-004 Data-Tier TLS 1.3 local benchmark gate failed!", file=sys.stderr)
         return 1
     rust_res = lb.get("rust_runux_crypto_fw_tests")
     if rust_res is not None and rust_res.get("passed") is False:

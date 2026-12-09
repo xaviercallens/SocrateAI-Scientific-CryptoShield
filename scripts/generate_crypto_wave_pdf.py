@@ -274,6 +274,7 @@ def build_wave_report_html(
     planb3 = local_b.get("plan_b_wave_b3_vpn_ipsec_audit")
     planb4 = local_b.get("plan_b_wave_b4_ssh_jwt_supplychain_audit")
     planb5 = local_b.get("plan_b_wave_b5_secp256k1_custody_audit")
+    rex4 = local_b.get("rex004_data_tier_tls13_audit")
     rust_t = local_b.get("rust_runux_crypto_fw_tests", {})
 
     b2_bench_row = ""
@@ -319,6 +320,17 @@ def build_wave_report_html(
             f"      <td>{_esc(planb5.get('p95_ms', 0))} ms</td>\n"
             f"      <td>{_esc(planb5.get('p99_ms', 0))} ms</td>\n"
             f"      <td>{_esc(planb5.get('immediate_sweep_queue_count', 0))} sweeps, {_esc(planb5.get('btc_bip360_p2mr_count', 0))} P2MR</td>\n"
+            "    </tr>\n"
+        )
+    if isinstance(rex4, dict):
+        b2_bench_row += (
+            "    <tr>\n"
+            "      <td><strong>REX-004 Data-Tier TLS 1.3</strong></td>\n"
+            "      <td>PostgreSQL + Redis/Valkey + Apache Kafka TLS/mTLS/SCRAM diffs</td>\n"
+            f"      <td>{_esc(rex4.get('p50_ms', 0))} ms</td>\n"
+            f"      <td>{_esc(rex4.get('p95_ms', 0))} ms</td>\n"
+            f"      <td>{_esc(rex4.get('p99_ms', 0))} ms</td>\n"
+            f"      <td>{_esc(rex4.get('total_findings', 0))} findings, {_esc(rex4.get('dry_run_patch_diffs_count', 0))} diffs</td>\n"
             "    </tr>\n"
         )
 
