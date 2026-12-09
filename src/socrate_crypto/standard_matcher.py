@@ -362,7 +362,12 @@ STANDARD_ALGORITHM_CATALOG: Tuple[StandardAlgorithmMatch, ...] = (
         canonical_name="LEGACY-DH-IKE-GROUPS-FORBIDDEN",
         category="VPN/IKE",
         aliases=(
-            "modp768", "modp1024",
+            "modp768", "modp1024", "modp1024s160", "modp2048s224", "modp2048s256",
+            "ecp192", "ecp224", "ikev1", "keyexchange=ikev1",
+            "ikev2=no", "ikev2=never", "ikev2=permit", "ikev2=propose",
+            "ppk=no", "ppk=never", "ppk=permit",
+            "ppk_required=no", "ppk_required=false", "ppk_required=0",
+            "version=1", "version=0",
             "group1", "group2", "group5", "group22", "group23", "group24",
             "dh1", "dh2", "dh5", "dh22", "dh23", "dh24",
             "ike-group-22", "ike-group-23", "ike-group-24",
@@ -382,6 +387,7 @@ STANDARD_ALGORITHM_CATALOG: Tuple[StandardAlgorithmMatch, ...] = (
         patch_kit_artifacts=(
             "patches/wave1/p1_vpn_psk_ppk/strongswan_rfc8784_ppk.conf",
             "patches/industry_plan_b/b3_vpn_ipsec/libreswan_rfc8784_ppk.conf",
+            "patches/industry_plan_b/b3_vpn_ipsec/strongswan_rfc8784_ppk_swanctl.conf",
             "patches/wave3/runux_kernel/src/esp_rfc8784_ppk.rs",
         ),
         rationale="Explicitly banned under NSA PP-26-4956 Action 2; MODP-768/1024 are breakable (Logjam) and Groups 22–24 have small-subgroup weaknesses.",
@@ -406,6 +412,7 @@ STANDARD_ALGORITHM_CATALOG: Tuple[StandardAlgorithmMatch, ...] = (
         patch_kit_artifacts=(
             "patches/wave1/p1_vpn_psk_ppk/strongswan_rfc8784_ppk.conf",
             "patches/industry_plan_b/b3_vpn_ipsec/libreswan_rfc8784_ppk.conf",
+            "patches/industry_plan_b/b3_vpn_ipsec/strongswan_rfc8784_ppk_swanctl.conf",
         ),
         rationale="2048-bit finite-field DH provides <= 112-bit classical NFS margin, below NSA PP-26-4956 / CNSA 2.0 floors.",
     ),
@@ -431,6 +438,7 @@ STANDARD_ALGORITHM_CATALOG: Tuple[StandardAlgorithmMatch, ...] = (
             "patches/wave1/p1_vpn_psk_ppk/wireguard_psk_patch.sh",
             "patches/wave1/p1_vpn_psk_ppk/rosenpass_sidecar.toml",
             "patches/industry_plan_b/b3_vpn_ipsec/wireguard_psk_rotator.sh",
+            "patches/industry_plan_b/b3_vpn_ipsec/rosenpass_wireguard_hybrid.toml",
         ),
         rationale="Strong classical 126.3b ECDH, but standalone X25519 is exposed to HNDL; adding WireGuard 256-bit PSK provides an immediate 256b symmetric floor at ~0% CPU.",
     ),
@@ -866,7 +874,10 @@ STANDARD_ALGORITHM_CATALOG: Tuple[StandardAlgorithmMatch, ...] = (
         quantum_resistant_or_hndl_safe=True,
         plan_b_quick_match="Continuously rotates 256-bit WireGuard PSKs using post-quantum Classic McEliece + ML-KEM",
         long_term_pqc_target="Rosenpass PQ-PSK (commercial) or IKEv2 RFC 9370 ML-KEM-1024 + RFC 8784 PPK (CNSA 2.0)",
-        patch_kit_artifacts=("patches/wave1/p1_vpn_psk_ppk/rosenpass_sidecar.toml",),
+        patch_kit_artifacts=(
+            "patches/wave1/p1_vpn_psk_ppk/rosenpass_sidecar.toml",
+            "patches/industry_plan_b/b3_vpn_ipsec/rosenpass_wireguard_hybrid.toml",
+        ),
         rationale="Defense-in-depth post-quantum PSK rotation for WireGuard; commercial PQC solution (Classic McEliece is non-CNSA).",
     ),
     StandardAlgorithmMatch(

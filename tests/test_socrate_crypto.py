@@ -1497,12 +1497,14 @@ class TestIndustryPlanBSolution(unittest.TestCase):
         with tempfile.TemporaryDirectory() as td:
             out = Path(td) / "plan_b"
             manifest = generate_industry_plan_b_kit(out)
-            self.assertEqual(manifest["file_count"], 18)
+            self.assertEqual(manifest["file_count"], 20)
             self.assertTrue((out / "b1_webpki_proxies/traefik_p384_tls13.yaml").is_file())
             self.assertTrue((out / "b1_webpki_proxies/aws_alb_tls13_pq_policy.tf").is_file())
             self.assertTrue((out / "b1_webpki_proxies/aws_cloudfront_tls13_policy.tf").is_file())
             self.assertTrue((out / "b1_webpki_proxies/openssl35_rfc10024_hybrid.cnf").is_file())
             self.assertTrue((out / "b2_bn254_zk/circom_to_bls12_381_or_stark.sh").is_file())
+            self.assertTrue((out / "b3_vpn_ipsec/strongswan_rfc8784_ppk_swanctl.conf").is_file())
+            self.assertTrue((out / "b3_vpn_ipsec/rosenpass_wireguard_hybrid.toml").is_file())
 
             # L1: Plan B kit passes SocrateAI's OWN config & BN254 self-audit cleanly!
             # (Only expected interim finding is ecc-bls12-381-pairing inside the explicit BLS12-381 EIP-2537 migration template.)
@@ -3439,6 +3441,173 @@ class TestLeakResilienceLoopV160(unittest.TestCase):
         unsigned_next = seal_threat_feed({**build_default_threat_feed(), "sequence_number": build_default_threat_feed()["sequence_number"] + 1})
         with self.assertRaises(ValueError):
             st_mem.update_feed(unsigned_next)
+
+
+class TestPlanBWaveB3VpnIpsecEmergency(unittest.TestCase):
+    """Verify Wave B3 Emergency VPN/IPsec RFC 8784 PPK detection, safe rewrites, StrongSwan/Rosenpass templates & PDF."""
+
+    def test_wave_b3_vpn_ipsec_detection_dry_run_rewrites_and_templates(self) -> None:
+        import tomllib
+        from socrate_crypto.industry_plan_b import _rewrite_config_line_safely, generate_industry_remediation_plan
+        from socrate_crypto.standard_matcher import match_standard_algorithm
+        from socrate_crypto.tls_pki_auditor import audit_config_directory
+
+        # 1. StandardMatcher recognizes Wave B3 RFC 5114 / IKEv1 / downgrade / disabled PPK tokens (MEDIUM-3)
+        for tok in (
+            "modp1024s160", "modp2048s224", "modp2048s256", "ecp192", "ecp224",
+            "ikev1", "ppk=no", "ppk=permit", "ppk=never",
+            "ikev2=permit", "ikev2=propose", "ikev2=never",
+            "ppk_required=false", "ppk_required=0", "version=1", "version=0",
+        ):
+            m = match_standard_algorithm(tok)
+            self.assertIsNotNone(m, f"Expected B3 match for {tok}")
+            self.assertEqual(m["canonical_name"], "LEGACY-DH-IKE-GROUPS-FORBIDDEN")
+            self.assertEqual(m["plan_b_workstream"], "B3")
+            self.assertEqual(m["priority"], "P0")
+        rp_match = match_standard_algorithm("rosenpass")
+        self.assertIn("patches/industry_plan_b/b3_vpn_ipsec/rosenpass_wireguard_hybrid.toml", rp_match["patch_kit_artifacts"])
+
+        # 2. Both new B3 templates exist, parse cleanly (TOML), have zero disk key_out conflict (HIGH-3),
+        #    reference /etc/swanctl/conf.d/ & esp_proposals ke1_mlkem1024 (MEDIUM-1), and pass self-audit with 0 findings
+        b3_dir = ROOT / "patches/industry_plan_b/b3_vpn_ipsec"
+        rosen_txt = (b3_dir / "rosenpass_wireguard_hybrid.toml").read_text(encoding="utf-8")
+        rosen_toml = tomllib.loads(rosen_txt)
+        self.assertEqual(rosen_toml["peers"][0]["wireguard"]["device"], "wg0")
+        self.assertNotIn("key_out", rosen_toml["peers"][0])
+        swan_txt = (b3_dir / "strongswan_rfc8784_ppk_swanctl.conf").read_text(encoding="utf-8")
+        self.assertIn("ppk_required = yes", swan_txt)
+        self.assertIn("/etc/swanctl/conf.d/ppk_site_ab.conf", swan_txt)
+        self.assertNotIn("/etc/swanctl/ppk.d/", swan_txt)
+        self.assertIn("esp_proposals = aes256gcm16-ecp384-ke1_mlkem1024,aes256gcm16-ecp384", swan_txt)
+        self.assertEqual(audit_config_directory(b3_dir)["finding_count"], 0)
+
+        # 3. HIGH-1 regressions: never corrupt non-IKE keys or Nginx ssl_dhparam paths; deduplicate proposals;
+        #    StrongSwan emits ecp384 (never dh20), Libreswan handles phase2alg & emits dh20!
+        for untouched in (
+            'especially_note = "avoid dh14 and modp2048"\n',
+            'ike_comment = "migrated from modp2048 to ecp384"\n',
+            "ssl_dhparam /etc/nginx/modp2048.pem;\n",
+            "ssl_dhparam /etc/ssl/dh14.pem;\n",
+            "version = 1\n",  # outside swanctl_file -> untouched!
+        ):
+            rw, notes = _rewrite_config_line_safely(untouched, is_swanctl_file=False)
+            self.assertEqual(rw, untouched, f"Unexpectedly mutated non-IKE line: {untouched!r} -> {rw!r}")
+            self.assertEqual(notes, [])
+
+        self.assertEqual(
+            _rewrite_config_line_safely("esp_proposals = aes256gcm16-dh22\n")[0],
+            "esp_proposals = aes256gcm16-ecp384\n",
+        )
+        self.assertEqual(
+            _rewrite_config_line_safely("proposals = aes256gcm16-prfsha384-modp2048-ecp384\n")[0],
+            "proposals = aes256gcm16-prfsha384-ecp384\n",
+        )
+        self.assertEqual(
+            _rewrite_config_line_safely("proposals = aes256gcm16-prfsha384-modp1024-modp2048\n")[0],
+            "proposals = aes256gcm16-prfsha384-ecp384\n",
+        )
+        self.assertEqual(
+            _rewrite_config_line_safely("proposals = aes256gcm16-prfsha384-ecp256\n")[0],
+            "proposals = aes256gcm16-prfsha384-ecp384\n",
+        )
+        self.assertEqual(
+            _rewrite_config_line_safely("ike=aes_gcm_c256-sha2_384;dh14;dh22\n")[0],
+            "ike=aes_gcm_c256-sha2_384;dh20\n",
+        )
+        self.assertEqual(
+            _rewrite_config_line_safely("phase2alg=aes_gcm_c256-null;dh19\n")[0],
+            "phase2alg=aes_gcm_c256-null;dh20\n",
+        )
+
+        # 4. HIGH-2 & MEDIUM-2: Detect StrongSwan version=1/0, ppk=permit, ikev2=permit/propose, ppk_required=0,
+        #    Libreswan dh19/dh22/phase2alg, while clean_app.py variable names (dh1, group1, group22) have ZERO false positives!
+        with tempfile.TemporaryDirectory() as td:
+            d = Path(td)
+            (d / "clean_app.py").write_text(
+                "group1 = [1, 2, 3]\n"
+                "dh1 = 'data_handler_1'\n"
+                "dh2 = 'device_handle_2'\n"
+                "dh5 = 5\n"
+                "dh14 = 'day_hour_14'\n"
+                "group22 = 'cohort_a'\n"
+                "version = 1\n",
+                encoding="utf-8",
+            )
+            (d / "ipsec_legacy.conf").write_text(
+                "# comments with dh22 ppk=no keyexchange=ikev1 must not trigger\n"
+                "conn legacy-gw\n"
+                "    keyexchange=ikev1 # legacy\n"
+                "    ikev2=permit\n"
+                "    ppk=permit\n"
+                "    ike=aes256-sha2_256;dh22\n"
+                "    esp=aes256-sha2_256;modp2048s256\n"
+                "    phase2alg=aes_gcm_c256-null;dh19\n",
+                encoding="utf-8",
+            )
+            (d / "swanctl.conf").write_text(
+                "connections {\n"
+                "  gw {\n"
+                "    version = 1\n"
+                "    proposals = aes256gcm16-prfsha384-modp1024s160-ecp256\n"
+                "    ppk_required = 0\n"
+                "  }\n"
+                "}\n",
+                encoding="utf-8",
+            )
+            rep = audit_config_directory(d)
+            clean_hits = [f for f in rep["findings"] if f["location"].startswith("clean_app.py:")]
+            self.assertEqual(clean_hits, [], f"False positives on clean_app.py: {clean_hits}")
+
+            dh_hits = [f for f in rep["findings"] if f["rule_id"] == "crypto-deprecated-dh-ike"]
+            p256_hits = [f for f in rep["findings"] if f["rule_id"] == "ecc-p256-standalone"]
+            self.assertGreaterEqual(len(dh_hits), 8, f"Expected >= 8 deprecated VPN/IKE findings, got {dh_hits}")
+            self.assertGreaterEqual(len(p256_hits), 2, f"Expected dh19 + ecp256 findings, got {p256_hits}")
+
+            plan = generate_industry_remediation_plan(d)
+            self.assertEqual(plan["dry_run_patch_diffs_count"], 2)
+            all_diffs = "\n".join(x["unified_diff"] for x in plan["dry_run_patch_diffs"])
+            self.assertIn("keyexchange=ikev2 # legacy", all_diffs)
+            self.assertIn("ikev2=insist", all_diffs)
+            self.assertIn("ppk=insist", all_diffs)
+            self.assertIn("ike=aes256-sha2_256;dh20", all_diffs)
+            self.assertIn("esp=aes256-sha2_256;dh20", all_diffs)
+            self.assertIn("phase2alg=aes_gcm_c256-null;dh20", all_diffs)
+            self.assertIn("version = 2", all_diffs)
+            self.assertIn("proposals = aes256gcm16-prfsha384-ecp384", all_diffs)
+            self.assertIn("ppk_required = yes", all_diffs)
+            # Strictly read-only dry-run: original files untouched
+            self.assertIn("keyexchange=ikev1", (d / "ipsec_legacy.conf").read_text(encoding="utf-8"))
+            self.assertIn("version = 1", (d / "swanctl.conf").read_text(encoding="utf-8"))
+
+    def test_wave_b3_local_benchmark_and_meta_pdf(self) -> None:
+        with tempfile.TemporaryDirectory() as td:
+            d = Path(td)
+            bench_json = d / "bench_b3.json"
+            out_pdf = d / "Wave_B3_Test_Report.pdf"
+            subprocess.run(
+                [
+                    sys.executable, str(ROOT / "scripts/benchmark_wave_spot_vm.py"),
+                    "--wave", "Wave-B3-UnitTest",
+                    "--local-only", "--local-iters", "25",
+                    "--out", str(bench_json),
+                ],
+                check=True, capture_output=True, text=True, timeout=120,
+            )
+            subprocess.run(
+                [
+                    sys.executable, str(ROOT / "scripts/generate_crypto_wave_pdf.py"),
+                    "--benchmark-json", str(bench_json),
+                    "--wave-code", "Wave-B3-Emergency-VPN-IPsec",
+                    "--wave-title", "Plan B Emergency Wave B3 — Enterprise VPN, IPsec RFC 8784 PPK & WireGuard Rosenpass",
+                    "--wave-meta-json", str(ROOT / "reports/benchmarks/wave_b3_meta.json"),
+                    "--out-pdf", str(out_pdf),
+                ],
+                check=True, capture_output=True, text=True, timeout=90,
+            )
+            self.assertTrue(out_pdf.is_file() and out_pdf.read_bytes().startswith(b"%PDF-"))
+            html_b3 = out_pdf.with_suffix(".html").read_text(encoding="utf-8")
+            self.assertIn("Plan B B3 VPN/IPsec Auditor", html_b3)
+            self.assertIn("strongswan_rfc8784_ppk_swanctl.conf", html_b3)
 
 
 class TestV2ReleaseDockerCloudAndTrustDocs(unittest.TestCase):

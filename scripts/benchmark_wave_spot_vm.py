@@ -274,6 +274,43 @@ def run_local_benchmarks(iterations: int = 200) -> Dict[str, Any]:
         **_summarize_ms(b2_times_ms),
     }
 
+    # 3C. Plan B Wave B3 Enterprise VPN / IPsec RFC 8784 PPK Dry-Run Audit Benchmark
+    b3_times_ms: List[float] = []
+    last_b3_summary: Dict[str, Any] = {}
+    with tempfile.TemporaryDirectory(prefix="socrate_bench_b3_") as td3:
+        root_b3 = Path(td3)
+        (root_b3 / "ipsec_legacy.conf").write_text(
+            "conn legacy-gw\n"
+            "    keyexchange=ikev1\n"
+            "    ikev2=no\n"
+            "    ppk=no\n"
+            "    ike=aes256-sha2_256;dh22\n"
+            "    esp=aes256-sha2_256;modp2048s256\n",
+            encoding="utf-8",
+        )
+        (root_b3 / "swanctl.conf").write_text(
+            "connections {\n"
+            "  gw {\n"
+            "    proposals = aes256gcm16-prfsha384-modp1024s160\n"
+            "    ppk_required = no\n"
+            "  }\n"
+            "}\n",
+            encoding="utf-8",
+        )
+        for _ in range(10):
+            t0 = time.perf_counter_ns()
+            b3_plan = generate_industry_remediation_plan(root_b3)
+            b3_times_ms.append((time.perf_counter_ns() - t0) / 1_000_000.0)
+            last_b3_summary = {
+                "total_findings": b3_plan["total_findings"],
+                "dry_run_patch_diffs_count": b3_plan["dry_run_patch_diffs_count"],
+                "matched_standards": [m["canonical_name"] for m in b3_plan["standard_algorithm_matches"]],
+            }
+    results["plan_b_wave_b3_vpn_ipsec_audit"] = {
+        **last_b3_summary,
+        **_summarize_ms(b3_times_ms),
+    }
+
     # 4. Rust `#![no_std]` `runux-crypto-fw` cargo test timing & exact count
     cargo_toml = ROOT / "patches" / "wave3" / "runux_kernel" / "Cargo.toml"
     cargo_bin = shutil.which("cargo") or (
@@ -688,6 +725,10 @@ def main(argv: Optional[List[str]] = None) -> int:
     b2_res = lb.get("plan_b_wave_b2_bn254_zk_audit")
     if not isinstance(b2_res, dict) or not b2_res.get("bn254_exposed") or int(b2_res.get("finding_count", 0)) < 5:
         print("ERROR: Wave B2 BN254/ZK local benchmark gate failed!", file=sys.stderr)
+        return 1
+    b3_res = lb.get("plan_b_wave_b3_vpn_ipsec_audit")
+    if not isinstance(b3_res, dict) or int(b3_res.get("total_findings", 0)) < 7 or int(b3_res.get("dry_run_patch_diffs_count", 0)) < 2:
+        print("ERROR: Wave B3 VPN/IPsec local benchmark gate failed!", file=sys.stderr)
         return 1
     rust_res = lb.get("rust_runux_crypto_fw_tests")
     if rust_res is not None and rust_res.get("passed") is False:
