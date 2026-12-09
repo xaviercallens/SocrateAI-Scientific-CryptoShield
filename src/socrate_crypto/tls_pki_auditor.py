@@ -109,9 +109,17 @@ CONFIG_AUDIT_RULES: Sequence[Tuple[str, str, str, str, str, str]] = (
         "tls-legacy-protocol",
         "HIGH",
         "NSA PP-26-4956 Action 2",
-        r"\b(?:tlsv1\.[012](?!\d)|tlsv1(?!\.\d)|sslv[23]|protocol_tlsv1(?:_[12])?|VersionTLS1[012]|ELBSecurityPolicy-(?:201[1-6]-\d{2}|FS-2018-06|(?:TLS|FS)-1-[012]-[A-Za-z0-9-]+|TLS13-1-[012]-[A-Za-z0-9-]+))\b",
-        "Legacy TLS/SSL protocol (< TLS 1.3, Traefik VersionTLS10-12, or AWS ALB TLS<=1.2 policy) configured; blocks RFC 10024 PQ hybrid key agreement.",
-        "Enforce TLS 1.3 minimum (`VersionTLS13`, `ELBSecurityPolicy-TLS13-1-3-FIPS-2023-04` interim or `ELBSecurityPolicy-TLS13-1-3-PQ-2025-09` PQ hybrid).",
+        r"\b(?:tlsv1\.[012](?!\d)|tlsv1(?!\.\d)|tlsv1(?:\.[012])?_\d{4}|sslv[23]|protocol_tlsv1(?:_[12])?|VersionTLS1[012]|ELBSecurityPolicy-(?:201[1-6]-\d{2}|FS-2018-06|(?:TLS|FS)-1-[012]-[A-Za-z0-9-]+|TLS13-1-[012]-[A-Za-z0-9-]+))\b",
+        "Legacy TLS/SSL protocol (< TLS 1.3, Traefik VersionTLS10-12, AWS ALB TLS<=1.2, or CloudFront TLSv1.2_2025/older) configured; blocks RFC 10024 PQ hybrid key agreement.",
+        "Enforce TLS 1.3 minimum (`VersionTLS13`, `ELBSecurityPolicy-TLS13-1-3-PQ-2025-09`, CloudFront `TLSv1.3_2025`, or OpenSSL 3.5+ `MinProtocol = TLSv1.3`).",
+    ),
+    (
+        "crypto-forbidden-symmetric-cipher",
+        "CRITICAL",
+        "NIST SP 800-131A Rev 2 / RFC 7465 / CNSA 2.0",
+        r"(?<![A-Za-z0-9!])(?<![:,\s]-)(?:aes[-_/]?(?:128|192|256)?[-_/]?ecb|mode_ecb|des[-_]?ede3(?:[-_]?cbc)?|des[-_]?cbc3(?:[-_]?sha)?|3des(?:_ede_cbc)?|triple[-_]?des|rc4(?:[-_]?(?:128|sha|md5))?|arc4)(?![A-Za-z0-9])",
+        "Forbidden non-AEAD or broken symmetric cipher (AES-ECB, 3DES/DES-EDE3/DES-CBC3, or RC4/ARC4) detected.",
+        "Replace immediately with authenticated AES-256-GCM (FIPS 197 + SP 800-38D) or ChaCha20-Poly1305 on TLS 1.3.",
     ),
     (
         "crypto-weak-hash",
@@ -484,6 +492,11 @@ def audit_config_directory(target_dir: Path, ignore_dirs: Optional[Sequence[str]
         for rule_id, sev, std, pattern, summary, remediation in CONFIG_AUDIT_RULES
     ]
     rfc10024_re = re.compile(r"\b(?:X25519MLKEM768|SecP256r1MLKEM768|SecP384r1MLKEM1024)\b", re.IGNORECASE)
+    # AWS CloudFront OriginSslProtocols API enum caps at "TLSv1.2" (CloudFront auto-negotiates TLS 1.3 with TLS 1.3 origins).
+    cf_origin_tls12_only_re = re.compile(
+        r"^\s*origin_ssl_protocols\s*=\s*\[\s*['\"]TLSv1\.2['\"]\s*,?\s*\]\s*$",
+        re.IGNORECASE,
+    )
 
     root_resolved = target_dir.resolve()
     for path in sorted(target_dir.rglob("*")):
@@ -516,6 +529,8 @@ def audit_config_directory(target_dir: Path, ignore_dirs: Optional[Sequence[str]
                 # skip pure `#` comments for config directives to prevent false positives on docs.
                 target_text = line if (rule_id == "sec-hardcoded-private-key" or path.suffix.lower() == ".sol") else active
                 if not target_text:
+                    continue
+                if rule_id == "tls-legacy-protocol" and cf_origin_tls12_only_re.match(target_text):
                     continue
                 for m in rx.finditer(target_text):
                     findings.append(

@@ -279,6 +279,116 @@ resource "aws_lb_listener" "https_tls13_only" {
 }
 """
 
+AWS_CLOUDFRONT_TLS13_POLICY_TF = """# Plan B [P0.1 / Wave B1] — Terraform AWS CloudFront Hardened TLS 1.3_2025 + Validated ACM P-384 (us-east-1)
+# Complies with NSA PP-26-4956 Action 2 (TLS 1.3-only) & Google Chrome 164 (Mar 15, 2027 P-256 CA cutoff).
+# Note: AWS CloudFront requires ACM certificates to be provisioned in `us-east-1` (`provider = aws.us_east_1`).
+
+resource "aws_acm_certificate" "cloudfront_p384" {
+  provider          = aws.us_east_1
+  domain_name       = "cdn.example.com"
+  validation_method = "DNS"
+  key_algorithm     = "EC_secp384r1"
+
+  lifecycle {
+    create_before_destroy = true
+  }
+}
+
+resource "aws_acm_certificate_validation" "cloudfront_p384" {
+  provider                = aws.us_east_1
+  certificate_arn         = aws_acm_certificate.cloudfront_p384.arn
+  validation_record_fqdns = [for record in aws_route53_record.cloudfront_p384_validation : record.fqdn]
+}
+
+resource "aws_cloudfront_response_headers_policy" "planb_hsts" {
+  name = "planb-strict-hsts-policy"
+
+  security_headers_config {
+    strict_transport_security {
+      access_control_max_age_sec = 63072000
+      include_subdomains         = true
+      preload                    = true
+      override                   = true
+    }
+  }
+}
+
+resource "aws_cloudfront_distribution" "planb_tls13_cdn" {
+  enabled         = true
+  is_ipv6_enabled = true
+  aliases         = ["cdn.example.com"]
+
+  origin {
+    domain_name = "origin.example.com"
+    origin_id   = "planb-tls13-origin"
+
+    custom_origin_config {
+      http_port              = 80
+      https_port             = 443
+      origin_protocol_policy = "https-only"
+      # AWS CloudFront OriginSslProtocols API enum accepts at most "TLSv1.2"; CloudFront automatically
+      # negotiates TLS 1.3 when the origin enforces TLS 1.3 minimum (e.g. openssl35_rfc10024_hybrid.cnf / ALB TLS 1.3).
+      origin_ssl_protocols   = ["TLSv1.2"]
+    }
+  }
+
+  default_cache_behavior {
+    target_origin_id           = "planb-tls13-origin"
+    viewer_protocol_policy     = "redirect-to-https"
+    allowed_methods            = ["GET", "HEAD"]
+    cached_methods             = ["GET", "HEAD"]
+    response_headers_policy_id = aws_cloudfront_response_headers_policy.planb_hsts.id
+    cache_policy_id            = "658327ea-f89d-4fab-a63d-7e88639e58f6"
+  }
+
+  restrictions {
+    geo_restriction {
+      restriction_type = "none"
+    }
+  }
+
+  viewer_certificate {
+    acm_certificate_arn      = aws_acm_certificate_validation.cloudfront_p384.certificate_arn
+    ssl_support_method       = "sni-only"
+    minimum_protocol_version = "TLSv1.3_2025"
+  }
+}
+"""
+
+OPENSSL35_RFC10024_HYBRID_CNF = """# Plan B [P0.1 / Wave B1] — OpenSSL 3.5+ System-Wide RFC 10024 PQ/T Hybrid + CNSA 2.0 Interim Drop-In
+# Deploy via `OPENSSL_CONF=/etc/ssl/openssl35_rfc10024_hybrid.cnf` or include from `/etc/ssl/openssl.cnf`.
+# Enforces TLS 1.3 minimum, AES-256-GCM/ChaCha20-Poly1305 AEAD, RFC 10024 ML-KEM hybrids + P-384/P-521,
+# and disables TLS session tickets to preserve forward secrecy.
+
+openssl_conf = openssl_init
+
+[openssl_init]
+providers = provider_sect
+ssl_conf  = ssl_sect
+
+[provider_sect]
+default = default_sect
+
+[default_sect]
+activate = 1
+
+[ssl_sect]
+system_default = system_default_sect
+
+[system_default_sect]
+MinProtocol  = TLSv1.3
+MaxProtocol  = TLSv1.3
+# Defense-in-depth CipherString in case a caller explicitly overrides MinProtocol
+CipherString = @SECLEVEL=3:ECDHE+AESGCM:ECDHE+CHACHA20:!aNULL:!eNULL
+Ciphersuites = TLS_AES_256_GCM_SHA384:TLS_CHACHA20_POLY1305_SHA256
+# Leading `?` makes ML-KEM hybrid groups optional if unavailable (e.g., FIPS provider / OpenSSL 3.2-3.4),
+# preventing OpenSSL from failing open to default P-256/X25519 groups while always enforcing secp384r1/secp521r1.
+Groups       = ?X25519MLKEM768:?SecP384r1MLKEM1024:secp384r1:secp521r1
+SignatureAlgorithms = ecdsa_secp384r1_sha384:ecdsa_secp521r1_sha512:rsa_pss_rsae_sha384:rsa_pss_rsae_sha512:rsa_pss_pss_sha384:rsa_pss_pss_sha512
+# `-SessionTicket` MUST precede server-only `ServerPreference` so TLS client contexts also disable tickets!
+Options      = -SessionTicket,ServerPreference
+"""
+
 # ---------------------------------------------------------------------------
 # Workstream B2 [P0]: EIP-2537 BLS12-381 (gnark) & Hash-Based STARK Adapter
 # ---------------------------------------------------------------------------
@@ -813,6 +923,8 @@ def generate_industry_plan_b_kit(out_dir: Path) -> Dict[str, Any]:
         "b1_webpki_proxies/k8s_ingress_p384_tls13.yaml": K8S_INGRESS_P384_TLS13_YAML,
         "b1_webpki_proxies/traefik_p384_tls13.yaml": TRAEFIK_P384_TLS13_YAML,
         "b1_webpki_proxies/aws_alb_tls13_pq_policy.tf": AWS_ALB_TLS13_PQ_POLICY_TF,
+        "b1_webpki_proxies/aws_cloudfront_tls13_policy.tf": AWS_CLOUDFRONT_TLS13_POLICY_TF,
+        "b1_webpki_proxies/openssl35_rfc10024_hybrid.cnf": OPENSSL35_RFC10024_HYBRID_CNF,
         "b2_bn254_zk/gnark_bls12_381_migration.go": GNARK_BLS12_381_MIGRATION_GO,
         "b2_bn254_zk/StarkBridgeSettlementAdapter.sol": STARK_VERIFIER_BRIDGE_ADAPTER_SOL,
         "b3_vpn_ipsec/libreswan_rfc8784_ppk.conf": LIBRESWAN_RFC8784_PPK_CONF,
@@ -833,11 +945,17 @@ def generate_industry_plan_b_kit(out_dir: Path) -> Dict[str, Any]:
         written.append(rel)
 
     manifest = {
-        "kit_version": "1.1.0-industry-plan-b",
+        "kit_version": "1.5.0-planb-wave-b1",
         "scope": "Plan B General Industry Quick-Win Non-PQC & Hybrid Protection Suite (Workstreams B1-B5)",
         "epistemic_basis": "OFFICIAL_POLICY (Chrome 164 Mar 15 2027, NSA PP-26-4956, NIST IR 8547, RFC 8784, RFC 10024, EIP-2537)",
         "workstreams": {
-            "B1_P0_WebPKI_Proxies": ["Caddy", "HAProxy", "Envoy", "Apache HTTPD", "Kubernetes ingress-nginx ConfigMap + cert-manager", "Traefik v3", "AWS ALB Terraform TLS 1.3 + ACM P-384"],
+            "B1_P0_WebPKI_Proxies": [
+                "Caddy", "HAProxy", "Envoy", "Apache HTTPD",
+                "Kubernetes ingress-nginx ConfigMap + cert-manager",
+                "Traefik v3", "AWS ALB Terraform TLS 1.3 + ACM P-384",
+                "AWS CloudFront Terraform TLSv1.3_2025 + ACM P-384",
+                "OpenSSL 3.5+ RFC 10024 PQ/T Hybrid System Config",
+            ],
             "B2_P0_BN254_ZK": ["gnark BLS12-381 EIP-2537", "Hash-Based STARK Settlement Adapter"],
             "B3_P1_VPN_IPsec": ["Libreswan RFC 8784 Mandatory PPK", "WireGuard Coordinated PSK Rotator"],
             "B4_P1_SSH_JWT_SupplyChain": ["Python HS384/HS512/ES384 Guard", "Node.js HS384/HS512/ES384 Guard", "step-ssh P-384 CA", "Cosign Fail-Closed Dual-Sign Workflow"],
@@ -872,12 +990,17 @@ _AWS_ALB_SSL_POLICY_RE = re.compile(
     r"^(\s*ssl_policy\s*=\s*)(['\"])(ELBSecurityPolicy-(?:201[1-6]-\d{2}|FS-2018-06|(?:TLS|FS)-1-[012]-[A-Za-z0-9-]+|TLS13-1-[012]-[A-Za-z0-9-]+))(\2,?\s*)$",
     re.IGNORECASE,
 )
+_AWS_CLOUDFRONT_MIN_PROTO_RE = re.compile(
+    r"^(\s*minimum_protocol_version\s*=\s*)(['\"])(SSLv3|TLSv1(?:_\d{4})?|TLSv1\.[012]_\d{4})(\2,?\s*)$",
+    re.IGNORECASE,
+)
 
 # Complete 100% coverage of CONFIG_AUDIT_RULES (tls_pki_auditor) + BN254 rules (bn254_migration)
 _RULE_TO_WORKSTREAM: Dict[str, Tuple[str, str, str]] = {
-    # B1 [P0] WebPKI / TLS / Curves
+    # B1 [P0] WebPKI / TLS / Curves / Forbidden Symmetric
     "chrome164-p256-ca-distrust": ("B1", "P0", "Re-chain CA/intermediate to P-384 (Let's Encrypt E5/E6 or step-ca P-384) before Mar 15, 2027"),
-    "tls-legacy-protocol": ("B1", "P0", "Enforce TLSv1.3 minimum using B1 proxy template (nginx/Caddy/HAProxy/Envoy/Apache/K8s)"),
+    "tls-legacy-protocol": ("B1", "P0", "Enforce TLSv1.3 minimum using B1 proxy/CDN template (nginx/Caddy/HAProxy/Envoy/Apache/K8s/Traefik/AWS ALB/CloudFront/OpenSSL 3.5+)"),
+    "crypto-forbidden-symmetric-cipher": ("B1", "P0", "Eliminate AES-ECB/3DES/RC4 immediately; enforce AES-256-GCM AEAD on TLS 1.3"),
     "ecc-p256-standalone": ("B1", "P0", "Upgrade key exchange to X25519MLKEM768:secp384r1 and leaf/CA certs to P-384"),
     "ecc-binary-or-legacy-curve": ("B1", "P0", "Remove P-192/P-224/K-233/B-233 immediately; migrate to P-384/RFC 10024"),
     "ecc-25519-standalone": ("B1", "P0", "Upgrade standalone Curve25519/Ed25519 to RFC 10024 X25519MLKEM768 or WireGuard 256-bit PSK"),
@@ -925,6 +1048,10 @@ def _split_line_and_comment(raw_line: str) -> Tuple[str, str, str]:
                 return body[:i], body[i:], eol
             if ch == "/" and i + 1 < len(body) and body[i + 1] == "/" and (i == 0 or body[i - 1] != ":"):
                 return body[:i], body[i:], eol
+            if ch == "/" and i + 1 < len(body) and body[i + 1] == "*":
+                end_idx = body.find("*/", i + 2)
+                if end_idx != -1 and not body[end_idx + 2 :].strip():
+                    return body[:i], body[i:], eol
     return body, "", eol
 
 
@@ -1021,12 +1148,19 @@ def _rewrite_config_line_safely(raw_line: str) -> Tuple[str, List[str]]:
         updated = f"{m.group(1)}{m.group(2)}{target_policy}{m.group(4)}"
         notes.append(f"Upgrade AWS ALB ssl_policy to TLS 1.3-only ({target_policy})")
 
+    # 9. Terraform AWS CloudFront minimum_protocol_version: SSLv3/TLSv1..TLSv1.2_2021 -> TLSv1.3_2025
+    m = _AWS_CLOUDFRONT_MIN_PROTO_RE.match(updated)
+    if m:
+        updated = f"{m.group(1)}{m.group(2)}TLSv1.3_2025{m.group(4)}"
+        notes.append("Upgrade AWS CloudFront minimum_protocol_version to TLSv1.3_2025 (NSA PP-26-4956 Action 2)")
+
     return f"{updated}{trail_ws}{comment}{eol}", notes
 
 
 _RULE_TO_STANDARD_FALLBACK: Dict[str, str] = {
     "chrome164-p256-ca-distrust": "p-256",
     "tls-legacy-protocol": "tlsv1.2",
+    "crypto-forbidden-symmetric-cipher": "aes-256-ecb",
     "ecc-p256-standalone": "p-256",
     "ecc-binary-or-legacy-curve": "p-192",
     "ecc-25519-standalone": "x25519",

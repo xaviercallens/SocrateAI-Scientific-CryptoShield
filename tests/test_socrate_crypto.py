@@ -1497,9 +1497,11 @@ class TestIndustryPlanBSolution(unittest.TestCase):
         with tempfile.TemporaryDirectory() as td:
             out = Path(td) / "plan_b"
             manifest = generate_industry_plan_b_kit(out)
-            self.assertEqual(manifest["file_count"], 15)
+            self.assertEqual(manifest["file_count"], 17)
             self.assertTrue((out / "b1_webpki_proxies/traefik_p384_tls13.yaml").is_file())
             self.assertTrue((out / "b1_webpki_proxies/aws_alb_tls13_pq_policy.tf").is_file())
+            self.assertTrue((out / "b1_webpki_proxies/aws_cloudfront_tls13_policy.tf").is_file())
+            self.assertTrue((out / "b1_webpki_proxies/openssl35_rfc10024_hybrid.cnf").is_file())
 
             # L1: Plan B kit passes SocrateAI's OWN config & BN254 self-audit cleanly!
             # (Only expected interim finding is ecc-bls12-381-pairing inside the explicit BLS12-381 EIP-2537 migration template.)
@@ -2592,6 +2594,264 @@ class TestCrowdShieldAndJepaSec(unittest.TestCase):
                 srv.shutdown()
                 srv.server_close()
                 th.join(timeout=3)
+
+
+class TestPlanBWaveB1EmergencyAndBenchmarks(unittest.TestCase):
+    """Verify Wave B1 Emergency CloudFront/OpenSSL 3.5+ patches, forbidden symmetric detection, benchmarks & PDF."""
+
+    def test_cloudfront_legacy_tls_detection_and_safe_dry_run_rewrite(self) -> None:
+        from socrate_crypto.industry_plan_b import generate_industry_remediation_plan
+        from socrate_crypto.standard_matcher import match_standard_algorithm
+        from socrate_crypto.tls_pki_auditor import audit_config_directory
+
+        with tempfile.TemporaryDirectory() as td:
+            d = Path(td)
+            (d / "cloudfront_legacy.tf").write_text(
+                'resource "aws_cloudfront_distribution" "cdn" {\n'
+                '  viewer_certificate {\n'
+                '    minimum_protocol_version = "TLSv1.2_2021" // keep inline comment\n'
+                '  }\n'
+                '}\n',
+                encoding="utf-8",
+            )
+            # H5 + M4: TLSv1.2_2025 + HCL inline /* ... */ comment MUST detect & rewrite cleanly!
+            (d / "cloudfront_2025.tf").write_text(
+                'resource "aws_cloudfront_distribution" "cdn25" {\n'
+                '  viewer_certificate {\n'
+                '    minimum_protocol_version = "TLSv1.2_2025" /* legacy 2025 */\n'
+                '  }\n'
+                '}\n',
+                encoding="utf-8",
+            )
+            # H2: origin_ssl_protocols = ["TLSv1.2"] is CloudFront's max valid API enum -> 0 findings;
+            # but adding TLSv1.1/SSLv3 in origin_ssl_protocols MUST still be flagged!
+            (d / "cloudfront_clean.tf").write_text(
+                'resource "aws_cloudfront_distribution" "clean" {\n'
+                '  origin {\n'
+                '    custom_origin_config {\n'
+                '      origin_ssl_protocols = ["TLSv1.2"]\n'
+                '    }\n'
+                '  }\n'
+                '  viewer_certificate {\n'
+                '    minimum_protocol_version = "TLSv1.3_2025"\n'
+                '  }\n'
+                '}\n',
+                encoding="utf-8",
+            )
+            rep = audit_config_directory(d)
+            cf_hits = [f for f in rep["findings"] if f["rule_id"] == "tls-legacy-protocol"]
+            self.assertEqual(len(cf_hits), 2, f"Expected exactly 2 legacy CloudFront hits, got {cf_hits}")
+            hit_locs = {f["location"].split(":")[0] for f in cf_hits}
+            self.assertEqual(hit_locs, {"cloudfront_legacy.tf", "cloudfront_2025.tf"})
+
+            # H5: StandardMatcher recognizes TLSv1.2_2025
+            self.assertEqual(match_standard_algorithm("TLSv1.2_2025")["canonical_name"], "TLS-LEGACY-1.0-1.2")
+
+            plan = generate_industry_remediation_plan(d)
+            self.assertEqual(plan["dry_run_patch_diffs_count"], 2)
+            all_diffs = "\n".join(x["unified_diff"] for x in plan["dry_run_patch_diffs"])
+            self.assertIn('minimum_protocol_version = "TLSv1.3_2025" // keep inline comment', all_diffs)
+            self.assertIn('minimum_protocol_version = "TLSv1.3_2025" /* legacy 2025 */', all_diffs)
+            # Strictly read-only dry-run: original files untouched
+            self.assertIn("TLSv1.2_2021", (d / "cloudfront_legacy.tf").read_text(encoding="utf-8"))
+            self.assertIn("TLSv1.2_2025", (d / "cloudfront_2025.tf").read_text(encoding="utf-8"))
+
+    def test_forbidden_symmetric_cipher_detection_and_comment_isolation(self) -> None:
+        from socrate_crypto.industry_plan_b import generate_industry_remediation_plan
+        from socrate_crypto.tls_pki_auditor import audit_config_directory
+
+        with tempfile.TemporaryDirectory() as td:
+            d = Path(td)
+            # H4: Hardened negation lists (!3DES, !RC4, :-3DES, :-RC4) MUST NOT false-positive,
+            # while real-world C/OpenSSL/IANA/Java/Python encodings MUST all be detected!
+            (d / "hardened_negations.conf").write_text(
+                "ssl_ciphers HIGH:!aNULL:!MD5:!3DES:!RC4:!DES-EDE3;\n"
+                "CipherString = DEFAULT:-3DES:-RC4:-DES-CBC3-SHA\n",
+                encoding="utf-8",
+            )
+            (d / "legacy_sym.conf").write_text(
+                "# Never use AES-256-ECB or 3DES or RC4 in production\n"
+                "case_01 = AES-256-ECB\n"
+                "case_02 = DES-EDE3-CBC\n"
+                "case_03 = RC4-128\n"
+                "case_04 = EVP_aes_256_ecb()\n"
+                "case_05 = TLS_RSA_WITH_3DES_EDE_CBC_SHA\n"
+                "case_06 = TLS_RSA_WITH_RC4_128_SHA\n"
+                "case_07 = ECDHE-RSA-DES-CBC3-SHA\n"
+                "case_08 = AES/ECB/PKCS5Padding\n"
+                "case_09 = Cipher.MODE_ECB\n"
+                "case_10 = TRIPLE_DES\n"
+                "case_11 = ARC4\n",
+                encoding="utf-8",
+            )
+            rep = audit_config_directory(d)
+            neg_hits = [f for f in rep["findings"] if "hardened_negations.conf" in f["location"]]
+            self.assertEqual(neg_hits, [], f"False positives on hardened !3DES/:-RC4 exclusions: {neg_hits}")
+
+            sym_hits = [f for f in rep["findings"] if f["rule_id"] == "crypto-forbidden-symmetric-cipher"]
+            self.assertEqual(len(sym_hits), 11, f"Expected 11 forbidden symmetric hits, got {len(sym_hits)}: {sym_hits}")
+            self.assertTrue(all(f["severity"] == "CRITICAL" for f in sym_hits))
+
+            plan = generate_industry_remediation_plan(d)
+            matched_names = {m["canonical_name"] for m in plan["standard_algorithm_matches"]}
+            self.assertIn("AES-ECB-FORBIDDEN", matched_names)
+            self.assertIn("RSA-1024-3DES-RC4-LEGACY", matched_names)
+            self.assertGreaterEqual(plan["p0_findings"], 11)
+
+    def test_openssl35_template_client_server_no_ticket_and_fail_closed_groups(self) -> None:
+        # H3 + M3: Verify openssl35_rfc10024_hybrid.cnf disables OP_NO_TICKET on BOTH client & server!
+        cnf_path = ROOT / "patches/industry_plan_b/b1_webpki_proxies/openssl35_rfc10024_hybrid.cnf"
+        cnf_text = cnf_path.read_text(encoding="utf-8")
+        self.assertIn("Options      = -SessionTicket,ServerPreference", cnf_text)
+        self.assertIn("?X25519MLKEM768:?SecP384r1MLKEM1024:secp384r1:secp521r1", cnf_text)
+        self.assertIn("rsa_pss_pss_sha384", cnf_text)
+        self.assertIn("CipherString = @SECLEVEL=3", cnf_text)
+
+        env = dict(__import__("os").environ, OPENSSL_CONF=str(cnf_path))
+        proc = subprocess.run(
+            [
+                sys.executable, "-c",
+                "import ssl; "
+                "c = ssl.SSLContext(ssl.PROTOCOL_TLS_CLIENT); "
+                "s = ssl.SSLContext(ssl.PROTOCOL_TLS_SERVER); "
+                "print(bool(c.options & ssl.OP_NO_TICKET), bool(s.options & ssl.OP_NO_TICKET))",
+            ],
+            env=env,
+            capture_output=True,
+            text=True,
+            check=True,
+        )
+        self.assertEqual(proc.stdout.strip(), "True True")
+
+    def test_local_benchmark_harness_and_crypto_pdf_generator(self) -> None:
+        import hashlib
+        import importlib.util
+
+        # Load helper modules directly to test C1, C2, H1, H6, M1, M2 security invariants!
+        spec_b = importlib.util.spec_from_file_location("bench_mod", ROOT / "scripts/benchmark_wave_spot_vm.py")
+        bench_mod = importlib.util.module_from_spec(spec_b)
+        spec_b.loader.exec_module(bench_mod)  # type: ignore[union-attr]
+
+        spec_p = importlib.util.spec_from_file_location("pdf_mod", ROOT / "scripts/generate_crypto_wave_pdf.py")
+        pdf_mod = importlib.util.module_from_spec(spec_p)
+        spec_p.loader.exec_module(pdf_mod)  # type: ignore[union-attr]
+
+        # H6 + L2-M1: Reject cloud metadata SSRF, CGNAT 100.64/10, IPv6, private LAN, and gcloud flag injection
+        for bad_ip in ("169.254.169.254", "100.64.0.1", "0.0.0.0", "10.0.0.1", "224.0.0.1", "::1", "2001:db8::1"):
+            with self.assertRaises(ValueError):
+                bench_mod._validate_target_ip(bad_ip)
+        self.assertEqual(bench_mod._validate_target_ip("127.0.0.1"), "127.0.0.1")
+        with self.assertRaises(ValueError):
+            bench_mod._validate_gcp_identifiers("--ssh-flag=-oProxyCommand=id", "us-central1-a", "valid-proj-123")
+
+        # L2-M1: Invalid --spot-vm-ip exits 2 immediately (before running local benchmarks)
+        bad_ip_cli = subprocess.run(
+            [sys.executable, str(ROOT / "scripts/benchmark_wave_spot_vm.py"), "--spot-vm-ip", "100.64.0.1"],
+            capture_output=True, text=True,
+        )
+        self.assertEqual(bad_ip_cli.returncode, 2)
+
+        # M1: Reject out-of-range --samples / --burst-size
+        bad_cli = subprocess.run(
+            [sys.executable, str(ROOT / "scripts/benchmark_wave_spot_vm.py"), "--local-only", "--samples", "0"],
+            capture_output=True, text=True,
+        )
+        self.assertEqual(bad_cli.returncode, 2)
+
+        with tempfile.TemporaryDirectory() as td:
+            d = Path(td)
+            bench_json = d / "bench.json"
+            out_pdf = d / "Wave_B1_Test_Report.pdf"
+
+            proc_b = subprocess.run(
+                [
+                    sys.executable,
+                    str(ROOT / "scripts/benchmark_wave_spot_vm.py"),
+                    "--wave", "Wave-B1-UnitTest",
+                    "--local-only",
+                    "--local-iters", "40",
+                    "--out", str(bench_json),
+                ],
+                capture_output=True,
+                text=True,
+                check=True,
+                timeout=120,
+            )
+            self.assertIn("Benchmark artifact written", proc_b.stdout)
+            data = json.loads(bench_json.read_text(encoding="utf-8"))
+            self.assertTrue(bench_mod.verify_sealed_report(data))
+            claimed_sha = data["integrity_sha256"]
+            body = {k: v for k, v in data.items() if k != "integrity_sha256"}
+            recomputed = hashlib.sha256(
+                json.dumps(body, sort_keys=True, separators=(",", ":")).encode("utf-8")
+            ).hexdigest()
+            self.assertEqual(claimed_sha, recomputed)
+            self.assertEqual(data["local_benchmarks"]["standard_matcher"]["catalog_profiles"], 42)
+            self.assertGreaterEqual(data["local_benchmarks"]["plan_b_wave_b1_dry_run_audit"]["p0_findings"], 5)
+
+            # H1: Tampered benchmark JSON MUST fail closed (exit 1) in generate_crypto_wave_pdf.py!
+            tampered = json.loads(bench_json.read_text(encoding="utf-8"))
+            tampered["wave"] = "TAMPERED"
+            tampered_json = d / "tampered.json"
+            tampered_json.write_text(json.dumps(tampered), encoding="utf-8")
+            proc_tamp = subprocess.run(
+                [
+                    sys.executable, str(ROOT / "scripts/generate_crypto_wave_pdf.py"),
+                    "--benchmark-json", str(tampered_json),
+                    "--out-pdf", str(d / "tampered.pdf"),
+                ],
+                capture_output=True, text=True,
+            )
+            self.assertEqual(proc_tamp.returncode, 1)
+
+            # M2: Reject non-.pdf output extension & sanitize CSS newlines
+            self.assertNotIn("\n", pdf_mod._css_safe("v1\n} body { color:red }"))
+            proc_bad_ext = subprocess.run(
+                [
+                    sys.executable, str(ROOT / "scripts/generate_crypto_wave_pdf.py"),
+                    "--benchmark-json", str(bench_json),
+                    "--out-pdf", str(d / "report.html"),
+                ],
+                capture_output=True, text=True,
+            )
+            self.assertEqual(proc_bad_ext.returncode, 2)
+
+            # Valid PDF generation + C2 real Lean 4 module names & honest local-only KPIs
+            proc_p = subprocess.run(
+                [
+                    sys.executable,
+                    str(ROOT / "scripts/generate_crypto_wave_pdf.py"),
+                    "--benchmark-json", str(bench_json),
+                    "--wave-code", "Wave-B1-UnitTest",
+                    "--out-pdf", str(out_pdf),
+                ],
+                capture_output=True,
+                text=True,
+                check=True,
+                timeout=90,
+            )
+            pdf_meta = json.loads(proc_p.stdout)
+            self.assertTrue(out_pdf.is_file())
+            self.assertTrue(out_pdf.read_bytes().startswith(b"%PDF-"))
+            self.assertGreater(out_pdf.stat().st_size, 15_000)
+            self.assertGreaterEqual(pdf_meta["pages"] or 0, 2)
+
+            html_txt = out_pdf.with_suffix(".html").read_text(encoding="utf-8")
+            self.assertIn("ChevignardLegendre.lean", html_txt)
+            self.assertIn("GolayLeechReconciliation.lean", html_txt)
+            self.assertNotIn("RunuxPolicyProof.lean", html_txt)
+            self.assertIn("N/A (local-only)", html_txt)
+            # L2-H1: Comments stripped -> 0 sorry & green badge-pass for Lean 4 proofs!
+            self.assertIn("theorems, 0 sorry)", html_txt)
+            self.assertIn("0 sorry / 0 Classical.choice", html_txt)
+            self.assertNotIn("axiom check needed", html_txt)
+
+            # C1: Adversarial filename with PostScript metacharacters MUST NOT execute PS code!
+            evil_pdf = d / "foo) pop 999999 = quit (bar.pdf"
+            evil_pdf.write_bytes(out_pdf.read_bytes())
+            evil_pages = pdf_mod._count_pdf_pages(evil_pdf)
+            self.assertNotEqual(evil_pages, 999999)
+            self.assertEqual(evil_pages, pdf_meta["pages"])
 
 
 class TestSkillSelftests(unittest.TestCase):
