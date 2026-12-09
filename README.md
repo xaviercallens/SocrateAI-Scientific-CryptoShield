@@ -2,11 +2,14 @@
 
 **Turnkey Open-Source Intelligent Cryptographic Firewall Shield (Default-ON Hybrid PQC + Multi-Record TLS Reassembly + QUIC/ECH/0-RTT Blocks), Real-Time Risk Web GUI, Pinned ECDSA-P384 Signed Threat-Intel Feed, 43-Profile Standard Algorithm Matcher (incl. `AES-256-GCM-SIV`), 10-Scenario Adversarial Leak-Resilience Gate, Constructive Lean 4 Proofs (5 Proofs, 0 `sorry`), and Fail-Closed Mini-CIRG CI/CD Gate — Built for Cryptographers, SMEs/PMEs & Open-Source Projects.**
 
+[![CI](https://github.com/xaviercallens/SocrateAI-Scientific-CryptoShield/actions/workflows/cryptoshield-ci.yml/badge.svg?branch=main)](https://github.com/xaviercallens/SocrateAI-Scientific-CryptoShield/actions/workflows/cryptoshield-ci.yml)
 [![License: MIT](https://img.shields.io/badge/License-MIT-blue.svg)](LICENSE)
-[![Lean 4.36.0](https://img.shields.io/badge/Lean_4.36.0-5_Constructive_Proofs_(0_sorry)-brightgreen.svg)](#5-five-constructive-lean-4360-formal-proofs-0-sorryax-0-classicalchoice)
-[![Rust Zero-Unsafe](https://img.shields.io/badge/Rust-no__std_%7C_0_unsafe_%7C_1.12_MB_RSS-orange.svg)](#6-live-real-world-validation-local-host--low-cost-gcp-e2-micro-spot-vm)
-[![Leak-Shield Gate](https://img.shields.io/badge/10--Scenario_Leak_Gate-10%2F10_PASS_(4--Loop_Red--Team_APPROVED)-success.svg)](#3b-10-scenario-adversarial-leak-resilience-shield-v160-leak-shield)
-[![Release](https://img.shields.io/badge/Release-v2.0.0-blueviolet.svg)](RELEASE_NOTES_v2.0.0.md)
+[![Lean 4.36.0](https://img.shields.io/badge/Lean_4.36.0_(pinned)-5_Constructive_Proofs_(0_sorry)-brightgreen.svg)](#5-five-constructive-lean-4360-formal-proofs-0-sorryax-0-classicalchoice)
+[![Rust Zero-Unsafe](https://img.shields.io/badge/Rust-no__std_%7C_0_unsafe-orange.svg)](#6-live-real-world-validation-local-host--low-cost-gcp-e2-micro-spot-vm)
+[![Leak-Shield Gate](https://img.shields.io/badge/10--Scenario_Leak_Gate-10%2F10_(checked_in_CI)-success.svg)](#3b-10-scenario-adversarial-leak-resilience-shield-v160-leak-shield)
+[![Release](https://img.shields.io/badge/Release-v2.0.2-blueviolet.svg)](RELEASE_NOTES_v2.0.2.md)
+
+> **What the CI badge covers:** every push/PR re-runs the Lean 4 proof check (toolchain pinned in [`lean-toolchain`](lean-toolchain)), the Python/Lean/Rust test suite, `cargo test`, the local firewall validation, the 10-scenario leak gate, the signed threat-feed check and the Mini-CIRG gate ([workflow](.github/workflows/cryptoshield-ci.yml)). Figures labelled *one-off measurement* below (e.g. the GCP Spot VM results) were recorded once and are **not** re-measured by CI.
 [![Red-Alert Review](https://img.shields.io/badge/Community-Call_to_Reproduce_%26_Red--Alert_Review-red.svg)](#8-call-to-community-reproduce-improve--red-alert-team-review)
 
 ---
@@ -18,7 +21,7 @@ Small businesses (PMEs/startups) and open-source maintainers rarely have a dedic
 - **Evolving AI & Math Discoveries:** Peer-reviewed advances (`ePrint 2026/280` 1,193 logical qubits on P-256, `arXiv:2603.28846` 480k physical qubits on `secp256k1`, `ePrint 2026/2831` `95.4`-bit classical STNFS on `BN254`) continuously shift cryptographic risk.
 - **Leaks & Wire Attacks:** Hardcoded private keys, JWT `alg: none`, `ssh-rsa`, `AES-ECB`, TLS downgrade sprays, and pipelined multi-record smuggling hit small teams first.
 
-**SocrateAI CryptoShield** drops in front of any existing application **without rewriting your app or terminating TLS** (`1.12 MB` RAM), gives you a **zero-dependency bilingual (FR/EN) Web Dashboard** to see alerts and fix risks in minutes, and stays **continuously updatable** through cryptographically verified **Threat-Intelligence Feeds** as new leaks, AI discoveries, and attacks emerge.
+**SocrateAI CryptoShield** drops in front of any existing application **without rewriting your app or terminating TLS** (`1.12 MB` RSS in a one-off measurement on a GCP `e2-micro` VM), gives you a **zero-dependency bilingual (FR/EN) Web Dashboard** to see alerts and fix risks in minutes, and stays **continuously updatable** through cryptographically verified **Threat-Intelligence Feeds** as new leaks, AI discoveries, and attacks emerge.
 
 ```mermaid
 flowchart LR
@@ -46,7 +49,7 @@ Choose the deployment path that fits your team — **no enterprise license, no v
 | :--- | :---: | :---: | :--- | :--- |
 | **1. Local Web GUI & Risk Console (Zero Dependencies)** | **1 min** | Python 3.11 stdlib only (`0` pip installs) | Bilingual FR/EN Web Dashboard at `http://127.0.0.1:8484`: Live Firewall Alerts, Read-Only Plan B Repo Scan + Dry-Run Diffs, 43-Profile Standard/OID Matcher (incl. `AES-256-GCM-SIV`), CycloneDX 1.6 CBOM Checker, and Pinned ECDSA-P384 Threat-Feed Updater | `bash deploy/shield_quickstart.sh --scan-dir /path/to/project` |
 | **2. Docker Compose Turnkey Stack (Firewall + Web GUI)** | **2 min** | ~50 MB RAM total (`read_only`, `cap_drop: ALL`, `ulimits: core=0`) | Default-ON Hybrid PQC `runux-crypto-fw` on `:8443/tcp` (TLS), `:8443/udp` (QUIC block), `:8500/udp` (IKEv2 PPK) + `cryptoshield-gui` dashboard locked to `127.0.0.1:8484` with mandatory Bearer token | [`sdk/docker/docker-compose.shield-gui.yml`](sdk/docker/docker-compose.shield-gui.yml) |
-| **3. Multi-Cloud 3-Minute First-Level Shield (GCP / AWS / K8s)** | **3 min** | ~\$2–\$6/mo (`e2-micro` Spot VM, `1.12–1.20 MB` RSS) or native AWS/K8s | Unified dry-run-by-default launcher for GCP Spot VM (`systemd 1.2 OK`), AWS ALB PQ TLS 1.3 + CloudFront `TLSv1.3_2025` Terraform, and Kubernetes `ingress-nginx` + `cert-manager` P-384 | [`deploy/cloud_quickstart.sh`](deploy/cloud_quickstart.sh) |
+| **3. Multi-Cloud 3-Minute First-Level Shield (GCP / AWS / K8s)** | **3 min** | ~\$2–\$6/mo (`e2-micro` Spot VM; `1.12–1.20 MB` RSS, one-off measurement) or native AWS/K8s | Unified dry-run-by-default launcher for GCP Spot VM (`systemd 1.2 OK`), AWS ALB PQ TLS 1.3 + CloudFront `TLSv1.3_2025` Terraform, and Kubernetes `ingress-nginx` + `cert-manager` P-384 | [`deploy/cloud_quickstart.sh`](deploy/cloud_quickstart.sh) |
 | **4. GitHub Actions Fail-Closed CI Gate (SARIF 2.1.0)** | **2 min** | Free (GitHub Actions) | Blocks PRs introducing P-256 CAs, weak TLS/IKE, hardcoded keys, or BN254 precompiles; self-checks with 5 `AutoevolveAI` negative controls | [`sdk/github-action/cryptoshield-gate-template.yml`](sdk/github-action/cryptoshield-gate-template.yml) |
 | **5. Embed `#![no_std]` Rust Crate Directly** | **5 min** | Zero `unsafe`, zero heap | Drop-in TLS 1.3 (incl. HRR) & IKEv2/RFC 8784 PPK wire inspection inside any Rust proxy, service, or kernel | [`sdk/rust_embed_example/src/main.rs`](sdk/rust_embed_example/src/main.rs) |
 
@@ -70,7 +73,7 @@ bash deploy/cloud_quickstart.sh --target gcp
 bash deploy/cloud_quickstart.sh --target aws
 bash deploy/cloud_quickstart.sh --target k8s
 
-# Option D — 60-Second End-to-End Interactive CLI Showcase
+# Option D — 60-Second End-to-End Interactive CLI Showcase (needs the numpy extra: pip install -e ".[sim]")
 PYTHONPATH=src python3 examples/community_quickstart_demo.py
 ```
 
@@ -181,7 +184,7 @@ Following an adversarial Red-Team audit of all 10 major real-world cryptographic
 
 ## 5. Five Constructive Lean 4.36.0 Formal Proofs (`0 sorryAx`, `0 Classical.choice`)
 
-Every file kernel-checks cleanly under **Lean `v4.36.0`** with zero warnings and zero classical axioms (`56` constructive theorems total):
+Every file kernel-checks cleanly under **Lean `v4.36.0`** with zero warnings and zero classical axioms (`56` constructive theorems total). The toolchain is pinned in [`lean-toolchain`](lean-toolchain); CI installs exactly that version and re-checks all five files on every push and pull request:
 
 | File | Theorems | Cryptographic Role |
 | :--- | :---: | :--- |
@@ -192,12 +195,16 @@ Every file kernel-checks cleanly under **Lean `v4.36.0`** with zero warnings and
 | [`lean/MiniCirgGateSoundness.lean`](lean/MiniCirgGateSoundness.lean) | 14 | Fail-closed `GWAYA` release gate soundness, `AutoevolveAI` negative-control absorption, monotone `AMCP` fleet homomorphism, and Dudect $|t| > 4.5$ symmetry |
 
 ```bash
+# Run from the repository root so elan selects the toolchain pinned in ./lean-toolchain
+# (elan downloads it on first use if it is not installed yet).
 for f in lean/*.lean; do lean "$f"; done
 ```
 
 ---
 
 ## 6. Live Real-World Validation (Local Host + Low-Cost GCP `e2-micro` Spot VM)
+
+> **One-off measurement.** The figures in this section (binary size, RSS, `systemd-analyze` score, 19/19 live scenarios) come from a single manual run on one GCP `e2-micro` Spot VM on 2026-12-08, documented in [`reports/gcp_live_validation_report.md`](reports/gcp_live_validation_report.md). They are not re-measured by CI; CI only re-runs the local part (`bash deploy/local_validate_firewall.sh`).
 
 `runux-crypto-fw` (`582 KB` zero-unsafe x86_64 ELF) was validated live over real TCP/UDP networks both locally (`bash deploy/local_validate_firewall.sh`) and on a low-cost **GCP `e2-micro` Spot VM** (`us-central1-a`, ~\$2–\$3/mo, `1.12 MB` RSS, `systemd-analyze security: 1.2 OK :-)`):
 
@@ -235,7 +242,10 @@ PYTHONPATH=src python3 -m socrate_crypto.cli gwaya-gate \
   --sarif-out cryptoshield.sarif \
   --cbom-out cryptoshield.cbom.json
 
-# 6. Full Verification Suite (65/65 Python/Lean/Rust Tests, Live Firewall, 9-Pillar Dress Rehearsal)
+# 6. Full Verification Suite (Python/Lean/Rust tests, live local firewall, dress rehearsal)
+#    Tests that need an absent tool (pinned Lean, cargo, Chromium/LibreOffice for PDFs, numpy) are
+#    skipped locally with the reason printed; CI sets CRYPTOSHIELD_REQUIRE_TOOLCHAINS=1 so none are skipped there.
+python3 -m pip install -e ".[sim]"     # numpy is only needed for the numerical simulations
 PYTHONPATH=src python3 -W error::SyntaxWarning -m unittest discover -s tests -v
 cargo test --manifest-path patches/wave3/runux_kernel/Cargo.toml
 cargo run  --manifest-path sdk/rust_embed_example/Cargo.toml

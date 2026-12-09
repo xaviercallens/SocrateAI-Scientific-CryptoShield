@@ -13,6 +13,6 @@ Every report, code comment, and agent output MUST explicitly distinguish three t
 3. **`HYPOTHETICAL_STRESS_TEST` / `CONFIDENTIAL_DISCLOSURE`**: Unreleased AI-assisted discoveries (Oct–Dec 2026) and unverified public complexity hypotheses (such as cube-root $O(2^{n/3})$ ECDLP sensitivity models). Never present speculative stress tests as proven breaks.
 
 ## Engineering & Verification Standards
-- Keep Python modules dependency-light (Python 3.11 stdlib + `numpy` + system `openssl`), deterministic, and covered by `python3 -m unittest discover -s tests -v`.
+- Keep Python modules dependency-light (Python 3.11 stdlib + system `openssl`; `numpy` only as the optional `sim` extra, imported lazily via `socrate_crypto._optional.require_numpy`), deterministic, and covered by `python3 -m unittest discover -s tests -v`.
 - Keep all skills under `.agents/skills/` strictly portable (no hardcoded host paths, valid YAML frontmatter, working relative links, and executable `--selftest` scripts).
 - Prefer read-only inspection and dry-run previews before modifying external configurations or certificate stores.
