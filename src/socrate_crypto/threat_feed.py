@@ -23,6 +23,7 @@ Security & Epistemic Guarantees (Fail-Closed):
 
 from __future__ import annotations
 
+import base64
 import hashlib
 import hmac
 import http.client
@@ -32,13 +33,23 @@ import os
 import socket
 import ssl
 import stat
+import subprocess
 import tempfile
 import urllib.parse
 from pathlib import Path
-from typing import Any, Dict, List, Optional, Tuple
+from typing import Any, Dict, List, Optional, Tuple, Union
+
+from .secure_mem import ZeroizingSecretBuf
 
 MAX_FEED_BYTES = 2 * 1024 * 1024  # 2 MiB safety cap
 MAX_FEED_ENTRIES = 500
+FEED_SIGNER_KEY_ID = "socrateai-feed-p384-2026"
+PINNED_FEED_PUBKEY_PEM = """-----BEGIN PUBLIC KEY-----
+MHYwEAYHKoZIzj0CAQYFK4EEACIDYgAEmOxXMoQhrEv0u5VHqAe+gXsjhN44Y5iB
+u0Jyl6qZFcL1jFXugTzYmnUYP8C8E29m/gGRRnGAv7ocEkx3gG9PRVZnziO0uXI/
+ydo22FsCWzyY6Umv/Mgt5VG15owTLInR
+-----END PUBLIC KEY-----
+"""
 
 _NAT64_WELL_KNOWN = ipaddress.IPv6Network("64:ff9b::/96")
 _NAT64_LOCAL = ipaddress.IPv6Network("64:ff9b:1::/48")
@@ -175,10 +186,19 @@ def atomic_write_json(dest_path: Path, doc: Any, *, mode: int = 0o644) -> None:
         raise
 
 
+_EXCLUDED_CANONICAL_FIELDS = frozenset({
+    "feed_sha256",
+    "feed_hmac_sha384",
+    "feed_sig_alg",
+    "feed_signature_b64",
+    "feed_signer_key_id",
+})
+
+
 def canonical_feed_bytes(feed_doc: Dict[str, Any]) -> bytes:
     """Serialize the signable body of a threat feed deterministically (excluding digest/signature fields)."""
     _assert_no_lone_surrogates(feed_doc)
-    body = {k: v for k, v in feed_doc.items() if k not in ("feed_sha256", "feed_hmac_sha384")}
+    body = {k: v for k, v in feed_doc.items() if k not in _EXCLUDED_CANONICAL_FIELDS}
     return json.dumps(
         body,
         sort_keys=True,
@@ -193,18 +213,165 @@ def compute_feed_sha256(feed_doc: Dict[str, Any]) -> str:
     return hashlib.sha256(canonical_feed_bytes(feed_doc)).hexdigest()
 
 
-def sign_feed_hmac_sha384(feed_doc: Dict[str, Any], secret_key: bytes) -> str:
+def sign_feed_hmac_sha384(
+    feed_doc: Dict[str, Any],
+    secret_key: Union[bytes, bytearray, ZeroizingSecretBuf],
+) -> str:
     """Compute HMAC-SHA384 hex tag over the canonical feed body (requires >= 32-byte key)."""
-    if not isinstance(secret_key, (bytes, bytearray)) or len(secret_key) < 32:
-        raise ValueError("HMAC-SHA384 feed signing key must be >= 32 bytes")
-    return hmac.new(bytes(secret_key), canonical_feed_bytes(feed_doc), hashlib.sha384).hexdigest()
+    tmp_buf: Optional[bytearray] = None
+    try:
+        if isinstance(secret_key, ZeroizingSecretBuf):
+            with secret_key.view() as mv:
+                tmp_buf = bytearray(mv)
+        elif isinstance(secret_key, (bytes, bytearray)):
+            tmp_buf = bytearray(secret_key)
+        else:
+            raise ValueError("HMAC-SHA384 feed signing key must be bytes, bytearray, or ZeroizingSecretBuf")
+        if len(tmp_buf) < 32:
+            raise ValueError("HMAC-SHA384 feed signing key must be >= 32 bytes")
+        return hmac.new(tmp_buf, canonical_feed_bytes(feed_doc), hashlib.sha384).hexdigest()
+    finally:
+        if tmp_buf is not None:
+            for i in range(len(tmp_buf)):
+                tmp_buf[i] = 0
 
 
-def seal_threat_feed(feed_doc: Dict[str, Any], hmac_key: Optional[bytes] = None) -> Dict[str, Any]:
+def _assert_p384_openssl_key(key_path: Path, *, is_public: bool) -> bool:
+    """Verify via OpenSSL that a PEM key is strictly ECDSA P-384 (secp384r1)."""
+    cmd = ["openssl", "pkey"]
+    if is_public:
+        cmd.append("-pubin")
+    cmd.extend(["-in", str(key_path), "-text", "-noout"])
+    proc = subprocess.run(cmd, capture_output=True, text=True, timeout=5)
+    if proc.returncode != 0:
+        return False
+    txt = proc.stdout
+    return ("ASN1 OID: secp384r1" in txt) or ("NIST CURVE: P-384" in txt)
+
+
+def canonical_asymmetric_sign_bytes(feed_doc: Dict[str, Any], *, sig_alg: str, key_id: str) -> bytes:
+    """Domain-separated signing preimage binding `feed_sig_alg`, `feed_signer_key_id`, and canonical body."""
+    if not isinstance(sig_alg, str) or not sig_alg or "|" in sig_alg:
+        raise ValueError("Invalid sig_alg for domain-separated signing")
+    if (
+        not isinstance(key_id, str)
+        or not key_id.strip()
+        or key_id != key_id.strip()
+        or len(key_id) > 128
+        or "|" in key_id
+        or any(ord(c) < 0x20 or ord(c) == 0x7F for c in key_id)
+    ):
+        raise ValueError("Invalid key_id for domain-separated signing")
+    domain = f"CRYPTOSHIELD-FEED-V1|{sig_alg}|{key_id}|".encode("utf-8")
+    return domain + canonical_feed_bytes(feed_doc)
+
+
+def sign_feed_ecdsa_p384(
+    feed_doc: Dict[str, Any],
+    private_key_pem: str,
+    key_id: str = FEED_SIGNER_KEY_ID,
+) -> Dict[str, str]:
+    """Sign domain-separated `(alg, key_id, canonical_feed_bytes)` with ECDSA P-384 + SHA-384 via OpenSSL."""
+    if not isinstance(feed_doc, dict):
+        raise ValueError("feed_doc must be a JSON object")
+    if not isinstance(private_key_pem, str) or "PRIVATE KEY" not in private_key_pem:
+        raise ValueError("private_key_pem must be a valid PEM private key string")
+    clean_kid = key_id.strip() if isinstance(key_id, str) else ""
+    sig_alg = "ECDSA-P384-SHA384"
+    payload = canonical_asymmetric_sign_bytes(feed_doc, sig_alg=sig_alg, key_id=clean_kid)
+    with tempfile.TemporaryDirectory(prefix="socrate_feed_sign_") as td:
+        priv_path = Path(td) / "signer_priv.pem"
+        priv_bytes = bytearray(private_key_pem, "utf-8")
+        try:
+            fd = os.open(str(priv_path), os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600)
+            with os.fdopen(fd, "wb") as fh:
+                fh.write(priv_bytes)
+                fh.flush()
+            if not _assert_p384_openssl_key(priv_path, is_public=False):
+                raise ValueError("Feed signing key MUST be ECDSA P-384 (secp384r1)")
+            proc = subprocess.run(
+                ["openssl", "dgst", "-sha384", "-sign", str(priv_path)],
+                input=payload,
+                capture_output=True,
+                timeout=5,
+                check=True,
+            )
+        finally:
+            for i in range(len(priv_bytes)):
+                priv_bytes[i] = 0
+            if priv_path.exists():
+                try:
+                    size = priv_path.stat().st_size
+                    priv_path.write_bytes(b"\x00" * size)
+                    priv_path.unlink()
+                except OSError:
+                    pass
+
+    sig_b64 = base64.b64encode(proc.stdout).decode("ascii")
+    return {
+        "feed_sig_alg": sig_alg,
+        "feed_signer_key_id": clean_kid,
+        "feed_signature_b64": sig_b64,
+    }
+
+
+def verify_feed_asymmetric_signature(feed_doc: Dict[str, Any], pinned_pubkey_pem: str) -> bool:
+    """Verify ECDSA-P384-SHA384 signature binding `feed_sig_alg`, `feed_signer_key_id`, and canonical body."""
+    if not isinstance(feed_doc, dict):
+        return False
+    if not isinstance(pinned_pubkey_pem, str) or "-----BEGIN PUBLIC KEY-----" not in pinned_pubkey_pem:
+        return False
+    sig_alg = feed_doc.get("feed_sig_alg")
+    if sig_alg != "ECDSA-P384-SHA384":
+        return False
+    key_id = feed_doc.get("feed_signer_key_id")
+    if not isinstance(key_id, str) or not key_id or key_id != key_id.strip() or len(key_id) > 128:
+        return False
+    if pinned_pubkey_pem.strip() == PINNED_FEED_PUBKEY_PEM.strip() and key_id != FEED_SIGNER_KEY_ID:
+        return False
+    sig_b64 = feed_doc.get("feed_signature_b64")
+    if not isinstance(sig_b64, str) or not sig_b64 or len(sig_b64) > 512 or any(ch.isspace() for ch in sig_b64):
+        return False
+    try:
+        sig_bytes = base64.b64decode(sig_b64, validate=True)
+    except Exception:
+        return False
+    if not (1 <= len(sig_bytes) <= 256):
+        return False
+
+    try:
+        payload = canonical_asymmetric_sign_bytes(feed_doc, sig_alg=sig_alg, key_id=key_id)
+    except ValueError:
+        return False
+
+    try:
+        with tempfile.TemporaryDirectory(prefix="socrate_feed_verify_") as td:
+            tdir = Path(td)
+            pub_path = tdir / "pinned_pub.pem"
+            sig_path = tdir / "feed.sig"
+            pub_path.write_text(pinned_pubkey_pem, encoding="utf-8")
+            sig_path.write_bytes(sig_bytes)
+            if not _assert_p384_openssl_key(pub_path, is_public=True):
+                return False
+            proc = subprocess.run(
+                ["openssl", "dgst", "-sha384", "-verify", str(pub_path), "-signature", str(sig_path)],
+                input=payload,
+                capture_output=True,
+                timeout=5,
+            )
+            return proc.returncode == 0 and b"Verified OK" in proc.stdout
+    except (OSError, ValueError, subprocess.SubprocessError):
+        return False
+
+
+def seal_threat_feed(
+    feed_doc: Dict[str, Any],
+    hmac_key: Optional[Union[bytes, bytearray, ZeroizingSecretBuf]] = None,
+) -> Dict[str, Any]:
     """Return a copy of `feed_doc` sealed with its canonical `feed_sha256` (and optional HMAC-SHA384)."""
     out = dict(feed_doc)
-    out.pop("feed_sha256", None)
-    out.pop("feed_hmac_sha384", None)
+    for field in _EXCLUDED_CANONICAL_FIELDS:
+        out.pop(field, None)
     out["feed_sha256"] = compute_feed_sha256(out)
     if hmac_key is not None:
         out["feed_hmac_sha384"] = sign_feed_hmac_sha384(out, hmac_key)
@@ -217,9 +384,11 @@ def verify_threat_feed(
     current_sequence: Optional[int] = None,
     current_sha256: Optional[str] = None,
     expected_feed_id: Optional[str] = None,
-    hmac_key: Optional[bytes] = None,
+    hmac_key: Optional[Union[bytes, bytearray, ZeroizingSecretBuf]] = None,
+    pinned_pubkey_pem: Optional[str] = None,
+    require_signed: bool = False,
 ) -> Dict[str, Any]:
-    """Fail-closed validation of schema, epistemic tags, canonical SHA-256, optional HMAC, feed_id & anti-rollback."""
+    """Fail-closed validation of schema, epistemic tags, canonical SHA-256, HMAC/ECDSA-P384 signatures, feed_id & anti-rollback."""
     if not isinstance(feed_doc, dict):
         raise ValueError("Threat feed must be a JSON object")
     _assert_no_lone_surrogates(feed_doc)
@@ -304,6 +473,22 @@ def verify_threat_feed(
             raise ValueError("Threat feed HMAC-SHA384 signature verification FAILED")
         hmac_verified = True
 
+    asymmetric_sig_verified = False
+    has_any_sig_field = any(
+        feed_doc.get(k) is not None for k in ("feed_signature_b64", "feed_sig_alg", "feed_signer_key_id")
+    )
+    effective_pubkey: Optional[str] = pinned_pubkey_pem
+    if effective_pubkey is None and hmac_key is None and (require_signed or has_any_sig_field):
+        effective_pubkey = PINNED_FEED_PUBKEY_PEM
+
+    if effective_pubkey is not None:
+        if not verify_feed_asymmetric_signature(feed_doc, effective_pubkey):
+            raise ValueError("Threat feed ECDSA-P384-SHA384 asymmetric signature verification FAILED")
+        asymmetric_sig_verified = True
+
+    if require_signed and not (hmac_verified or asymmetric_sig_verified):
+        raise ValueError("Threat feed signature required, but neither HMAC nor asymmetric signature was verified")
+
     return {
         "verified": True,
         "feed_id": feed_id,
@@ -312,18 +497,25 @@ def verify_threat_feed(
         "entry_count": len(entries),
         "feed_sha256": actual_sha,
         "hmac_verified": hmac_verified,
+        "asymmetric_sig_verified": asymmetric_sig_verified,
+        "signature_authenticated": bool(hmac_verified or asymmetric_sig_verified),
         "categories": {c: sum(1 for e in entries if e["category"] == c) for c in sorted(VALID_CATEGORIES)},
         "epistemic_tiers": {t: sum(1 for e in entries if e["epistemic_tier"] == t) for t in sorted(VALID_EPISTEMIC_TIERS)},
     }
 
 
+_DEFAULT_FEED_SIG_ALG = "ECDSA-P384-SHA384"
+_DEFAULT_FEED_SIGNER_KEY_ID = FEED_SIGNER_KEY_ID
+_DEFAULT_FEED_SIGNATURE_B64 = "MGYCMQC/9A3qaKqNk4qe2aR/IhExAdhur5Lr1Uu+//TURtwnkEH/BEMk5zPobYvDsLlBuDgCMQCe49S73AkSoEpzF5/hvuSoR1KWNYL8iLT+Y/vdDhaocB+EbtP6pQckAAv7B5ofhbM="
+
+
 def build_default_threat_feed() -> Dict[str, Any]:
-    """Return the built-in sealed v1.0 SocrateAI CryptoShield Community Threat-Intel Feed."""
+    """Return the built-in sealed & ECDSA-P384 signed v1.0 SocrateAI CryptoShield Community Threat-Intel Feed."""
     raw_feed: Dict[str, Any] = {
         "schema_version": "1.0",
         "feed_id": "socrateai-cryptoshield-community-feed",
-        "sequence_number": 2026120901,
-        "published_utc": "2026-12-09T07:05:00Z",
+        "sequence_number": 2026120902,
+        "published_utc": "2026-12-09T09:30:00Z",
         "publisher": "SocrateAI-Scientific-CryptoShield (Open Source)",
         "description": (
             "Continuously updatable cryptographic risk, leak, AI-cryptanalysis, and wire-attack feed "
@@ -481,15 +673,47 @@ def build_default_threat_feed() -> Dict[str, Any]:
                 "recommended_action": "Upgrade Traefik v3.4+/AWS ALB/Nginx/Caddy to TLS 1.3-only: use ELBSecurityPolicy-TLS13-1-3-FIPS-2023-04 for classical P-384 interim or ELBSecurityPolicy-TLS13-1-3-PQ-2025-09 for RFC 10024 PQ hybrid protection, and eliminate secp256k1 key reuse.",
                 "references": ["IACR ePrint 2026/1916 (Preprint)", "IETF RFC 10024", "NIST IR 8547"],
             },
+            {
+                "id": "CS-LEAK-2026-009",
+                "category": "LEAK_OR_BREACH",
+                "epistemic_tier": "OFFICIAL_POLICY",
+                "severity": "CRITICAL",
+                "plan_b_workstream": "B1",
+                "title": "HNDL Hybrid PQC Default & AES-256-GCM-SIV Snapshot Nonce-Reuse Safety",
+                "summary": "Classical-only TLS 1.3 key agreement exposes sessions to Harvest-Now-Decrypt-Later capture, while VM/container snapshot rollbacks on AES-256-GCM risk nonce reuse enabling universal GF(2^128) GHASH Forbidden Attacks.",
+                "affected_standards": ["AES-256-GCM", "AES-256-GCM-SIV", "RFC10024-X25519MLKEM768", "CNSA2-MLKEM1024-MLDSA87"],
+                "firewall_drop_reasons": ["ForbiddenLegacyGroup", "DisallowedGroupOrMissingAllowlist"],
+                "recommended_action": "Keep `runux-crypto-fw` hybrid PQC enforcement enabled (`require_hybrid_pqc: true`), adopt AES-256-GCM-SIV (RFC 8452) or post-restore key rotation on snapshot-capable hosts, and verify live upstream chains via `audit_live_upstream_tls_cert`.",
+                "references": ["IETF RFC 8452 (AES-GCM-SIV)", "IETF RFC 10024", "NIST SP 800-38D"],
+            },
+            {
+                "id": "CS-LEAK-2026-012",
+                "category": "LEAK_OR_BREACH",
+                "epistemic_tier": "OFFICIAL_POLICY",
+                "severity": "HIGH",
+                "plan_b_workstream": "B4",
+                "title": "Hedged ECDSA (FIPS 186-5) & Asymmetric JWT Verifier Blast-Radius Isolation",
+                "summary": "Partial-nonce timing leaks enable HNP lattice key recovery, pure deterministic RFC 6979 is exposed to single-fault glitches, and sharing HS384/HS512 secrets across multiple verifier services lets any compromised verifier forge Admin JWTs.",
+                "affected_standards": ["NIST-P384", "secp256k1", "JWS-HS384-HS512", "CNSA2-MLKEM1024-MLDSA87"],
+                "firewall_drop_reasons": [],
+                "recommended_action": "Mandate FIPS 186-5 Hedged ECDSA (RFC 6979 + fresh CSPRNG + constant-time ladder + post-sign self-verify) and isolate verifiers with asymmetric ES384 (Hedged) or ML-DSA-87 instead of multi-service HS384/HS512.",
+                "references": ["NIST FIPS 186-5", "RFC 7518 / RFC 8725", "NIST FIPS 204 (ML-DSA-87)"],
+            },
         ],
     }
-    return seal_threat_feed(raw_feed)
+    sealed = seal_threat_feed(raw_feed)
+    sealed["feed_sig_alg"] = _DEFAULT_FEED_SIG_ALG
+    sealed["feed_signer_key_id"] = _DEFAULT_FEED_SIGNER_KEY_ID
+    sealed["feed_signature_b64"] = _DEFAULT_FEED_SIGNATURE_B64
+    return sealed
 
 
 def load_threat_feed(
     feed_path: Optional[Path] = None,
     *,
-    hmac_key: Optional[bytes] = None,
+    hmac_key: Optional[Union[bytes, bytearray, ZeroizingSecretBuf]] = None,
+    pinned_pubkey_pem: Optional[str] = None,
+    require_signed: bool = False,
 ) -> Tuple[Dict[str, Any], Dict[str, Any]]:
     """Load and verify a threat feed from disk (or built-in feed if `feed_path` is None)."""
     if feed_path is None:
@@ -499,7 +723,12 @@ def load_threat_feed(
     else:
         raw = read_regular_file_bounded(feed_path, MAX_FEED_BYTES)
         doc = strict_json_loads(raw.decode("utf-8"))
-    summary = verify_threat_feed(doc, hmac_key=hmac_key)
+    summary = verify_threat_feed(
+        doc,
+        hmac_key=hmac_key,
+        pinned_pubkey_pem=pinned_pubkey_pem,
+        require_signed=require_signed,
+    )
     return doc, summary
 
 
@@ -510,18 +739,28 @@ def apply_threat_feed_update(
     min_sequence: Optional[int] = None,
     current_sha256: Optional[str] = None,
     expected_feed_id: Optional[str] = None,
-    hmac_key: Optional[bytes] = None,
+    hmac_key: Optional[Union[bytes, bytearray, ZeroizingSecretBuf]] = None,
+    pinned_pubkey_pem: Optional[str] = None,
+    require_signed: bool = False,
+    allow_unsigned_downgrade: bool = False,
 ) -> Dict[str, Any]:
-    """Verify (integrity, schema, optional HMAC, feed_id & anti-rollback) and atomically persist an update."""
+    """Verify (integrity, schema, HMAC/asymmetric sig, anti-downgrade, feed_id & anti-rollback) and atomically persist."""
     if dest_path.is_symlink():
         raise ValueError(f"Refusing to write threat feed through symlink: {dest_path.name}")
 
     current_seq: Optional[int] = min_sequence
     active_sha: Optional[str] = current_sha256
     active_feed_id: Optional[str] = expected_feed_id
+    disk_was_asymmetric_signed = False
 
     if dest_path.exists():
-        _cur_doc, cur_sum = load_threat_feed(dest_path, hmac_key=hmac_key)
+        _cur_doc, cur_sum = load_threat_feed(
+            dest_path,
+            hmac_key=hmac_key,
+            pinned_pubkey_pem=pinned_pubkey_pem,
+            require_signed=require_signed,
+        )
+        disk_was_asymmetric_signed = bool(cur_sum.get("asymmetric_sig_verified"))
         disk_seq = int(cur_sum["sequence_number"])
         if current_seq is None or disk_seq >= current_seq:
             current_seq = disk_seq
@@ -534,7 +773,13 @@ def apply_threat_feed_update(
         current_sha256=active_sha,
         expected_feed_id=active_feed_id,
         hmac_key=hmac_key,
+        pinned_pubkey_pem=pinned_pubkey_pem,
+        require_signed=require_signed,
     )
+    if disk_was_asymmetric_signed and not summary["signature_authenticated"] and not allow_unsigned_downgrade:
+        raise ValueError(
+            "Anti-downgrade violation: refusing to replace an ECDSA-P384 signed threat feed on disk with an unsigned feed"
+        )
 
     dest_path.parent.mkdir(parents=True, exist_ok=True)
     payload = json.dumps(new_feed_doc, indent=2, ensure_ascii=False, allow_nan=False) + "\n"
@@ -562,6 +807,8 @@ def apply_threat_feed_update(
         "entry_count": summary["entry_count"],
         "feed_sha256": summary["feed_sha256"],
         "hmac_verified": summary["hmac_verified"],
+        "asymmetric_sig_verified": summary["asymmetric_sig_verified"],
+        "signature_authenticated": summary["signature_authenticated"],
         "dest_path": str(dest_path.name),
     }
 
@@ -681,7 +928,9 @@ def fetch_and_apply_remote_feed(
     url: str,
     dest_path: Path,
     *,
-    hmac_key: Optional[bytes] = None,
+    hmac_key: Optional[Union[bytes, bytearray, ZeroizingSecretBuf]] = None,
+    pinned_pubkey_pem: Optional[str] = None,
+    require_signed: bool = True,
     timeout_sec: float = 10.0,
 ) -> Dict[str, Any]:
     """Safely fetch an HTTPS JSON threat feed (pinned-IP SSRF-hardened, TLS 1.3, <=2 MiB, no redirects) and apply."""
@@ -717,7 +966,13 @@ def fetch_and_apply_remote_feed(
     if len(raw) > MAX_FEED_BYTES:
         raise ValueError(f"Remote threat feed exceeded {MAX_FEED_BYTES} bytes cap")
     doc = strict_json_loads(raw.decode("utf-8"))
-    return apply_threat_feed_update(doc, dest_path, hmac_key=hmac_key)
+    return apply_threat_feed_update(
+        doc,
+        dest_path,
+        hmac_key=hmac_key,
+        pinned_pubkey_pem=pinned_pubkey_pem,
+        require_signed=require_signed,
+    )
 
 
 def correlate_telemetry_with_feed(

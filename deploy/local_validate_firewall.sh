@@ -25,12 +25,12 @@ cleanup() {
 }
 trap cleanup EXIT
 
-echo "[1/6] Running Rust unit tests & building release binary (zero-unsafe, no_std lib)..."
+echo "[1/7] Running Rust unit tests & building release binary (zero-unsafe, no_std lib)..."
 "$CARGO_BIN" test --manifest-path "$CRATE_DIR/Cargo.toml" --quiet
 "$CARGO_BIN" build --release --manifest-path "$CRATE_DIR/Cargo.toml" --quiet
 ls -lh "$FW_BIN"
 
-echo "[2/6] Generating ephemeral P-384 test certificate & starting real OpenSSL TLS 1.3 backend (127.0.0.1:19443)..."
+echo "[2/7] Generating ephemeral P-384 test certificate & starting real OpenSSL TLS 1.3 backend (127.0.0.1:19443)..."
 openssl ecparam -name secp384r1 -genkey -noout -out "$TMP_DIR/server.key"
 openssl req -new -x509 -key "$TMP_DIR/server.key" -out "$TMP_DIR/server.pem" -days 1 -subj "/CN=runux-local-test" 2>/dev/null
 
@@ -38,8 +38,14 @@ openssl req -new -x509 -key "$TMP_DIR/server.key" -out "$TMP_DIR/server.pem" -da
 openssl s_server -accept 127.0.0.1:19443 -cert "$TMP_DIR/server.pem" -key "$TMP_DIR/server.key" \
   -tls1_3 -groups P-384:P-256:X25519 -www >"$TMP_DIR/s_server.log" 2>&1 &
 PIDS+=($!)
+for _ in $(seq 1 30); do
+  if grep -q "ACCEPT" "$TMP_DIR/s_server.log" 2>/dev/null; then
+    break
+  fi
+  sleep 0.1
+done
 
-echo "[3/6] Starting local UDP IKEv2 echo responder (127.0.0.1:19500)..."
+echo "[3/7] Starting local UDP IKEv2 echo responder (127.0.0.1:19500)..."
 python3 - <<'PY' "$TMP_DIR/udp_echo.ready" &
 import socket, sys
 s = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
@@ -51,12 +57,52 @@ while True:
     s.sendto(data, addr)
 PY
 PIDS+=($!)
+for _ in $(seq 1 30); do
+  if [[ -f "$TMP_DIR/udp_echo.ready" ]]; then
+    break
+  fi
+  sleep 0.1
+done
 
-echo "[4/6] Starting live Rust intelligent firewall 'runux-crypto-fw' (TLS 18443->19443, IKE 18500->19500, Health 18080)..."
+echo "[4/7] Verifying Scenario #1 FAIL-CLOSED default (NO opt-out flag -> require_hybrid_pqc=true DROPS P-384)..."
+"$FW_BIN" \
+  --tls-listen 127.0.0.1:18444 --tls-upstream 127.0.0.1:19443 \
+  --health-listen 127.0.0.1:18081 >"$TMP_DIR/fw_default.log" 2>&1 &
+DEFAULT_FW_PID=$!
+PIDS+=($DEFAULT_FW_PID)
+
+for _ in $(seq 1 30); do
+  if curl -sf http://127.0.0.1:18081/healthz >/dev/null 2>&1; then
+    break
+  fi
+  sleep 0.2
+done
+
+if printf 'GET / HTTP/1.0\r\n\r\n' | timeout 4 openssl s_client -connect 127.0.0.1:18444 -tls1_3 -groups P-384 -quiet >"$TMP_DIR/default_p384.out" 2>&1; then
+  if grep -q "s_server" "$TMP_DIR/default_p384.out"; then
+    echo "FAIL: Default fail-closed firewall unexpectedly allowed classical P-384!" >&2
+    exit 1
+  fi
+fi
+DEFAULT_METRICS="$(curl -sf http://127.0.0.1:18081/metrics)"
+python3 - <<'PY' "$DEFAULT_METRICS"
+import json, sys
+m = json.loads(sys.argv[1])
+assert m["require_hybrid_pqc"] is True, f"Expected require_hybrid_pqc=true by default, got {m}"
+assert m["tls_dropped"] >= 1 and m["tls_allowed"] == 0, f"Expected default P-384 drop, got {m}"
+PY
+grep -q "DisallowedGroupOrMissingAllowlist" "$TMP_DIR/fw_default.log"
+kill "$DEFAULT_FW_PID" 2>/dev/null || true
+wait "$DEFAULT_FW_PID" 2>/dev/null || true
+echo "  [PASS] Default startup (no opt-out) DROPPED classical P-384-only ClientHello (require_hybrid_pqc=true)"
+
+echo "[5/7] Starting live Rust intelligent firewall with --allow-classical-p384-interim & --quic-block-listen..."
 "$FW_BIN" \
   --tls-listen 127.0.0.1:18443 --tls-upstream 127.0.0.1:19443 \
+  --quic-block-listen 127.0.0.1:18443 \
   --ike-listen 127.0.0.1:18500 --ike-upstream 127.0.0.1:19500 \
-  --health-listen 127.0.0.1:18080 >"$TMP_DIR/fw.log" 2>&1 &
+  --health-listen 127.0.0.1:18080 \
+  --allow-classical-p384-interim >"$TMP_DIR/fw.log" 2>&1 &
 PIDS+=($!)
 
 # Wait until healthz responds
@@ -68,8 +114,10 @@ for _ in $(seq 1 30); do
 done
 curl -sf http://127.0.0.1:18080/healthz
 echo ""
+grep -q "ALLOW_CLASSICAL_P384_INTERIM_OPT_OUT" "$TMP_DIR/fw.log"
+echo "  [PASS] Auditable HNDL warning emitted for --allow-classical-p384-interim"
 
-echo "[5/6] Firing LIVE real OpenSSL TLS 1.3 & UDP IKEv2 attack + compliant probes..."
+echo "[6/7] Firing LIVE real OpenSSL TLS 1.3, QUIC bypass drop, & UDP IKEv2 attack + compliant probes..."
 # Probe 1: Real OpenSSL s_client offering ONLY P-256 -> MUST BE DROPPED
 if printf 'GET / HTTP/1.0\r\n\r\n' | timeout 4 openssl s_client -connect 127.0.0.1:18443 -tls1_3 -groups P-256 -quiet >"$TMP_DIR/p256.out" 2>&1; then
   if grep -q "s_server" "$TMP_DIR/p256.out"; then
@@ -105,7 +153,26 @@ HTTP_404="$(curl -s -o /dev/null -w '%{http_code}' http://127.0.0.1:18080/nonexi
 [[ "$HTTP_404" == "404" ]] || { echo "FAIL: Expected 404 on unknown health route, got $HTTP_404" >&2; exit 1; }
 echo "  [PASS] Health server returns strict 404 on unknown routes"
 
-# Probes 6-9: Live UDP IKEv2 packets via Python against 127.0.0.1:18500
+# Probe 6 (Scenario #2): Live UDP QUIC Initial Long Header packet against 127.0.0.1:18443 -> MUST DROP & NEVER FORWARD
+python3 - <<'PY'
+import socket
+quic_initial = bytes([0xC3, 0x00, 0x00, 0x00, 0x01, 0x08]) + b"\xAB" * 8 + bytes([0x00, 0x00, 0x44, 0x00]) + b"\x00" * 1180
+s = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
+s.settimeout(0.4)
+s.sendto(quic_initial, ("127.0.0.1", 18443))
+try:
+    data, _ = s.recvfrom(4096)
+    raise AssertionError(f"QUIC packet unexpectedly received reply: {data!r}")
+except socket.timeout:
+    pass
+finally:
+    s.close()
+print("  [PASS] Scenario #2: Live UDP QUIC Initial Long Header DROPPED by --quic-block-listen")
+PY
+grep -q '"proto":"quic"' "$TMP_DIR/fw.log"
+grep -q '"reason":"QUIC_BYPASS_BLOCKED"' "$TMP_DIR/fw.log"
+
+# Probes 7-10: Live UDP IKEv2 packets via Python against 127.0.0.1:18500
 PYTHONPATH="$ROOT_DIR/src" python3 - <<'PY'
 import socket
 from socrate_crypto.runux_policy import (
@@ -134,7 +201,7 @@ assert probe(build_ikev2_encrypted_auth_packet()), "Compliant SK-framed IKE_AUTH
 print("  [PASS] Live UDP IKEv2: Group 22 & missing-PPK DROPPED; ECP-384+USE_PPK & SK IKE_AUTH ALLOWED")
 PY
 
-echo "[6/6] Verifying live /metrics JSON telemetry..."
+echo "[7/7] Verifying live /metrics JSON telemetry..."
 METRICS="$(curl -sf http://127.0.0.1:18080/metrics)"
 echo "  Metrics: $METRICS"
 python3 - <<'PY' "$METRICS"
@@ -144,5 +211,8 @@ assert m["tls_dropped"] >= 2, f"Expected tls_dropped >= 2, got {m}"
 assert m["tls_allowed"] >= 2, f"Expected tls_allowed >= 2 (direct P-384 + HRR P-521:P-384), got {m}"
 assert m["ike_dropped"] >= 2, f"Expected ike_dropped >= 2, got {m}"
 assert m["ike_allowed"] >= 2, f"Expected ike_allowed >= 2, got {m}"
-print("LOCAL LIVE FIREWALL VALIDATION: PASS (ALL 9 REAL NETWORK PROBES + HRR + METRICS VERIFIED)")
+assert m["quic_dropped"] >= 1, f"Expected quic_dropped >= 1, got {m}"
+assert m["require_hybrid_pqc"] is False, f"Expected require_hybrid_pqc=false under interim flag, got {m}"
+assert m["allow_ech"] is False, f"Expected allow_ech=false by default, got {m}"
+print("LOCAL LIVE FIREWALL VALIDATION: PASS (ALL 11 REAL NETWORK PROBES + DEFAULT HYBRID GATE + QUIC DROP + HRR + METRICS VERIFIED)")
 PY

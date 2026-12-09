@@ -62,6 +62,7 @@ from .quantum_models import (
 from .risk_engine import rank_all_curves, to_markdown_table
 from .runux_policy import generate_wave3_patch_kit
 from .secp256k1_custody import audit_secp256k1_custody_file
+from .secure_mem import ZeroizingSecretBuf, disable_core_dumps
 from .shield_gui import create_shield_http_server
 from .standard_matcher import (
     match_cbom_to_plan_b,
@@ -350,7 +351,7 @@ def main(argv: Optional[List[str]] = None) -> int:
 
     p_gui = sub.add_parser(
         "shield-gui",
-        help="Turnkey SME/OSS Web GUI (v1.3.0): Intelligent Firewall Alerts, Plan B Risk Scan, 42-Profile Matcher & Updatable Threat Feed.",
+        help="Turnkey SME/OSS Web GUI (v1.6.0): Intelligent Firewall Alerts, Plan B Risk Scan, 43-Profile Matcher & Signed Threat Feed.",
     )
     p_gui.add_argument("--host", default="127.0.0.1", help="Bind host (default: 127.0.0.1; non-loopback requires --auth-token-env).")
     p_gui.add_argument("--port", type=int, default=8484, help="HTTP port (default: 8484).")
@@ -363,14 +364,23 @@ def main(argv: Optional[List[str]] = None) -> int:
 
     p_feed = sub.add_parser(
         "threat-feed",
-        help="Updatable Threat-Intel Feed (v1.3.0): Verify, apply, fetch (HTTPS SSRF-hardened), or export CryptoShield threat feeds.",
+        help="Updatable Threat-Intel Feed (v1.6.0): Verify (pinned ECDSA-P384 / HMAC), apply, fetch (HTTPS SSRF-hardened), or export CryptoShield threat feeds.",
     )
     p_feed.add_argument("--feed", type=Path, default=Path("feeds/cryptoshield_threat_feed_v1.json"), help="Active threat-feed JSON path.")
-    p_feed.add_argument("--verify", action="store_true", help="Verify schema, SHA-256 digest & epistemic tags of --feed.")
+    p_feed.add_argument("--verify", action="store_true", help="Verify schema, SHA-256 digest, asymmetric signature & epistemic tags of --feed.")
+    p_feed.add_argument("--require-signed", action="store_true", help="Fail closed unless feed carries a valid pinned ECDSA-P384 signature or valid HMAC-SHA384.")
     p_feed.add_argument("--apply", type=Path, help="Verify and atomically apply a local threat-feed JSON update onto --feed.")
     p_feed.add_argument("--fetch-url", help="Fetch an HTTPS threat-feed JSON (SSRF-hardened, no redirects) and apply onto --feed.")
     p_feed.add_argument("--export-default", type=Path, help="Write the built-in sealed default threat feed JSON to a file.")
     p_feed.add_argument("--feed-hmac-env", help="Optional environment variable holding >=32-char HMAC-SHA384 feed verification secret.")
+
+    p_leak = sub.add_parser(
+        "leak-audit",
+        help="Closed-Loop 10-Scenario Adversarial Cryptographic Leak-Resilience Gate (v1.6.0-leak-shield).",
+    )
+    p_leak.add_argument("--repo-root", type=Path, default=Path("."), help="Repository root path (default: current directory).")
+    p_leak.add_argument("--strict", action="store_true", help="Fail closed (exit 1) unless all 10 leak-resilience scenarios pass.")
+    p_leak.add_argument("--json", action="store_true", help="Output machine-readable JSON (default format).")
 
     p_jepa = sub.add_parser(
         "jepa-sec",
@@ -606,13 +616,14 @@ def main(argv: Optional[List[str]] = None) -> int:
         return 0
 
     if args.command == "threat-feed":
-        hmac_key: Optional[bytes] = None
+        hmac_buf: Optional[ZeroizingSecretBuf] = None
         if args.feed_hmac_env:
-            raw_k = os.environ.get(args.feed_hmac_env, "")
-            if len(raw_k.encode("utf-8")) < 32:
-                print(json.dumps({"error": f"Environment variable {args.feed_hmac_env} must contain >= 32 bytes"}, indent=2))
+            disable_core_dumps()
+            try:
+                hmac_buf = ZeroizingSecretBuf.from_env(args.feed_hmac_env, min_bytes=32)
+            except ValueError as exc:
+                print(json.dumps({"error": str(exc)}, indent=2))
                 return 2
-            hmac_key = raw_k.encode("utf-8")
         try:
             if args.export_default is not None:
                 if args.export_default.is_symlink():
@@ -628,35 +639,77 @@ def main(argv: Optional[List[str]] = None) -> int:
             if args.apply is not None:
                 raw_bytes = read_regular_file_bounded(args.apply, MAX_FEED_BYTES)
                 incoming = strict_json_loads(raw_bytes.decode("utf-8"))
-                receipt = apply_threat_feed_update(incoming, args.feed, hmac_key=hmac_key)
+                receipt = apply_threat_feed_update(
+                    incoming,
+                    args.feed,
+                    hmac_key=hmac_buf,
+                    require_signed=bool(args.require_signed),
+                )
                 print(json.dumps(receipt, indent=2))
                 return 0
             if args.fetch_url is not None:
-                receipt = fetch_and_apply_remote_feed(args.fetch_url, args.feed, hmac_key=hmac_key)
+                receipt = fetch_and_apply_remote_feed(
+                    args.fetch_url,
+                    args.feed,
+                    hmac_key=hmac_buf,
+                    require_signed=True,
+                )
                 print(json.dumps(receipt, indent=2))
                 return 0
             # M1: Always pass args.feed explicitly so missing files fail closed (exit 2)
-            _doc, summary = load_threat_feed(args.feed, hmac_key=hmac_key)
+            _doc, summary = load_threat_feed(
+                args.feed,
+                hmac_key=hmac_buf,
+                require_signed=bool(args.require_signed),
+            )
             print(json.dumps(summary, indent=2))
             return 0
         except (OSError, ValueError, UnicodeDecodeError, RecursionError, json.JSONDecodeError) as exc:
             print(json.dumps({"verified": False, "error": str(exc)}, indent=2))
             return 2
+        finally:
+            if hmac_buf is not None:
+                hmac_buf.wipe()
+
+    if args.command == "leak-audit":
+        try:
+            from .leak_resilience_loop import run_ten_scenario_leak_resilience_audit
+
+            res = run_ten_scenario_leak_resilience_audit(args.repo_root)
+        except (OSError, ValueError, RuntimeError, ImportError, subprocess.SubprocessError) as exc:
+            print(json.dumps({"suite": "SocrateAI-CryptoShield-10-Scenario-Leak-Audit", "verdict": "FAIL", "error": str(exc)}, indent=2))
+            return 2
+        print(json.dumps(res, indent=2))
+        if res.get("all_passed"):
+            return 0
+        return 1 if args.strict else 0
 
     if args.command == "shield-gui":
-        auth_token: Optional[str] = None
+        auth_buf: Optional[ZeroizingSecretBuf] = None
         if args.auth_token_env:
-            auth_token = os.environ.get(args.auth_token_env, "")
-            if len(auth_token) < 24 or auth_token != auth_token.strip():
-                print(json.dumps({"server": "SocrateAI-CryptoShield-GUI", "error": f"Environment variable {args.auth_token_env} must contain a >= 24-char token without leading/trailing whitespace"}, indent=2))
+            disable_core_dumps()
+            try:
+                auth_buf = ZeroizingSecretBuf.from_env(args.auth_token_env, min_bytes=24)
+                with auth_buf.view() as mv:
+                    if mv[0:1].tobytes().isspace() or mv[-1:].tobytes().isspace():
+                        raise ValueError(
+                            f"Environment variable {args.auth_token_env} must contain a >= 24-char token without leading/trailing whitespace"
+                        )
+            except ValueError as exc:
+                if auth_buf is not None:
+                    auth_buf.wipe()
+                print(json.dumps({"server": "SocrateAI-CryptoShield-GUI", "error": str(exc)}, indent=2))
                 return 2
-        hmac_key = None
+        hmac_buf = None
         if args.feed_hmac_env:
-            raw_k = os.environ.get(args.feed_hmac_env, "")
-            if len(raw_k.encode("utf-8")) < 32:
-                print(json.dumps({"error": f"Environment variable {args.feed_hmac_env} must contain >= 32 bytes"}, indent=2))
+            disable_core_dumps()
+            try:
+                hmac_buf = ZeroizingSecretBuf.from_env(args.feed_hmac_env, min_bytes=32)
+            except ValueError as exc:
+                if auth_buf is not None:
+                    auth_buf.wipe()
+                print(json.dumps({"error": str(exc)}, indent=2))
                 return 2
-            hmac_key = raw_k.encode("utf-8")
         extra_hosts = [h.strip() for h in (args.allowed_hosts or "").split(",") if h.strip()]
         try:
             srv = create_shield_http_server(
@@ -665,13 +718,22 @@ def main(argv: Optional[List[str]] = None) -> int:
                 scan_dir=args.scan_dir,
                 telemetry_log=args.telemetry_log,
                 feed_path=args.feed,
-                hmac_key=hmac_key,
-                auth_token=auth_token,
+                hmac_key=hmac_buf,
+                auth_token=auth_buf,
                 allowed_hosts=extra_hosts or None,
             )
         except (OSError, ValueError) as exc:
+            if auth_buf is not None:
+                auth_buf.wipe()
+            if hmac_buf is not None:
+                hmac_buf.wipe()
             print(json.dumps({"server": "SocrateAI-CryptoShield-GUI", "error": str(exc)}, indent=2))
             return 2
+        finally:
+            if auth_buf is not None:
+                auth_buf.wipe()
+            if hmac_buf is not None:
+                hmac_buf.wipe()
         bound_host, bound_port = srv.server_address[:2]
         print(f"SocrateAI CryptoShield Web GUI listening on http://{bound_host}:{bound_port} (Ctrl+C to stop)")
         try:
@@ -708,20 +770,22 @@ def main(argv: Optional[List[str]] = None) -> int:
             return 2
 
     if args.command == "crowd-report":
-        hmac_key = None
+        hmac_buf = None
+        if args.feed_hmac_env or args.reporter_seed_env or args.publish_github_env:
+            disable_core_dumps()
         if args.feed_hmac_env:
-            raw_k = os.environ.get(args.feed_hmac_env, "")
-            if len(raw_k.encode("utf-8")) < 32:
-                print(json.dumps({"crowd_intel": "SocrateAI-CrowdShield", "error": f"Environment variable {args.feed_hmac_env} must contain >= 32 bytes"}, indent=2))
+            try:
+                hmac_buf = ZeroizingSecretBuf.from_env(args.feed_hmac_env, min_bytes=32)
+            except ValueError as exc:
+                print(json.dumps({"crowd_intel": "SocrateAI-CrowdShield", "error": str(exc)}, indent=2))
                 return 2
-            hmac_key = raw_k.encode("utf-8")
         try:
             if args.aggregate is not None:
                 res = aggregate_crowd_reports_into_feed(
                     args.aggregate,
                     args.into_feed,
                     min_quorum=args.min_quorum,
-                    hmac_key=hmac_key,
+                    hmac_key=hmac_buf,
                     write_update=bool(args.write_feed),
                 )
                 print(json.dumps(res, indent=2))
@@ -730,16 +794,20 @@ def main(argv: Optional[List[str]] = None) -> int:
                 parser.error("Provide --telemetry-log (to create a report) or --aggregate <dir>")
             reporter_seed: Optional[str] = None
             if args.reporter_seed_env:
-                reporter_seed = os.environ.get(args.reporter_seed_env, "")
-                if len(reporter_seed.strip()) < 16:
-                    raise ValueError(f"Environment variable {args.reporter_seed_env} must contain >= 16 chars")
+                with ZeroizingSecretBuf.from_env(args.reporter_seed_env, min_bytes=16) as seed_buf:
+                    with seed_buf.view() as mv:
+                        reporter_seed = mv.tobytes().decode("utf-8").strip()
+                if len(reporter_seed) < 16:
+                    raise ValueError(f"Environment variable {args.reporter_seed_env} must contain >= 16 non-whitespace chars")
             lines = read_regular_file_tail_lines(args.telemetry_log, 4 * 1024 * 1024)
             tel_rep = analyze_firewall_telemetry_anomalies(lines)
             report_doc = build_sanitized_attack_report(tel_rep, reporter_seed=reporter_seed)
             if args.out is not None:
                 atomic_write_json(args.out, report_doc)
             if args.publish_github_env:
-                gh_tok = os.environ.get(args.publish_github_env, "")
+                with ZeroizingSecretBuf.from_env(args.publish_github_env, min_bytes=8) as gh_buf:
+                    with gh_buf.view() as mv:
+                        gh_tok = mv.tobytes().decode("utf-8")
                 pub = submit_report_to_github_issue(
                     report_doc,
                     github_token=gh_tok,
@@ -754,6 +822,9 @@ def main(argv: Optional[List[str]] = None) -> int:
         except (OSError, ValueError, UnicodeDecodeError, RecursionError, json.JSONDecodeError) as exc:
             print(json.dumps({"crowd_intel": "SocrateAI-CrowdShield", "error": str(exc)}, indent=2))
             return 2
+        finally:
+            if hmac_buf is not None:
+                hmac_buf.wipe()
 
     return 2
 

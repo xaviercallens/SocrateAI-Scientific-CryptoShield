@@ -71,16 +71,46 @@ def _validate_timing_trace(seq: Sequence[Any], label: str) -> Any:
     return arr
 
 
+def _welch_t_normalized(xa: Any, xb: Any, threshold: float) -> Tuple[float, bool, bool]:
+    """Compute Welch's two-sample t-statistic on pre-scaled 1-D arrays with fail-closed zero-variance handling."""
+    import numpy as np
+
+    mean_xa = float(np.mean(xa))
+    mean_xb = float(np.mean(xb))
+    var_xa = float(np.var(xa, ddof=1))
+    var_xb = float(np.var(xb, ddof=1))
+    se_sq = (var_xa / xa.size) + (var_xb / xb.size)
+    diff_s = mean_xa - mean_xb
+
+    if not (math.isfinite(mean_xa) and math.isfinite(mean_xb) and math.isfinite(se_sq)):
+        raise ValueError("Non-finite intermediate timing statistics")
+
+    if se_sq == 0.0:
+        if diff_s == 0.0:
+            return 0.0, False, False
+        sentinel = max(999.0, float(threshold) * 10.0)
+        return (sentinel if diff_s > 0.0 else -sentinel), True, True
+
+    t_stat = diff_s / math.sqrt(se_sq)
+    if not math.isfinite(t_stat):
+        raise ValueError("Non-finite Welch t-statistic")
+    return t_stat, (abs(t_stat) > float(threshold)), False
+
+
 def detect_timing_leakage_welch(
     class_a_ns: Sequence[float],
     class_b_ns: Sequence[float],
     threshold: float = DUDECT_DEFAULT_T_THRESHOLD,
 ) -> Dict[str, Any]:
-    """Scale-invariant Welch's two-sample t-test on fixed vs. random timing traces (ePrint 2016/1123).
+    """Scale-invariant Order-1, Order-2 & Cropped Dudect Welch's t-test (ePrint 2016/1123).
 
     Fails closed (raises ValueError) on booleans, strings, negative timings, non-finite inputs,
     insufficient samples (< 10), or non-positive threshold. Rescales inputs by max magnitude before
     variance computation so extreme finite values (e.g. 1e200..1e308) NEVER overflow float64.
+    Computes:
+      1. Order-1 Welch t-test on raw shifted/scaled traces.
+      2. Order-2 centered-variance Welch t-test (`(x - mean)^2`) to detect equal-mean variance leaks.
+      3. Quantile-cropped (top/bottom 5% trimmed when `n >= 40`) Order-1 Welch t-test to defeat OS tail noise.
     """
     if isinstance(threshold, bool) or not isinstance(threshold, (int, float)) or not math.isfinite(threshold) or threshold <= 0.0:
         raise ValueError("threshold must be a finite positive number")
@@ -103,34 +133,42 @@ def detect_timing_leakage_welch(
 
     mean_sa = float(np.mean(sa))
     mean_sb = float(np.mean(sb))
-    var_sa = float(np.var(sa, ddof=1))
-    var_sb = float(np.var(sb, ddof=1))
-    se_sq = (var_sa / sa.size) + (var_sb / sb.size)
-    diff_s = mean_sa - mean_sb
-
     mean_a = shift + (mean_sa * scale if scale > 0.0 else 0.0)
     mean_b = shift + (mean_sb * scale if scale > 0.0 else 0.0)
-    diff = diff_s * scale if scale > 0.0 else 0.0
+    diff = (mean_sa - mean_sb) * scale if scale > 0.0 else 0.0
 
-    if not (math.isfinite(mean_sa) and math.isfinite(mean_sb) and math.isfinite(se_sq)):
-        raise ValueError("Non-finite intermediate timing statistics")
+    # 1. Order-1 Welch t-test
+    t1, order1_leak, infinite_t1 = _welch_t_normalized(sa, sb, threshold)
 
-    if se_sq == 0.0:
-        if diff_s == 0.0:
-            t_stat = 0.0
-            infinite_t = False
-            leak_detected = False
-        else:
-            sentinel = max(999.0, float(threshold) * 10.0)
-            t_stat = sentinel if diff_s > 0.0 else -sentinel
-            infinite_t = True
-            leak_detected = True
+    # 2. Order-2 centered variance Welch t-test (equal-mean / different-variance side channels)
+    za = (sa - mean_sa) ** 2
+    zb = (sb - mean_sb) ** 2
+    t2, order2_leak, infinite_t2 = _welch_t_normalized(za, zb, threshold)
+
+    # 3. Dudect quantile-cropped Order-1 Welch t-test (top/bottom 5% trimmed when n >= 40)
+    if sa.size >= 40 and sb.size >= 40:
+        k_a = max(1, int(0.05 * sa.size))
+        k_b = max(1, int(0.05 * sb.size))
+        crop_a = np.sort(sa)[k_a:-k_a]
+        crop_b = np.sort(sb)[k_b:-k_b]
+        tc, cropped_leak, infinite_tc = _welch_t_normalized(crop_a, crop_b, threshold)
     else:
-        t_stat = diff_s / math.sqrt(se_sq)
-        if not math.isfinite(t_stat):
-            raise ValueError("Non-finite Welch t-statistic")
-        infinite_t = False
-        leak_detected = abs(t_stat) > float(threshold)
+        tc, cropped_leak, infinite_tc = 0.0, False, False
+
+    has_order1_any = bool(order1_leak or cropped_leak)
+    if not (has_order1_any or order2_leak):
+        leak_order = "NONE"
+    elif has_order1_any and order2_leak:
+        leak_order = "MULTI_ORDER"
+    elif order1_leak:
+        leak_order = "ORDER_1_MEAN"
+    elif cropped_leak:
+        leak_order = "ORDER_1_CROPPED"
+    else:
+        leak_order = "ORDER_2_VARIANCE"
+
+    leak_detected = bool(order1_leak or order2_leak or cropped_leak)
+    infinite_t = bool(infinite_t1 or infinite_t2 or infinite_tc)
 
     return {
         "epistemic_tag": "PEER_REVIEWED",
@@ -140,11 +178,17 @@ def detect_timing_leakage_welch(
         "mean_a": round(mean_a, 4) if abs(mean_a) < 1e15 else mean_a,
         "mean_b": round(mean_b, 4) if abs(mean_b) < 1e15 else mean_b,
         "mean_diff": round(diff, 4) if abs(diff) < 1e15 else diff,
-        "t_statistic": round(t_stat, 4),
-        "abs_t_statistic": round(abs(t_stat), 4),
+        "t_statistic": round(t1, 4),
+        "abs_t_statistic": round(abs(t1), 4),
+        "order1_t_statistic": round(t1, 4),
+        "order2_t_statistic": round(t2, 4),
+        "order2_leak_detected": bool(order2_leak),
+        "cropped_t_statistic": round(tc, 4),
+        "cropped_leak_detected": bool(cropped_leak),
+        "leak_order": leak_order,
         "infinite_t_zero_variance": infinite_t,
         "threshold": float(threshold),
-        "leak_detected": bool(leak_detected),
+        "leak_detected": leak_detected,
         "verdict": "FAIL_TIMING_LEAK" if leak_detected else "PASS_CONSTANT_TIME",
     }
 
@@ -889,10 +933,15 @@ def run_gwaya_ci_gate(
         sub_reports["timing_verification"] = tres
         timing_leak_free = not bool(tres["leak_detected"])
         if not timing_leak_free:
+            max_abs_t = max(
+                abs(float(tres.get("t_statistic", 0.0))),
+                abs(float(tres.get("order2_t_statistic", 0.0))),
+                abs(float(tres.get("cropped_t_statistic", 0.0))),
+            )
             unified_findings.append({
                 "rule_id": "minicirg-dudect-timing-leak",
                 "severity": "CRITICAL",
-                "title": f"Constant-time leakage detected (Welch |t|={tres['abs_t_statistic']} > {tres['threshold']})",
+                "title": f"Constant-time leakage detected ({tres.get('leak_order', 'TIMING')}: Welch |t|={round(max_abs_t, 4)} > {tres['threshold']})",
                 "detail": "Execution timing depends on secret class; replace with constant-time primitives.",
                 "file": "timing-traces",
                 "line": 1,

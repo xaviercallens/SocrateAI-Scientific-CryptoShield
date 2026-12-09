@@ -6,6 +6,11 @@
 pub const MAX_TLS_EXTENSIONS: usize = 64;
 pub const MAX_IKE_PAYLOADS: usize = 32;
 pub const MAX_IKE_TRANSFORMS: usize = 32;
+pub const MAX_REASSEMBLED_HANDSHAKE_LEN: usize = 32_768;
+pub const MAX_HANDSHAKE_FRAGMENTS: usize = 4;
+
+pub const TLS_EXT_EARLY_DATA: u16 = 0x002A;
+pub const TLS_EXT_ENCRYPTED_CLIENT_HELLO: u16 = 0xFE0D;
 
 pub const IKE_PAYLOAD_SA: u8 = 33;
 pub const IKE_PAYLOAD_KE: u8 = 34;
@@ -46,6 +51,9 @@ pub enum DropReason {
     ForbiddenIkeDhGroup = 7,
     MissingRfc8784Ppk = 8,
     Rfc8784NoPpkDowngrade = 9,
+    EncryptedClientHelloBypass = 10,
+    ForbiddenEarlyData0Rtt = 11,
+    QuicUninspectedBypass = 12,
 }
 
 #[repr(C)]
@@ -120,11 +128,80 @@ pub const fn is_ike_allowed_dh(group: u16) -> bool {
     matches!(group, 16 | 17 | 18 | 20 | 21)
 }
 
-/// Inspect a single TLS Record containing ClientHello (1), ServerHello (2), or HelloRetryRequest.
+/// Detect RFC 9000 §17.2 QUIC Long Header packets (Initial / 0-RTT / Handshake / Retry: >= 7 bytes).
+#[inline]
+pub const fn is_quic_long_header(pkt: &[u8]) -> bool {
+    pkt.len() >= 7 && (pkt[0] & 0xC0) == 0xC0
+}
+
+/// Fail-closed QUIC bypass guard: drops ALL QUIC UDP datagrams (preventing UDP:443/8443 bypass).
+pub fn inspect_quic_packet(pkt: &[u8]) -> FilterDecision {
+    if pkt.is_empty() {
+        return FilterDecision::drop(DropReason::MalformedPacket);
+    }
+    FilterDecision::drop(DropReason::QuicUninspectedBypass)
+}
+
+/// Inspect one TLS handshake (single-record fast path OR bounded 2..=4 record fragmented PQC
+/// reassembly up to `MAX_REASSEMBLED_HANDSHAKE_LEN`) with default ECH blocking (`allow_ech = false`).
 pub fn inspect_tls_handshake(
     record: &[u8],
     require_hybrid_pqc: bool,
     strict_client_groups: bool,
+) -> FilterDecision {
+    inspect_tls_handshake_with_policy(record, require_hybrid_pqc, strict_client_groups, false)
+}
+
+#[inline(never)]
+fn inspect_tls_handshake_multirecord(
+    records: &[u8],
+    require_hybrid_pqc: bool,
+    strict_client_groups: bool,
+    allow_ech: bool,
+) -> FilterDecision {
+    let mut reassembled = [0u8; MAX_REASSEMBLED_HANDSHAKE_LEN];
+    let mut total = 0usize;
+    let mut pos = 0usize;
+    let mut frags = 0usize;
+
+    while pos < records.len() {
+        frags += 1;
+        if frags > MAX_HANDSHAKE_FRAGMENTS || pos + 5 > records.len() {
+            return FilterDecision::drop(DropReason::MalformedPacket);
+        }
+        if records[pos] != 0x16 {
+            return FilterDecision::drop(DropReason::MalformedPacket);
+        }
+        let Some(rec_len_u16) = read_u16_be(records, pos + 3) else {
+            return FilterDecision::drop(DropReason::MalformedPacket);
+        };
+        let rec_len = usize::from(rec_len_u16);
+        if rec_len == 0 || rec_len > 16_384 || pos.saturating_add(5).saturating_add(rec_len) > records.len() {
+            return FilterDecision::drop(DropReason::MalformedPacket);
+        }
+        if total.saturating_add(rec_len) > MAX_REASSEMBLED_HANDSHAKE_LEN {
+            return FilterDecision::drop(DropReason::MalformedPacket);
+        }
+        reassembled[total..total + rec_len].copy_from_slice(&records[pos + 5..pos + 5 + rec_len]);
+        total += rec_len;
+        pos += 5 + rec_len;
+    }
+
+    inspect_tls_handshake_message(
+        &reassembled[..total],
+        require_hybrid_pqc,
+        strict_client_groups,
+        allow_ech,
+    )
+}
+
+/// Inspect a single or bounded multi-record (1..=4 records, <= 32 KiB) TLS Handshake
+/// (ClientHello, ServerHello, or HelloRetryRequest) with configurable ECH policy (`allow_ech`).
+pub fn inspect_tls_handshake_with_policy(
+    record: &[u8],
+    require_hybrid_pqc: bool,
+    strict_client_groups: bool,
+    allow_ech: bool,
 ) -> FilterDecision {
     if record.len() < 9 || record[0] != 0x16 {
         return FilterDecision::drop(DropReason::MalformedPacket);
@@ -133,10 +210,34 @@ pub fn inspect_tls_handshake(
         return FilterDecision::drop(DropReason::MalformedPacket);
     };
     let rec_len = usize::from(rec_len_u16);
-    if rec_len < 4 || 5usize.saturating_add(rec_len) != record.len() {
+    if rec_len == 0 || rec_len > 16_384 || 5usize.saturating_add(rec_len) > record.len() {
         return FilterDecision::drop(DropReason::MalformedPacket);
     }
-    let hs = &record[5..5 + rec_len];
+    if 5usize.saturating_add(rec_len) == record.len() {
+        if rec_len < 4 {
+            return FilterDecision::drop(DropReason::MalformedPacket);
+        }
+        return inspect_tls_handshake_message(
+            &record[5..5 + rec_len],
+            require_hybrid_pqc,
+            strict_client_groups,
+            allow_ech,
+        );
+    }
+    inspect_tls_handshake_multirecord(record, require_hybrid_pqc, strict_client_groups, allow_ech)
+}
+
+/// Inspect a raw TLS Handshake message (`[hs_type, len_24b, body...]`), supporting both single-record
+/// and multi-record reassembled ClientHello/ServerHello messages up to `MAX_REASSEMBLED_HANDSHAKE_LEN`.
+pub fn inspect_tls_handshake_message(
+    hs: &[u8],
+    require_hybrid_pqc: bool,
+    strict_client_groups: bool,
+    allow_ech: bool,
+) -> FilterDecision {
+    if hs.len() < 4 || hs.len() > MAX_REASSEMBLED_HANDSHAKE_LEN {
+        return FilterDecision::drop(DropReason::MalformedPacket);
+    }
     let hs_type = hs[0];
     if hs_type != 1 && hs_type != 2 {
         return FilterDecision::drop(DropReason::MalformedPacket);
@@ -268,7 +369,11 @@ pub fn inspect_tls_handshake(
         let edata = &body[data_start..data_end];
         pos = data_end;
 
-        if ext_type == 0x002B {
+        if ext_type == TLS_EXT_EARLY_DATA {
+            return FilterDecision::drop(DropReason::ForbiddenEarlyData0Rtt);
+        } else if ext_type == TLS_EXT_ENCRYPTED_CLIENT_HELLO && !allow_ech {
+            return FilterDecision::drop(DropReason::EncryptedClientHelloBypass);
+        } else if ext_type == 0x002B {
             saw_ver_ext = true;
             if hs_type == 1 {
                 let Some(&vlen) = edata.first() else {
@@ -898,6 +1003,164 @@ mod tests {
         assert_eq!(
             inspect_ikev2_decrypted_auth_payloads(IKE_PAYLOAD_NOTIFY, &inner_bad, true, false),
             FilterDecision::drop(DropReason::Rfc8784NoPpkDowngrade)
+        );
+    }
+
+    fn build_client_hello_with_extra_exts(
+        vers: &[u16],
+        cipher: u16,
+        groups: &[u16],
+        extra_exts: &[(u16, &[u8])],
+    ) -> Vec<u8> {
+        let mut exts = Vec::new();
+        let mut sv = vec![(vers.len() * 2) as u8];
+        for &v in vers {
+            sv.extend_from_slice(&v.to_be_bytes());
+        }
+        exts.extend_from_slice(&[0x00, 0x2B]);
+        exts.extend_from_slice(&(sv.len() as u16).to_be_bytes());
+        exts.extend_from_slice(&sv);
+
+        let mut sg = ((groups.len() * 2) as u16).to_be_bytes().to_vec();
+        for &g in groups {
+            sg.extend_from_slice(&g.to_be_bytes());
+        }
+        exts.extend_from_slice(&[0x00, 0x0A]);
+        exts.extend_from_slice(&(sg.len() as u16).to_be_bytes());
+        exts.extend_from_slice(&sg);
+
+        for &(etype, eval) in extra_exts {
+            exts.extend_from_slice(&etype.to_be_bytes());
+            exts.extend_from_slice(&(eval.len() as u16).to_be_bytes());
+            exts.extend_from_slice(eval);
+        }
+
+        let mut body = vec![0x03, 0x03];
+        body.extend_from_slice(&[0x11u8; 32]);
+        body.push(0x00);
+        body.extend_from_slice(&[0x00, 0x02]);
+        body.extend_from_slice(&cipher.to_be_bytes());
+        body.extend_from_slice(&[0x01, 0x00]);
+        body.extend_from_slice(&(exts.len() as u16).to_be_bytes());
+        body.extend_from_slice(&exts);
+
+        let hs_len = body.len();
+        let mut hs = vec![
+            0x01,
+            ((hs_len >> 16) & 0xFF) as u8,
+            ((hs_len >> 8) & 0xFF) as u8,
+            (hs_len & 0xFF) as u8,
+        ];
+        hs.extend_from_slice(&body);
+        hs
+    }
+
+    #[test]
+    fn quic_bypass_ech_0rtt_and_large_reassembled_handshake_checks() {
+        // Scenario #2: QUIC Long Header detection (RFC 9000 §17.2 >= 7 bytes) + fail-closed drop
+        assert!(is_quic_long_header(&[0xC3, 0x00, 0x00, 0x00, 0x01, 0x08, 0xAA]));
+        assert!(is_quic_long_header(&[0xD0, 0x00, 0x00, 0x00, 0x01, 0x00, 0x00]));
+        assert!(!is_quic_long_header(&[0x40, 0x00, 0x00, 0x00, 0x01, 0x00, 0x00])); // Short Header
+        assert!(!is_quic_long_header(&[0xC3, 0x00, 0x00, 0x00, 0x01, 0x00])); // < 7 bytes
+        assert_eq!(
+            inspect_quic_packet(&[0xC3, 0x00, 0x00, 0x00, 0x01, 0x08, 0xAA]),
+            FilterDecision::drop(DropReason::QuicUninspectedBypass)
+        );
+        assert_eq!(
+            inspect_quic_packet(&[0x40, 0x11, 0x22]),
+            FilterDecision::drop(DropReason::QuicUninspectedBypass)
+        );
+        assert_eq!(
+            inspect_quic_packet(&[]),
+            FilterDecision::drop(DropReason::MalformedPacket)
+        );
+
+        // Scenario #2: TLS ECH (0xFE0D) blocked by default, allowed with allow_ech=true
+        let hs_ech = build_client_hello_with_extra_exts(
+            &[0x0304],
+            0x1302,
+            &[0x11ED], // SecP384r1MLKEM1024
+            &[(TLS_EXT_ENCRYPTED_CLIENT_HELLO, &[0x00, 0x01, 0x02, 0x03])],
+        );
+        let mut rec_ech = vec![0x16, 0x03, 0x01];
+        rec_ech.extend_from_slice(&(hs_ech.len() as u16).to_be_bytes());
+        rec_ech.extend_from_slice(&hs_ech);
+        assert_eq!(
+            inspect_tls_handshake(&rec_ech, true, true),
+            FilterDecision::drop(DropReason::EncryptedClientHelloBypass)
+        );
+        assert_eq!(
+            inspect_tls_handshake_with_policy(&rec_ech, true, true, false),
+            FilterDecision::drop(DropReason::EncryptedClientHelloBypass)
+        );
+        assert_eq!(
+            inspect_tls_handshake_with_policy(&rec_ech, true, true, true).verdict,
+            FilterVerdict::Allow
+        );
+
+        // Scenario #2 & #9: TLS 0-RTT early_data (0x002A) ALWAYS DROPPED even when allow_ech=true & classical interim
+        let hs_0rtt = build_client_hello_with_extra_exts(
+            &[0x0304],
+            0x1302,
+            &[0x11EC],
+            &[(TLS_EXT_EARLY_DATA, &[])],
+        );
+        assert_eq!(
+            inspect_tls_handshake_message(&hs_0rtt, false, false, true),
+            FilterDecision::drop(DropReason::ForbiddenEarlyData0Rtt)
+        );
+
+        // Scenario #9: Large (>16 KiB, <32 KiB) reassembled SecP384r1MLKEM1024 ClientHello -> ALLOW!
+        let large_pad = vec![0x00u8; 18_000];
+        let hs_large = build_client_hello_with_extra_exts(
+            &[0x0304],
+            0x1302,
+            &[0x11ED],
+            &[(0x0015, &large_pad)], // padding extension pushing ClientHello past 16 KiB
+        );
+        assert!(hs_large.len() > 16_384 && hs_large.len() <= MAX_REASSEMBLED_HANDSHAKE_LEN);
+        assert_eq!(
+            inspect_tls_handshake_message(&hs_large, true, true, false).verdict,
+            FilterVerdict::Allow
+        );
+
+        // > 32 KiB reassembled handshake -> MalformedPacket
+        let huge_pad = vec![0x00u8; MAX_REASSEMBLED_HANDSHAKE_LEN];
+        let hs_huge = build_client_hello_with_extra_exts(
+            &[0x0304],
+            0x1302,
+            &[0x11ED],
+            &[(0x0015, &huge_pad)],
+        );
+        assert!(hs_huge.len() > MAX_REASSEMBLED_HANDSHAKE_LEN);
+        assert_eq!(
+            inspect_tls_handshake_message(&hs_huge, true, true, false),
+            FilterDecision::drop(DropReason::MalformedPacket)
+        );
+
+        // Loop 1 #5 parity: direct inspect_tls_handshake supports 2-record >16 KiB PQC ClientHello,
+        // rejects single records >16,384B, and is_quic_long_header enforces RFC 9000 >= 7 bytes.
+        assert!(!is_quic_long_header(&[0xC0, 0x00, 0x00, 0x00, 0x01, 0x00]));
+        assert!(is_quic_long_header(&[0xC0, 0x00, 0x00, 0x00, 0x01, 0x00, 0x00]));
+        let split = 12_000usize;
+        let mut frag_wire = Vec::new();
+        frag_wire.extend_from_slice(&[0x16, 0x03, 0x03]);
+        frag_wire.extend_from_slice(&(split as u16).to_be_bytes());
+        frag_wire.extend_from_slice(&hs_large[..split]);
+        frag_wire.extend_from_slice(&[0x16, 0x03, 0x03]);
+        frag_wire.extend_from_slice(&((hs_large.len() - split) as u16).to_be_bytes());
+        frag_wire.extend_from_slice(&hs_large[split..]);
+        assert_eq!(
+            inspect_tls_handshake(&frag_wire, true, true).verdict,
+            FilterVerdict::Allow
+        );
+        // Oversized single TLS record (>16,384 bytes) MUST DROP per RFC 8446 §5.1
+        let mut bad_single_rec = vec![0x16, 0x03, 0x03];
+        bad_single_rec.extend_from_slice(&(hs_large.len() as u16).to_be_bytes());
+        bad_single_rec.extend_from_slice(&hs_large);
+        assert_eq!(
+            inspect_tls_handshake(&bad_single_rec, true, true),
+            FilterDecision::drop(DropReason::MalformedPacket)
         );
     }
 }

@@ -2794,7 +2794,7 @@ class TestPlanBWaveB1EmergencyAndBenchmarks(unittest.TestCase):
                 json.dumps(body, sort_keys=True, separators=(",", ":")).encode("utf-8")
             ).hexdigest()
             self.assertEqual(claimed_sha, recomputed)
-            self.assertEqual(data["local_benchmarks"]["standard_matcher"]["catalog_profiles"], 42)
+            self.assertEqual(data["local_benchmarks"]["standard_matcher"]["catalog_profiles"], 43)
             self.assertGreaterEqual(data["local_benchmarks"]["plan_b_wave_b1_dry_run_audit"]["p0_findings"], 5)
 
             # H1: Tampered benchmark JSON MUST fail closed (exit 1) in generate_crypto_wave_pdf.py!
@@ -3048,6 +3048,397 @@ class TestPlanBWaveB2Bn254Emergency(unittest.TestCase):
             html_b2 = out_pdf.with_suffix(".html").read_text(encoding="utf-8")
             self.assertIn("Plan B B2 BN254/ZK Auditor", html_b2)
             self.assertIn("circom_to_bls12_381_or_stark.sh", html_b2)
+
+
+class TestLeakResilienceLoopV160(unittest.TestCase):
+    """Permanent regression lock for all 10 adversarial cryptographic leak scenarios (v1.6.0-leak-shield)."""
+
+    def test_ten_scenario_leak_audit_cli_and_module(self) -> None:
+        import os
+        from socrate_crypto.leak_resilience_loop import run_ten_scenario_leak_resilience_audit
+
+        res = run_ten_scenario_leak_resilience_audit(ROOT)
+        self.assertEqual(res["verdict"], "PASS_LEAK_RESILIENT", f"Leak audit failed: {res}")
+        self.assertTrue(res["all_passed"])
+        self.assertEqual(res["scenarios_passed"], 10)
+        self.assertEqual(res["scenarios_total"], 10)
+
+        # CLI `leak-audit --strict` must exit 0 and emit valid JSON
+        proc = subprocess.run(
+            [sys.executable, "-W", "error::SyntaxWarning", "-m", "socrate_crypto.cli", "leak-audit", "--repo-root", str(ROOT), "--strict"],
+            env={**os.environ, "PYTHONPATH": str(ROOT / "src")},
+            capture_output=True,
+            text=True,
+            check=True,
+            timeout=60,
+        )
+        cli_doc = json.loads(proc.stdout)
+        self.assertEqual(cli_doc["verdict"], "PASS_LEAK_RESILIENT")
+        self.assertEqual(cli_doc["scenarios_passed"], 10)
+
+    def test_pinned_signed_threat_feed_cli_and_tamper_rejection(self) -> None:
+        import os
+        from socrate_crypto.threat_feed import PINNED_FEED_PUBKEY_PEM, seal_threat_feed, verify_threat_feed
+
+        proc = subprocess.run(
+            [
+                sys.executable, "-W", "error::SyntaxWarning", "-m", "socrate_crypto.cli",
+                "threat-feed", "--feed", str(ROOT / "feeds/cryptoshield_threat_feed_v1.json"),
+                "--verify", "--require-signed",
+            ],
+            env={**os.environ, "PYTHONPATH": str(ROOT / "src")},
+            capture_output=True,
+            text=True,
+            check=True,
+            timeout=30,
+        )
+        summary = json.loads(proc.stdout)
+        self.assertTrue(summary["verified"])
+        self.assertTrue(summary["asymmetric_sig_verified"])
+        self.assertTrue(summary["signature_authenticated"])
+
+        # Self-hashed tampered sequence_number + 1 feed MUST fail closed when require_signed=True
+        raw_doc = json.loads((ROOT / "feeds/cryptoshield_threat_feed_v1.json").read_text(encoding="utf-8"))
+        tampered = dict(raw_doc)
+        tampered["sequence_number"] = int(raw_doc["sequence_number"]) + 1
+        tampered = seal_threat_feed(tampered)
+        with self.assertRaises(ValueError):
+            verify_threat_feed(tampered, pinned_pubkey_pem=PINNED_FEED_PUBKEY_PEM, require_signed=True)
+
+        # Unsigned feed (stripped signature fields) MUST fail closed under require_signed=True
+        unsigned = {k: v for k, v in raw_doc.items() if not k.startswith("feed_sig")}
+        unsigned = seal_threat_feed(unsigned)
+        with self.assertRaises(ValueError):
+            verify_threat_feed(unsigned, pinned_pubkey_pem=PINNED_FEED_PUBKEY_PEM, require_signed=True)
+
+    def test_secure_mem_zeroization_and_shield_state_cleanup(self) -> None:
+        import os
+        from socrate_crypto.secure_mem import ZeroizingSecretBuf, disable_core_dumps
+        from socrate_crypto.shield_gui import ShieldState
+
+        self.assertTrue(disable_core_dumps())
+        with self.assertRaises(ValueError):
+            ZeroizingSecretBuf("immutable-str-forbidden")  # type: ignore[arg-type]
+
+        raw = bytearray(b"super-secret-bearer-token-1234567890")
+        with ZeroizingSecretBuf(raw, take_ownership=True) as buf:
+            self.assertEqual(bytes(buf.view()), b"super-secret-bearer-token-1234567890")
+            with ZeroizingSecretBuf.from_bytes(b"super-secret-bearer-token-1234567890") as other:
+                self.assertTrue(buf.ct_equals(other))
+        # Underlying buffer must be fully zeroed and subsequent view() must fail closed
+        self.assertTrue(all(b == 0 for b in raw))
+        with self.assertRaises(ValueError):
+            _ = buf.view()
+
+        # Verify from_env enforces min_bytes and clears short buffers
+        os.environ["CS_TEST_SHORT_SECRET"] = "too-short"
+        try:
+            with self.assertRaises(ValueError):
+                ZeroizingSecretBuf.from_env("CS_TEST_SHORT_SECRET", min_bytes=32)
+        finally:
+            os.environ.pop("CS_TEST_SHORT_SECRET", None)
+
+        st = ShieldState(auth_token="A" * 32)
+        self.assertTrue(st.has_auth_token())
+        self.assertTrue(st.verify_bearer_token("A" * 32))
+        self.assertFalse(st.verify_bearer_token("B" * 32))
+        st.close()
+        with self.assertRaises(ValueError):
+            st.verify_bearer_token("A" * 32)
+
+    def test_python_rust_parity_pqc_default_fragmentation_ech_0rtt_and_quic(self) -> None:
+        import struct
+        from socrate_crypto.runux_policy import (
+            build_tls_handshake_record,
+            inspect_quic_packet_pp26_4956,
+            inspect_tls_handshake_pp26_4956,
+        )
+
+        # 1. Default require_hybrid_pqc=True drops standalone P-384, allows X25519MLKEM768
+        p384_sh = build_tls_handshake_record(2, [0x0018], key_share_group=0x0018)
+        self.assertEqual(inspect_tls_handshake_pp26_4956(p384_sh)["action"], "DROP")
+        self.assertEqual(inspect_tls_handshake_pp26_4956(p384_sh, require_hybrid_pqc=False)["action"], "ALLOW")
+
+        pqc_ch = build_tls_handshake_record(1, [0x11ED, 0x0018], key_share_group=0x11ED)
+        self.assertEqual(inspect_tls_handshake_pp26_4956(pqc_ch)["action"], "ALLOW")
+
+        # 2. Fragmented 2-record PQC ClientHello reassembles cleanly and allows
+        hs_bytes = pqc_ch[5:]
+        split = len(hs_bytes) // 2
+        frag_wire = (
+            struct.pack("!BHH", 0x16, 0x0303, split) + hs_bytes[:split]
+            + struct.pack("!BHH", 0x16, 0x0303, len(hs_bytes) - split) + hs_bytes[split:]
+        )
+        self.assertEqual(inspect_tls_handshake_pp26_4956(frag_wire)["action"], "ALLOW")
+
+        # 3. QUIC Long Header UDP:443 packet drops fail-closed
+        quic_initial = bytes([0xC0, 0x00, 0x00, 0x00, 0x01, 0x08, 0x01, 0x02, 0x03])
+        qres = inspect_quic_packet_pp26_4956(quic_initial)
+        self.assertEqual(qres["action"], "DROP")
+        self.assertEqual(qres["reason"], "QUIC_UNINSPECTED_BYPASS")
+
+        # 4. TLS 1.3 0-RTT early_data (0x002A) & ECH (0xFE0D) fail-closed
+        def _inject_ext(rec: bytes, ext_type: int, payload: bytes) -> bytes:
+            hs = bytearray(rec[5:])
+            # Append extension to end of extensions list and bump lengths
+            ext_blob = struct.pack("!HH", ext_type, len(payload)) + payload
+            # Locate extensions length field (at body end - existing ext_len - 2)
+            # Rebuild cleanly from raw body: for our build_tls_handshake_record client_hello,
+            # last bytes are extensions; find exact ext_len offset
+            body = hs[4:]
+            sid_len = body[34]
+            pos = 35 + sid_len
+            cs_len = struct.unpack_from("!H", body, pos)[0]
+            pos += 2 + cs_len
+            comp_len = body[pos]
+            pos += 1 + comp_len
+            old_ext_len = struct.unpack_from("!H", body, pos)[0]
+            new_ext_len = old_ext_len + len(ext_blob)
+            new_body = body[:pos] + struct.pack("!H", new_ext_len) + body[pos + 2 :] + ext_blob
+            new_hs = bytes([hs[0], (len(new_body) >> 16) & 0xFF, (len(new_body) >> 8) & 0xFF, len(new_body) & 0xFF]) + new_body
+            return struct.pack("!BHH", 0x16, 0x0303, len(new_hs)) + new_hs
+
+        ch_0rtt = _inject_ext(pqc_ch, 0x002A, b"")
+        self.assertEqual(inspect_tls_handshake_pp26_4956(ch_0rtt)["reason"], "FORBIDDEN_EARLY_DATA_0RTT")
+        ch_ech = _inject_ext(pqc_ch, 0xFE0D, b"\x00\x01\x02\x03")
+        self.assertEqual(inspect_tls_handshake_pp26_4956(ch_ech)["reason"], "ENCRYPTED_CLIENT_HELLO_BYPASS")
+        self.assertEqual(inspect_tls_handshake_pp26_4956(ch_ech, allow_ech=True)["action"], "ALLOW")
+        # Empty QUIC datagram -> MALFORMED_PACKET (1-to-1 parity with Rust inspect_quic_packet)
+        self.assertEqual(inspect_quic_packet_pp26_4956(b"")["reason"], "MALFORMED_PACKET")
+
+    def test_v160_loop1_redteam_regressions(self) -> None:
+        """Permanent regression lock for all Loop 1 Red-Team findings (#1 CRITICAL, #2-#3 HIGH, #4-#6 MEDIUM, #7-#8 LOW)."""
+        import base64
+        from socrate_crypto.leak_resilience_loop import aes256_gcm_siv_encrypt
+        from socrate_crypto.threat_feed import PINNED_FEED_PUBKEY_PEM, seal_threat_feed, verify_threat_feed
+        from socrate_crypto.tls_pki_auditor import _validate_live_host_port, audit_config_directory
+
+        # #1 CRITICAL + #2 HIGH + #3 HIGH: PEM blinding, renamed/PBES2 binary DER, context poisoning, P-521 B64, URL-safe B64, >65KB line, C-Z BIP-39, restore sentinel
+        with tempfile.TemporaryDirectory() as td:
+            d = Path(td)
+            (d / "blinded1.py").write_text("# -----BEGIN NOTE-----\nPRIVATE_KEY_HEX = '0x4f3edf983ac636a65a842ce7c78d9aa706d3b113bce9c46f30d7d21715b23b1d'\n", encoding="utf-8")
+            (d / "blinded2.json").write_text('{"cert":"-----BEGIN CERTIFICATE-----\\nABC\\n-----END CERTIFICATE-----","eth_private_key":"0x4f3edf983ac636a65a842ce7c78d9aa706d3b113bce9c46f30d7d21715b23b1d"}\n', encoding="utf-8")
+            subprocess.run(["openssl", "ecparam", "-name", "secp384r1", "-genkey", "-noout", "-outform", "DER", "-out", str(d / "der_hidden.key")], check=True, capture_output=True)
+            p384_pem = subprocess.run(["openssl", "ecparam", "-name", "secp384r1", "-genkey", "-noout"], check=True, capture_output=True).stdout
+            subprocess.run(["openssl", "pkcs8", "-topk8", "-v2", "aes-256-cbc", "-passout", "pass:testpass123", "-outform", "DER", "-out", str(d / "privkey_enc")], input=p384_pem, check=True, capture_output=True)
+            (d / "ctx_poison.json").write_text('{"private_key": "0x4f3edf983ac636a65a842ce7c78d9aa706d3b113bce9c46f30d7d21715b23b1d", "public_key": "0x11223344556677889900aabbccddeeff11223344556677889900aabbccddeeff"}\n', encoding="utf-8")
+            p521_der = subprocess.run(["openssl", "ecparam", "-name", "secp521r1", "-genkey", "-noout", "-outform", "DER"], check=True, capture_output=True).stdout
+            p521_b64 = base64.b64encode(p521_der).decode("ascii")
+            (d / "p521_headerless.txt").write_text("\n".join(p521_b64[i : i + 64] for i in range(0, len(p521_b64), 64)) + "\n", encoding="utf-8")
+            (d / "urlsafe_wg.env").write_text("WG_PSK=n8_-K4mP9qR2vT7wX1yZ5bC8dF0gH3jL6mN9pQ2rS5u\n", encoding="utf-8")
+            (d / "longline_secret.py").write_text("PAD = '" + ("a" * 70000) + "'; PRIVATE_KEY_HEX = '0x4f3edf983ac636a65a842ce7c78d9aa706d3b113bce9c46f30d7d21715b23b1d'\n", encoding="utf-8")
+            (d / "bip39_cz.txt").write_text('WALLET_DATA = ["zebra", "window", "verify", "tunnel", "shadow", "rocket", "quantum", "planet", "ocean", "mirror", "marble", "kitten", "island", "galaxy", "falcon"]\n', encoding="utf-8")
+            (d / ".cryptoshield_post_restore_reseed.json").write_text('{"status": "POST_RESTORE_ROTATION_REQUIRED"}\n', encoding="utf-8")
+
+            res = audit_config_directory(d)
+            caught_crit = {f["location"].split(":")[0] for f in res["findings"] if f["severity"] == "CRITICAL"}
+            for expected_f in (
+                "blinded1.py", "blinded2.json", "der_hidden.key", "privkey_enc",
+                "ctx_poison.json", "p521_headerless.txt", "urlsafe_wg.env",
+                "longline_secret.py", "bip39_cz.txt",
+            ):
+                self.assertIn(expected_f, caught_crit, f"Missed Loop 1 evasion fixture: {expected_f}")
+            self.assertTrue(
+                any(f["rule_id"] == "crypto-post-restore-rotation-required" for f in res["findings"]),
+                "Unacknowledged post-restore sentinel was not flagged",
+            )
+
+        # #4 MEDIUM: Mutated feed_signer_key_id & rogue key_id MUST fail closed even when require_signed=False!
+        raw_doc = json.loads((ROOT / "feeds/cryptoshield_threat_feed_v1.json").read_text(encoding="utf-8"))
+        mut_kid = dict(raw_doc)
+        mut_kid["feed_signer_key_id"] = "attacker-rogue-id"
+        with self.assertRaises(ValueError):
+            verify_threat_feed(mut_kid, require_signed=False)
+        with self.assertRaises(ValueError):
+            verify_threat_feed(mut_kid, pinned_pubkey_pem=PINNED_FEED_PUBKEY_PEM, require_signed=True)
+        tampered_rogue = seal_threat_feed({**raw_doc, "sequence_number": int(raw_doc["sequence_number"]) + 1})
+        tampered_rogue["feed_sig_alg"] = "ECDSA-P384-SHA384"
+        tampered_rogue["feed_signer_key_id"] = "rogue-id"
+        tampered_rogue["feed_signature_b64"] = "AAAA"
+        with self.assertRaises(ValueError):
+            verify_threat_feed(tampered_rogue, require_signed=False)
+
+        # #6 MEDIUM: Exact RFC 8452 Appendix C.2 AEAD_AES_256_GCM_SIV KAT vector
+        got_siv = aes256_gcm_siv_encrypt(
+            bytes.fromhex("0100000000000000000000000000000000000000000000000000000000000000"),
+            bytes.fromhex("030000000000000000000000"),
+            b"",
+            bytes.fromhex("0100000000000000"),
+        ).hex()
+        self.assertEqual(got_siv, "c2ef328e5c71c83b843122130f7364b761e0b97427e3df28")
+
+        # #8a LOW: RFC 6066 §3 SNI omission for IPv4 & IPv6 literals
+        self.assertEqual(_validate_live_host_port("127.0.0.1", 8443, 5.0), ("127.0.0.1:8443", None))
+        self.assertEqual(_validate_live_host_port("::1", 8443, 5.0), ("[::1]:8443", None))
+
+    def test_v160_loop2_redteam_regressions(self) -> None:
+        """Permanent regression lock for all Loop 2 Red-Team findings (HIGH-1/2, MEDIUM-1/2, LOW-1/2/3)."""
+        import base64
+        import inspect
+        from socrate_crypto.threat_feed import (
+            apply_threat_feed_update,
+            build_default_threat_feed,
+            fetch_and_apply_remote_feed,
+            seal_threat_feed,
+        )
+        from socrate_crypto.tls_pki_auditor import audit_config_directory
+
+        with tempfile.TemporaryDirectory() as td:
+            d = Path(td)
+            # HIGH-1: Fake -----BEGIN CERTIFICATE----- block wrapping a real P-384 PKCS#8 private key
+            p384_der = subprocess.run(
+                ["openssl", "ecparam", "-name", "secp384r1", "-genkey", "-noout", "-outform", "DER"],
+                check=True, capture_output=True,
+            ).stdout
+            p384_b64 = base64.b64encode(p384_der).decode("ascii")
+            wrapped = "\n".join(p384_b64[i : i + 64] for i in range(0, len(p384_b64), 64))
+            (d / "fake_cert_hiding_privkey.txt").write_text(
+                f"-----BEGIN CERTIFICATE-----\n{wrapped}\n-----END CERTIFICATE-----\n", encoding="utf-8"
+            )
+
+            # HIGH-2: Same-line trailing comment poisoning & explicit private-key identifier suffix
+            (d / "comment_poison_hex.py").write_text(
+                'ETH_PRIVATE_KEY = "0x4f3edf983ac636a65a842ce7c78d9aa706d3b113bce9c46f30d7d21715b23b1d" # public_key\n',
+                encoding="utf-8",
+            )
+            (d / "comment_poison_b64.env").write_text(
+                "WG_PRIVATE_KEY=n8_-K4mP9qR2vT7wX1yZ5bC8dF0gH3jL6mN9pQ2rS5u # public_key\n",
+                encoding="utf-8",
+            )
+            (d / "suffix_poison.py").write_text(
+                'PRIVATE_KEY_BLOCK = "0x4f3edf983ac636a65a842ce7c78d9aa706d3b113bce9c46f30d7d21715b23b1d"\n'
+                'SIGNING_KEY_CERT_BACKUP = "n8_-K4mP9qR2vT7wX1yZ5bC8dF0gH3jL6mN9pQ2rS5u"\n',
+                encoding="utf-8",
+            )
+
+            # MEDIUM-2: Uppercase BIP-39, multiline JSON BIP-39, URL-safe DER, 32-char wrapped Ed25519 DER
+            (d / "bip39_upper.txt").write_text(
+                "SEED_PHRASE = ABANDON ABILITY ABLE ABOUT ABOVE ABSENT ABSORB ABSTRACT ABSURD ABUSE ACCESS ACCIDENT\n",
+                encoding="utf-8",
+            )
+            (d / "bip39_multiline.json").write_text(
+                json.dumps(
+                    ["zebra", "window", "verify", "tunnel", "shadow", "rocket", "quantum", "planet", "ocean", "mirror", "marble", "kitten", "island", "galaxy", "falcon"],
+                    indent=2,
+                ) + "\n",
+                encoding="utf-8",
+            )
+            ed_der = subprocess.run(
+                ["openssl", "genpkey", "-algorithm", "ED25519", "-outform", "DER"],
+                check=True, capture_output=True,
+            ).stdout
+            ed_urlsafe = base64.urlsafe_b64encode(ed_der).decode("ascii").rstrip("=")
+            (d / "urlsafe_der.txt").write_text(f"blob = '{ed_urlsafe}'\n", encoding="utf-8")
+            ed_b64 = base64.b64encode(ed_der).decode("ascii")
+            (d / "ed_wrapped32.txt").write_text(
+                "\n".join(ed_b64[i : i + 32] for i in range(0, len(ed_b64), 32)) + "\n", encoding="utf-8"
+            )
+
+            # LOW-1: Long >65 KiB comment line must NOT false-positive on ecc-p256-standalone
+            (d / "long_comment.py").write_text("# " + ("x" * 70000) + " prime256v1\n", encoding="utf-8")
+
+            res = audit_config_directory(d)
+            caught_crit = {f["location"].split(":")[0] for f in res["findings"] if f["severity"] == "CRITICAL"}
+            for expected_f in (
+                "fake_cert_hiding_privkey.txt",
+                "comment_poison_hex.py",
+                "comment_poison_b64.env",
+                "suffix_poison.py",
+                "bip39_upper.txt",
+                "bip39_multiline.json",
+                "urlsafe_der.txt",
+                "ed_wrapped32.txt",
+            ):
+                self.assertIn(expected_f, caught_crit, f"Missed Loop 2 evasion fixture: {expected_f}")
+            long_comment_hits = [f for f in res["findings"] if f["location"].startswith("long_comment.py:")]
+            self.assertEqual(long_comment_hits, [], f"Long comment false positive: {long_comment_hits}")
+
+            # MEDIUM-1: Remote fetch defaults to require_signed=True & on-disk signed feed rejects unsigned downgrade!
+            sig_param = inspect.signature(fetch_and_apply_remote_feed).parameters["require_signed"]
+            self.assertIs(sig_param.default, True)
+            signed_disk = d / "signed_feed.json"
+            signed_doc = build_default_threat_feed()
+            signed_disk.write_text(json.dumps(signed_doc, indent=2) + "\n", encoding="utf-8")
+            stripped = {k: v for k, v in signed_doc.items() if not k.startswith("feed_sig")}
+            stripped["sequence_number"] = int(signed_doc["sequence_number"]) + 1
+            stripped = seal_threat_feed(stripped)
+            with self.assertRaises(ValueError):
+                apply_threat_feed_update(stripped, signed_disk)
+
+            # LOW-3: Trailing-slash dangling symlink rejected cleanly by restore_fast_restart.sh
+            dangling = d / "sym_dest"
+            dangling.symlink_to(d / "nonexistent_target")
+            dummy_arch = d / "dummy.tar.gz"
+            dummy_arch.write_bytes(b"not-a-tar")
+            proc_sym = subprocess.run(
+                ["bash", str(ROOT / "scripts/restore_fast_restart.sh"), "--archive", str(dummy_arch), "--dest", f"{dangling}/"],
+                capture_output=True, text=True,
+            )
+            self.assertEqual(proc_sym.returncode, 1)
+            self.assertIn("symlink", proc_sym.stderr.lower())
+
+    def test_v160_loop3_redteam_regressions(self) -> None:
+        """Permanent regression lock for all Loop 3 Red-Team findings (MEDIUM-1/2/3, LOW-1/2/3)."""
+        import base64
+        from socrate_crypto.shield_gui import ShieldState
+        from socrate_crypto.threat_feed import build_default_threat_feed, seal_threat_feed
+        from socrate_crypto.tls_pki_auditor import audit_config_directory
+
+        with tempfile.TemporaryDirectory() as td:
+            d = Path(td)
+            # MEDIUM-1: C-style /* public_key */ comment & adjacent PUBLIC_KEY= on secondary secrets
+            (d / "c_comment_poison.js").write_text(
+                'const wallet_secret = "0x4f3edf983ac636a65a842ce7c78d9aa706d3b113bce9c46f30d7d21715b23b1d" /* public_key */;\n',
+                encoding="utf-8",
+            )
+            (d / "adjacent_env.env").write_text(
+                "PSK=n8_-K4mP9qR2vT7wX1yZ5bC8dF0gH3jL6mN9pQ2rS5u PUBLIC_KEY=abc\n",
+                encoding="utf-8",
+            )
+            # MEDIUM-2: Valid BIP-39 word "will" must NOT suppress genuine mnemonics
+            (d / "bip39_will.txt").write_text(
+                'SEED_PHRASE = "abandon ability able about above absent absorb abstract absurd abuse will accident"\n',
+                encoding="utf-8",
+            )
+            # MEDIUM-3: 24-char wrapped P-384 PKCS#8 DER inside fake BEGIN CERTIFICATE banner
+            p384_der = subprocess.run(
+                ["openssl", "ecparam", "-name", "secp384r1", "-genkey", "-noout", "-outform", "DER"],
+                check=True, capture_output=True,
+            ).stdout
+            p384_b64 = base64.b64encode(p384_der).decode("ascii")
+            wrap24 = "\n".join(p384_b64[i : i + 24] for i in range(0, len(p384_b64), 24))
+            (d / "fake_cert_24.txt").write_text(
+                f"-----BEGIN CERTIFICATE-----\n{wrap24}\n-----END CERTIFICATE-----\n", encoding="utf-8"
+            )
+            # LOW-1: Long >65 KiB line with code + inline # comment must NOT false-positive
+            (d / "long_inline_comment.py").write_text("x = 1 # " + ("a" * 70000) + " prime256v1\n", encoding="utf-8")
+
+            res = audit_config_directory(d)
+            caught_crit = {f["location"].split(":")[0] for f in res["findings"] if f["severity"] == "CRITICAL"}
+            for expected_f in ("c_comment_poison.js", "adjacent_env.env", "bip39_will.txt", "fake_cert_24.txt"):
+                self.assertIn(expected_f, caught_crit, f"Missed Loop 3 evasion fixture: {expected_f}")
+            self.assertEqual(
+                [f for f in res["findings"] if f["location"].startswith("long_inline_comment.py:")],
+                [],
+            )
+
+            # LOW-2: Multiple trailing slashes on dangling symlink rejected immediately
+            dangling = d / "sym_multi"
+            dangling.symlink_to(d / "missing_target")
+            dummy_arch = d / "dummy.tar.gz"
+            dummy_arch.write_bytes(b"not-a-tar")
+            proc_sym = subprocess.run(
+                ["bash", str(ROOT / "scripts/restore_fast_restart.sh"), "--archive", str(dummy_arch), "--dest", f"{dangling}///"],
+                capture_output=True, text=True,
+            )
+            self.assertEqual(proc_sym.returncode, 1)
+            self.assertIn("symlink", proc_sym.stderr.lower())
+
+        # LOW-3: In-memory ShieldState(feed_path=None) blocks unsigned downgrade of ECDSA-P384 signed feed
+        st_mem = ShieldState(feed_path=None)
+        unsigned_next = seal_threat_feed({**build_default_threat_feed(), "sequence_number": build_default_threat_feed()["sequence_number"] + 1})
+        with self.assertRaises(ValueError):
+            st_mem.update_feed(unsigned_next)
 
 
 class TestSkillSelftests(unittest.TestCase):

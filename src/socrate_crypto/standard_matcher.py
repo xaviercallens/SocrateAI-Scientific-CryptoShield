@@ -646,13 +646,13 @@ STANDARD_ALGORITHM_CATALOG: Tuple[StandardAlgorithmMatch, ...] = (
         current_status="AT_RISK_HNDL",
         classical_security_bits=127.0,
         quantum_resistant_or_hndl_safe=False,
-        plan_b_quick_match="Zero address reuse (hash-hidden unspent P2WPKH / fresh EOAs; avoid P2TR cold storage) + M-of-N CommitRevealCustodyVault.sol + RFC 6979",
+        plan_b_quick_match="Zero address reuse (hash-hidden P2WPKH/fresh EOAs; avoid P2TR) + CommitRevealCustodyVault.sol + FIPS 186-5 Hedged ECDSA (RFC 6979 + fresh CSPRNG + constant-time ladder + post-sign self-verify)",
         long_term_pqc_target="Bitcoin BIP-360 (P2MR) + Post-Quantum L1/AA Signature Verification (EIP-7702 / ERC-4337 ML-DSA/SLH-DSA)",
         patch_kit_artifacts=(
             "patches/wave2/p1_secp256k1_custody/CommitRevealCustodyVault.sol",
             "patches/wave2/p1_secp256k1_custody/secp256k1_custody_policy.json",
         ),
-        rationale="Exposed on-chain public keys (P2PK/P2TR/reused EOAs) face permanent key-recovery risk; hash-hidden keys + commit-reveal cut exposure from years to ~10 minutes with zero L1 hardfork.",
+        rationale="Exposed on-chain public keys face quantum recovery, while partial-nonce timing leaks (HNP lattice attacks) and single-fault glitches on pure deterministic RFC 6979 recover private keys; mandate FIPS 186-5 Hedged ECDSA + post-sign self-verify + hash-hidden keys.",
     ),
     # ------------------------------------------------------------------
     # COMPLIANT — Approved Interim Stopgaps (INTERIM_OK)
@@ -709,8 +709,8 @@ STANDARD_ALGORITHM_CATALOG: Tuple[StandardAlgorithmMatch, ...] = (
             "oid": "1.3.132.0.34",
             "tls_group": "0x0018 (secp384r1)",
             "ike_dh_group": "20 (ECP-384)",
-            "jws_alg": "ES384",
-            "policy": "NSA PP-26-4956 Action 3 Interim OK; Chrome 164 Compliant",
+            "jws_alg": "ES384 (FIPS 186-5 Hedged ECDSA)",
+            "policy": "NSA PP-26-4956 Action 3 Interim OK; Chrome 164 Compliant; FIPS 186-5 Hedged ECDSA",
         },
         epistemic_tag="OFFICIAL_POLICY",
         plan_b_workstream="COMPLIANT",
@@ -718,10 +718,10 @@ STANDARD_ALGORITHM_CATALOG: Tuple[StandardAlgorithmMatch, ...] = (
         current_status="INTERIM_OK",
         classical_security_bits=191.8,
         quantum_resistant_or_hndl_safe=False,
-        plan_b_quick_match="Interim compliant (192b Pollard-rho; [HYPOTHETICAL_STRESS_TEST: 128b even under r/3]); pair with RFC 10024 hybrid KEX for HNDL",
+        plan_b_quick_match="Interim compliant (192b Pollard-rho; [HYPOTHETICAL_STRESS_TEST: 128b even under r/3]); mandate FIPS 186-5 Hedged ECDSA (RFC 6979 + fresh CSPRNG entropy + constant-time ladder + post-sign self-verify) + RFC 10024 hybrid KEX",
         long_term_pqc_target="SecP384r1MLKEM1024 (0x11ED) + ML-DSA-87 (FIPS 204) before NIST IR 8547 2030 deprecation",
         patch_kit_artifacts=("patches/wave1/p0_webpki_tls/nginx_p384_tls13.conf",),
-        rationale="Approved NSA PP-26-4956 Action 3 & Chrome 164 interim bridge; does not protect confidentiality against future quantum HNDL without hybrid ML-KEM or PSK.",
+        rationale="Approved NSA PP-26-4956 & Chrome 164 interim bridge. Signing MUST enforce FIPS 186-5 Hedged ECDSA (RFC 6979 + fresh CSPRNG + constant-time ladder + post-sign self-verify) to defeat both partial-nonce HNP lattice attacks and single-fault glitches on pure deterministic RFC 6979.",
     ),
     StandardAlgorithmMatch(
         canonical_name="NIST-P521",
@@ -806,6 +806,31 @@ STANDARD_ALGORITHM_CATALOG: Tuple[StandardAlgorithmMatch, ...] = (
         long_term_pqc_target="AES-256-GCM + SHA-384 (CNSA 2.0) or ChaCha20-Poly1305 (commercial)",
         patch_kit_artifacts=("patches/industry_plan_b/b1_webpki_proxies/haproxy_p384_tls13.cfg",),
         rationale="256-bit symmetric commercial AEAD; excluded from CNSA 2.0 which mandates AES-256-GCM + SHA-384.",
+    ),
+    StandardAlgorithmMatch(
+        canonical_name="AES-256-GCM-SIV",
+        category="Symmetric/Hash",
+        aliases=(
+            "aes-256-gcm-siv", "aes256-gcm-siv", "aes-256-gcmsiv",
+            "rfc8452", "rfc-8452", "aead_aes_256_gcm_siv", "aes_256_gcm_siv",
+        ),
+        standard_ids={
+            "rfc": "IETF RFC 8452 (AES-GCM-SIV: Nonce-Misuse-Resistant Authenticated Encryption)",
+            "policy": "Commercial PQC Compliant 256-bit AEAD for VM/Container/Snapshot Hosts (Use AES-256-GCM where strict CNSA 2.0 is mandated)",
+        },
+        epistemic_tag="OFFICIAL_POLICY",
+        plan_b_workstream="COMPLIANT",
+        priority="COMPLIANT_PQC",
+        current_status="COMMERCIAL_PQC_COMPLIANT",
+        classical_security_bits=256.0,
+        quantum_resistant_or_hndl_safe=True,
+        plan_b_quick_match="Nonce-misuse-resistant 256-bit AEAD (RFC 8452) defeating GCM Forbidden Attack on VM/container snapshot rollback; still rotate keys post-restore",
+        long_term_pqc_target="AES-256-GCM-SIV (RFC 8452 snapshot-safe AEAD) or CNSA 2.0 AES-256-GCM with HSM-enforced unique nonces",
+        patch_kit_artifacts=(
+            "patches/wave3/runux_kernel/src/esp_rfc8784_ppk.rs",
+            "patches/industry_plan_b/b1_webpki_proxies/openssl35_rfc10024_hybrid.cnf",
+        ),
+        rationale="Synthetic-IV (SIV) derives authentication tag and counter key from both nonce and plaintext, preventing universal GF(2^128) GHASH-key recovery under accidental VM snapshot nonce reuse while preserving 256-bit Grover safety.",
     ),
     StandardAlgorithmMatch(
         canonical_name="SHA3-384-512",
@@ -955,7 +980,7 @@ STANDARD_ALGORITHM_CATALOG: Tuple[StandardAlgorithmMatch, ...] = (
         aliases=("hs384", "hs512"),
         standard_ids={
             "rfc": "RFC 7518 (HMAC-SHA-384 / HMAC-SHA-512)",
-            "policy": "Plan B B4 Symmetric JWT Guard (requires >=48B key for HS384, >=64B for HS512, TTL <= 15m)",
+            "policy": "Plan B B4 Single-Issuer / Same-Trust-Domain Internal Token Guard ONLY (>=48B HS384, >=64B HS512, TTL <= 15m; use ES384/ML-DSA-87 across services)",
         },
         epistemic_tag="OFFICIAL_POLICY",
         plan_b_workstream="COMPLIANT",
@@ -963,13 +988,13 @@ STANDARD_ALGORITHM_CATALOG: Tuple[StandardAlgorithmMatch, ...] = (
         current_status="CNSA_2_0_COMPLIANT",
         classical_security_bits=192.0,
         quantum_resistant_or_hndl_safe=True,
-        plan_b_quick_match="Symmetric HMAC-SHA-384/512 closes asymmetric ECC forgery on internal service JWTs with >=48B/64B secrets",
-        long_term_pqc_target="Internal HS384/HS512 (symmetric) or external ML-DSA-87 (COSE/JOSE PQC)",
+        plan_b_quick_match="Restrict strictly to single-issuer / same-trust-domain internal tokens (>=48B/64B secret, zero external verifier blast radius); mandate asymmetric ES384 (Hedged) whenever multiple verifier microservices exist",
+        long_term_pqc_target="Single-issuer internal HS384/HS512 ONLY, or asymmetric ML-DSA-87 (FIPS 204) / Hedged ES384 for multi-service verifiers",
         patch_kit_artifacts=(
             "patches/industry_plan_b/b4_ssh_jwt_supplychain/jwt_es384_hs384_guard.py",
             "patches/industry_plan_b/b4_ssh_jwt_supplychain/jwt_es384_hs384_guard.mjs",
         ),
-        rationale="Uses CNSA 2.0 SHA-384/512 symmetric MAC primitives immune to Shor's algorithm.",
+        rationale="Uses CNSA 2.0 SHA-384/512 symmetric MACs immune to Shor, but any compromised verifier holding the shared secret can forge arbitrary tokens; restrict to single-issuer / same-trust-domain internal tokens and mandate ES384 (Hedged) or ML-DSA-87 for multi-service verification.",
     ),
     StandardAlgorithmMatch(
         canonical_name="AES-256-GCM",
@@ -978,7 +1003,7 @@ STANDARD_ALGORITHM_CATALOG: Tuple[StandardAlgorithmMatch, ...] = (
         standard_ids={
             "tls_cipher": "0x1302 (TLS_AES_256_GCM_SHA384)",
             "ike_encr": "AES-256-GCM (256-bit key + 4B salt)",
-            "policy": "NSA CNSA 2.0 Compliant (FIPS 197 + SP 800-38D)",
+            "policy": "NSA CNSA 2.0 Compliant (FIPS 197 + SP 800-38D — strictly unique nonces required)",
         },
         epistemic_tag="OFFICIAL_POLICY",
         plan_b_workstream="COMPLIANT",
@@ -986,10 +1011,10 @@ STANDARD_ALGORITHM_CATALOG: Tuple[StandardAlgorithmMatch, ...] = (
         current_status="CNSA_2_0_COMPLIANT",
         classical_security_bits=256.0,
         quantum_resistant_or_hndl_safe=True,
-        plan_b_quick_match="No symmetric replacement required (ensure key agreement uses PSK/PPK or ML-KEM hybrid)",
-        long_term_pqc_target="AES-256-GCM (CNSA 2.0 standard)",
+        plan_b_quick_match="CNSA 2.0 compliant ONLY with strict nonce uniqueness; warn against VM/container snapshot nonce reuse (Forbidden Attack) — use AES-256-GCM-SIV (RFC 8452) or enforce post-restore key rotation on snapshot-capable hosts",
+        long_term_pqc_target="AES-256-GCM (strictly unique nonces / post-restore key rotation) or AES-256-GCM-SIV (RFC 8452) on snapshot-capable hosts",
         patch_kit_artifacts=("patches/wave3/runux_kernel/src/esp_rfc8784_ppk.rs",),
-        rationale="Full 256-bit symmetric AEAD security; resilient to both classical and Grover quantum search.",
+        rationale="Full 256-bit symmetric AEAD security against Grover, but a single nonce reuse under VM/container snapshot rollback leaks the GF(2^128) GHASH key (Forbidden Attack) enabling universal forgery; use AES-256-GCM-SIV (RFC 8452) or strict post-restore key rotation on snapshot-capable hosts.",
     ),
     StandardAlgorithmMatch(
         canonical_name="RFC8784-PPK-AND-WG-PSK-256",
@@ -1020,7 +1045,7 @@ STANDARD_ALGORITHM_CATALOG: Tuple[StandardAlgorithmMatch, ...] = (
         aliases=("lms", "hss", "xmss", "xmssmt", "sp-800-208", "rfc8554", "rfc8391"),
         standard_ids={
             "standards": "NIST SP 800-208; IETF RFC 8554 (LMS/HSS); RFC 8391 (XMSS)",
-            "policy": "NSA CNSA 2.0 Compliant for Firmware & Software Signing (Strict State Management Required)",
+            "policy": "NSA CNSA 2.0 Compliant for Firmware & Software Signing (Hardware HSM/TPM Monotonic State Counter Required)",
         },
         epistemic_tag="OFFICIAL_POLICY",
         plan_b_workstream="COMPLIANT",
@@ -1028,10 +1053,10 @@ STANDARD_ALGORITHM_CATALOG: Tuple[StandardAlgorithmMatch, ...] = (
         current_status="CNSA_2_0_COMPLIANT",
         classical_security_bits=256.0,
         quantum_resistant_or_hndl_safe=True,
-        plan_b_quick_match="CNSA 2.0 compliant for firmware/code signing (enforce HSM monotonic state counter; use ML-DSA-87 if stateless needed)",
-        long_term_pqc_target="LMS/XMSS (HSM-backed firmware) or stateless ML-DSA-87 (FIPS 204)",
+        plan_b_quick_match="Mandate hardware HSM/TPM monotonic state counter (NEVER VM/container disk state, as WOTS+ leaf reuse breaks security) or migrate to stateless SLH-DSA / ML-DSA-87",
+        long_term_pqc_target="LMS/XMSS strictly inside HSM/TPM monotonic-counter hardware, or stateless SLH-DSA (FIPS 205) / ML-DSA-87 (FIPS 204)",
         patch_kit_artifacts=("patches/industry_plan_b/b4_ssh_jwt_supplychain/cosign_dual_sign_workflow.yml",),
-        rationale="Hash-based signatures rely solely on hash preimage/collision resistance with zero lattice or discrete-log assumptions.",
+        rationale="Hash-based WOTS+ one-time leaves suffer catastrophic forgery after even a single VM/container snapshot rollback reuses a leaf index; require hardware HSM/TPM monotonic counter isolation or stateless SLH-DSA / ML-DSA-87.",
     ),
     StandardAlgorithmMatch(
         canonical_name="CNSA2-MLKEM1024-MLDSA87",
@@ -1138,6 +1163,7 @@ def match_standard_algorithm(query: str) -> Optional[Dict[str, Any]]:
         if hit is not None:
             out = asdict(hit)
             out["matched_query"] = query
+            out["matched_standard"] = hit.canonical_name
             return out
     return None
 
