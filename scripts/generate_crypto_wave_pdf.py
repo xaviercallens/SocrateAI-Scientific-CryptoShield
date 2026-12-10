@@ -285,6 +285,7 @@ def build_wave_report_html(
     planb52 = local_b.get("plan_b_wave_b5_2_custody_descriptors_aa_audit")
     planb62 = local_b.get("plan_b_wave_b6_2_cbom_diff_sarif_governance")
     planb13 = local_b.get("plan_b_wave_b1_3_cloud_gateways_dotnet_audit")
+    planb23 = local_b.get("plan_b_wave_b2_3_zkvm_stark_audit")
     rust_t = local_b.get("rust_runux_crypto_fw_tests", {})
 
     b2_bench_row = ""
@@ -451,6 +452,17 @@ def build_wave_report_html(
             f"      <td>{_esc(planb13.get('p95_ms', 0))} ms</td>\n"
             f"      <td>{_esc(planb13.get('p99_ms', 0))} ms</td>\n"
             f"      <td>{_esc(planb13.get('total_findings', 0))} findings, {_esc(planb13.get('dry_run_patch_diffs_count', 0))} dry-run diffs</td>\n"
+            "    </tr>\n"
+        )
+    if isinstance(planb23, dict):
+        b2_bench_row += (
+            "    <tr>\n"
+            "      <td><strong>Plan B B2.3 zkVM &amp; STARK Migration</strong></td>\n"
+            "      <td>SP1 / RISC Zero / Cairo Garaga BN254 wrap + Dev-Mode + Compound FRI + Rule 17 diffs</td>\n"
+            f"      <td>{_esc(planb23.get('p50_ms', 0))} ms</td>\n"
+            f"      <td>{_esc(planb23.get('p95_ms', 0))} ms</td>\n"
+            f"      <td>{_esc(planb23.get('p99_ms', 0))} ms</td>\n"
+            f"      <td>{_esc(planb23.get('total_findings', 0))} findings, {_esc(planb23.get('dry_run_patch_diffs_count', 0))} dry-run diffs</td>\n"
             "    </tr>\n"
         )
 

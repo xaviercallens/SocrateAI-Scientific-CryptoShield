@@ -873,6 +873,58 @@ def run_local_benchmarks(iterations: int = 200) -> Dict[str, Any]:
         **_summarize_ms(b13_times_ms),
     }
 
+    # 3Q. Plan B Wave B2.3 zkVM (SP1 / RISC Zero / Cairo Garaga) & FRI Soundness Migration Benchmark
+    b23_times_ms: List[float] = []
+    last_b23_summary: Dict[str, Any] = {}
+    with tempfile.TemporaryDirectory(prefix="socrate_bench_b23_") as td_b23:
+        root_b23 = Path(td_b23)
+        (root_b23 / "sp1_prover.rs").write_text(
+            "use sp1_sdk::{ProverClient, SP1ProofMode, SP1Stdin};\n"
+            "pub fn prove() {\n"
+            "    let client = ProverClient::from_env();\n"
+            "    let _mode = SP1ProofMode::Plonk;\n"
+            "    let _p = client.prove(&pk, &SP1Stdin::new()).groth16().run();\n"
+            "}\n",
+            encoding="utf-8",
+        )
+        (root_b23 / "risc0_prover.rs").write_text(
+            "use risc0_zkvm::{ProverOpts, InnerReceipt};\n"
+            "pub fn run() {\n"
+            "    let _o = ProverOpts::groth16();\n"
+            "    let _f = InnerReceipt::Fake;\n"
+            "}\n",
+            encoding="utf-8",
+        )
+        (root_b23 / "garaga.cairo").write_text(
+            "fn v(p: Span<felt252>) -> bool { verify_groth16_proof_bn254(p) }\n",
+            encoding="utf-8",
+        )
+        (root_b23 / "Dockerfile").write_text(
+            "FROM debian:bookworm-slim\n"
+            "ENV RISC0_DEV_MODE=off\n"
+            "ENV SP1_PROVER mock\n",
+            encoding="utf-8",
+        )
+        (root_b23 / "fri_cfg.yaml").write_text(
+            "stark:\n"
+            "  blowup_factor: 4\n"
+            "  num_queries: 28\n",
+            encoding="utf-8",
+        )
+        for _ in range(15):
+            t0 = time.perf_counter_ns()
+            b23_plan = generate_industry_remediation_plan(root_b23)
+            b23_times_ms.append((time.perf_counter_ns() - t0) / 1_000_000.0)
+            last_b23_summary = {
+                "total_findings": b23_plan["total_findings"],
+                "dry_run_patch_diffs_count": b23_plan["dry_run_patch_diffs_count"],
+                "matched_standards": [m["canonical_name"] for m in b23_plan["standard_algorithm_matches"]],
+            }
+    results["plan_b_wave_b2_3_zkvm_stark_audit"] = {
+        **last_b23_summary,
+        **_summarize_ms(b23_times_ms),
+    }
+
     # 4. Rust `#![no_std]` `runux-crypto-fw` cargo test timing & exact count
     cargo_toml = ROOT / "patches" / "wave3" / "runux_kernel" / "Cargo.toml"
     cargo_bin = shutil.which("cargo") or (
@@ -1379,6 +1431,10 @@ def main(argv: Optional[List[str]] = None) -> int:
     b13_res = lb.get("plan_b_wave_b1_3_cloud_gateways_dotnet_audit")
     if not isinstance(b13_res, dict) or int(b13_res.get("total_findings", 0)) < 9 or int(b13_res.get("dry_run_patch_diffs_count", 0)) < 3:
         print("ERROR: Wave B1.3 Multi-Cloud Gateways & .NET TLS 1.3 local benchmark gate failed!", file=sys.stderr)
+        return 1
+    b23_res = lb.get("plan_b_wave_b2_3_zkvm_stark_audit")
+    if not isinstance(b23_res, dict) or int(b23_res.get("total_findings", 0)) < 12 or int(b23_res.get("dry_run_patch_diffs_count", 0)) < 3:
+        print("ERROR: Wave B2.3 zkVM & Pairing-Free STARK Migration local benchmark gate failed!", file=sys.stderr)
         return 1
     rust_res = lb.get("rust_runux_crypto_fw_tests")
     if rust_res is not None and rust_res.get("passed") is False:

@@ -1,5 +1,5 @@
 {
-  "kit_version": "2.15.0-planb-wave-b1-cloud-gateways-dotnet",
+  "kit_version": "2.16.0-planb-wave-b2-zkvm-stark-migration",
   "scope": "Plan B General Industry Quick-Win Non-PQC & Hybrid Protection Suite (Workstreams B1-B6)",
   "epistemic_basis": "OFFICIAL_POLICY (Chrome 164 Mar 15 2027, NSA PP-26-4956, NIST IR 8547, RFC 8784, RFC 8725, RFC 10024, EIP-2537, BIP-360 P2MR)",
   "workstreams": {
@@ -38,7 +38,11 @@
       "Circom/snarkjs/Arkworks -> BLS12-381 / STARK Dry-Run Exit Helper",
       "Hardened EIP-2537 BLS12-381 Groth16 Verifier (0x0b/0x0c/0x0f, Fp/Fr bounds)",
       "Rust Zero-Pairing FRI/STARK Settlement Adapter (Plonky3/BabyBear/Goldilocks)",
-      "ZK Bridge Circuit-Breaker & Staged Pairing Exit Policy YAML"
+      "ZK Bridge Circuit-Breaker & Staged Pairing Exit Policy YAML",
+      "Succinct SP1 Native Hash-Based STARK Prover/Verifier Policy Gate (Rust)",
+      "RISC Zero Native Succinct STARK Receipt Policy Gate & Dev-Mode Guard (Rust)",
+      "Aztec Noir / Barretenberg & zkVM Pairing-Exit FRI Security Policy YAML",
+      "Starknet / Cairo 2.x Native Stwo Hash-Based STARK Settlement Gate (Cairo)"
     ],
     "B3_P1_VPN_IPsec": [
       "Libreswan RFC 8784 Mandatory PPK",
@@ -80,7 +84,7 @@
       "Kubernetes Restricted-PSS Scheduled CBOM Fleet Audit CronJob YAML"
     ]
   },
-  "file_count": 64,
+  "file_count": 68,
   "files": [
     "b1_webpki_proxies/Caddyfile.p384_tls13",
     "b1_webpki_proxies/apache_p384_tls13.conf",
@@ -110,10 +114,14 @@
     "b1_webpki_proxies/spring_boot_tomcat_tls13_p384.yml",
     "b1_webpki_proxies/traefik_p384_tls13.yaml",
     "b2_bn254_zk/StarkBridgeSettlementAdapter.sol",
+    "b2_bn254_zk/cairo_stwo_stark_settlement_verifier.cairo",
     "b2_bn254_zk/circom_to_bls12_381_or_stark.sh",
     "b2_bn254_zk/eip2537_bls12_381_groth16_verifier.sol",
     "b2_bn254_zk/gnark_bls12_381_migration.go",
     "b2_bn254_zk/halo2_kzg_to_fri_stark_migration.rs",
+    "b2_bn254_zk/noir_barretenberg_migration_policy.yaml",
+    "b2_bn254_zk/risc0_stark_verifier_policy.rs",
+    "b2_bn254_zk/sp1_hash_stark_prover_policy.rs",
     "b2_bn254_zk/zk_bridge_circuit_breaker_policy.yaml",
     "b3_vpn_ipsec/aws_site_to_site_vpn_ikev2_p384.tf",
     "b3_vpn_ipsec/istio_cilium_mesh_mtls_p384.yaml",

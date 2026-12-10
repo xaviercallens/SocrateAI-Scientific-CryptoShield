@@ -1790,6 +1790,1111 @@ spec:
         - "FriStarkSettlementGate"
 """
 
+SP1_HASH_STARK_PROVER_POLICY_RS = r"""// Plan B [P0.2 / Wave B2.3] — Succinct SP1 zkVM Native Hash-Based STARK Prover & Verifier Policy Gate
+// Addresses Botrel ePrint 2026/2831 (PEER_REVIEWED: 254-bit pairing STNFS 2^95.4) and
+// NSA PP-26-4956 (OFFICIAL_POLICY: Dec 2, 2026 pairing-curve exit).
+//
+// CRITICAL SECURITY INVARIANT:
+// Calling SP1 `.groth16()` or `.plonk()` wraps a hash-based STARK inside a legacy 254-bit pairing SNARK,
+// silently collapsing post-quantum STARK soundness down to 95.4-bit classical STNFS.
+// This standalone zero-dependency Rust policy gate enforces native `CompressedStark` / `CoreStark`
+// FRI proofs (BabyBear / KoalaBear / Goldilocks), branchless constant-time vkey pinning,
+// fail-closed `SP1_PROVER` env verification, compound FRI soundness (`log2(blowup) * queries >= bits`),
+// bounded replay-nullifier storage, and FIPS 180-4 SHA-256 domain-separated nullifiers.
+
+use std::collections::BTreeSet;
+use std::hint::black_box;
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[repr(u8)]
+pub enum Sp1ProofEnvelope {
+    CoreStark = 1,
+    CompressedStark = 2,
+    PairingSnarkWrapper = 3,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[repr(u8)]
+pub enum StarkField {
+    BabyBear = 1,
+    KoalaBear = 2,
+    Goldilocks = 3,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[repr(u8)]
+pub enum FriHashCommitment {
+    Poseidon2 = 1,
+    Blake3 = 2,
+    Sha256 = 3,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Sp1PolicyError {
+    InvalidPolicy(&'static str),
+    GatePaused,
+    MockProverActiveInEnvironment,
+    PairingWrapperForbidden,
+    CoreStarkNotPermitted,
+    MockProverForbidden,
+    DisallowedField,
+    DisallowedHashCommitment,
+    WeakFriSecurityBits { got: u16, min: u16 },
+    WeakFriBlowupFactor { got: u16, min: u16 },
+    WeakFriQueries { got: u16, min: u16 },
+    WeakCompoundFriSoundness { effective_bits: u32, min_bits: u32 },
+    InvalidProofLength(usize),
+    DomainMismatch,
+    ZeroPublicValuesDigest,
+    UnknownVerificationKey,
+    NullifierAlreadyConsumed,
+    NullifierCapacityExceeded,
+    CryptographicVerificationFailed,
+}
+
+#[derive(Debug, Clone)]
+pub struct Sp1StarkPolicy {
+    pub allowed_vkey_hashes: Vec<[u8; 32]>,
+    pub allowed_fields: Vec<StarkField>,
+    pub allowed_hash_commitments: Vec<FriHashCommitment>,
+    pub chain_id: u64,
+    pub settlement_contract: [u8; 20],
+    pub min_fri_conjectured_bits: u16,
+    pub min_fri_blowup_factor: u16,
+    pub min_fri_queries: u16,
+    pub max_tracked_nullifiers: usize,
+    pub forbid_mock_prover: bool,
+    pub allow_core_stark: bool,
+}
+
+#[derive(Debug, Clone)]
+pub struct Sp1ProofSubmission {
+    pub envelope: Sp1ProofEnvelope,
+    pub field: StarkField,
+    pub hash_commitment: FriHashCommitment,
+    pub vkey_hash: [u8; 32],
+    pub public_values_sha256: [u8; 32],
+    pub proof_bytes_len: usize,
+    pub fri_conjectured_bits: u16,
+    pub fri_blowup_factor: u16,
+    pub fri_queries: u16,
+    pub is_mock_prover: bool,
+    pub domain_chain_id: u64,
+    pub domain_contract: [u8; 20],
+}
+
+pub struct Sp1StarkSettlementGate {
+    policy: Sp1StarkPolicy,
+    paused: bool,
+    consumed_nullifiers: BTreeSet<[u8; 32]>,
+}
+
+const MIN_STARK_PROOF_BYTES: usize = 1024;
+const MAX_STARK_PROOF_BYTES: usize = 16 * 1024 * 1024;
+
+#[inline(never)]
+fn ct_eq_bytes_mask(a: &[u8], b: &[u8]) -> u8 {
+    if a.len() != b.len() {
+        return 0;
+    }
+    let mut diff: u8 = 0;
+    for i in 0..a.len() {
+        diff |= black_box(a[i]) ^ black_box(b[i]);
+    }
+    // Branchless equality mask: 1 iff diff == 0, else 0.
+    (((black_box(diff) as u16).wrapping_sub(1) >> 8) as u8) & 1
+}
+
+#[inline(never)]
+fn ct_contains_32(allowlist: &[[u8; 32]], target: &[u8; 32]) -> bool {
+    let mut found: u8 = 0;
+    for item in allowlist {
+        found |= ct_eq_bytes_mask(item, target);
+    }
+    black_box(found) == 1
+}
+
+/// Fail-closed check ensuring `SP1_PROVER` is neither `"mock"` nor non-UTF-8 garbage.
+pub fn check_env_sp1_prover_not_mock() -> Result<(), Sp1PolicyError> {
+    match std::env::var("SP1_PROVER") {
+        Ok(raw) => {
+            if raw.trim().eq_ignore_ascii_case("mock") {
+                return Err(Sp1PolicyError::MockProverActiveInEnvironment);
+            }
+            Ok(())
+        }
+        Err(std::env::VarError::NotPresent) => Ok(()),
+        Err(std::env::VarError::NotUnicode(_)) => Err(Sp1PolicyError::MockProverActiveInEnvironment),
+    }
+}
+
+/// Exact FIPS 180-4 SHA-256 (stdlib-only) for collision-resistant domain-separated nullifiers.
+pub fn sha256_fips180_4(data: &[u8]) -> [u8; 32] {
+    const K: [u32; 64] = [
+        0x428a2f98, 0x71374491, 0xb5c0fbcf, 0xe9b5dba5, 0x3956c25b, 0x59f111f1, 0x923f82a4, 0xab1c5ed5,
+        0xd807aa98, 0x12835b01, 0x243185be, 0x550c7dc3, 0x72be5d74, 0x80deb1fe, 0x9bdc06a7, 0xc19bf174,
+        0xe49b69c1, 0xefbe4786, 0x0fc19dc6, 0x240ca1cc, 0x2de92c6f, 0x4a7484aa, 0x5cb0a9dc, 0x76f988da,
+        0x983e5152, 0xa831c66d, 0xb00327c8, 0xbf597fc7, 0xc6e00bf3, 0xd5a79147, 0x06ca6351, 0x14292967,
+        0x27b70a85, 0x2e1b2138, 0x4d2c6dfc, 0x53380d13, 0x650a7354, 0x766a0abb, 0x81c2c92e, 0x92722c85,
+        0xa2bfe8a1, 0xa81a664b, 0xc24b8b70, 0xc76c51a3, 0xd192e819, 0xd6990624, 0xf40e3585, 0x106aa070,
+        0x19a4c116, 0x1e376c08, 0x2748774c, 0x34b0bcb5, 0x391c0cb3, 0x4ed8aa4a, 0x5b9cca4f, 0x682e6ff3,
+        0x748f82ee, 0x78a5636f, 0x84c87814, 0x8cc70208, 0x90befffa, 0xa4506ceb, 0xbef9a3f7, 0xc67178f2,
+    ];
+    let mut h: [u32; 8] = [
+        0x6a09e667, 0xbb67ae85, 0x3c6ef372, 0xa54ff53a,
+        0x510e527f, 0x9b05688c, 0x1f83d9ab, 0x5be0cd19,
+    ];
+    let bit_len = (data.len() as u64)
+        .checked_mul(8)
+        .expect("sha256_fips180_4 input bit-length overflow");
+    let mut msg = Vec::with_capacity(data.len() + 72);
+    msg.extend_from_slice(data);
+    msg.push(0x80);
+    while (msg.len() % 64) != 56 {
+        msg.push(0x00);
+    }
+    msg.extend_from_slice(&bit_len.to_be_bytes());
+
+    for chunk in msg.chunks_exact(64) {
+        let mut w = [0u32; 64];
+        for i in 0..16 {
+            w[i] = u32::from_be_bytes([
+                chunk[4 * i],
+                chunk[4 * i + 1],
+                chunk[4 * i + 2],
+                chunk[4 * i + 3],
+            ]);
+        }
+        for i in 16..64 {
+            let s0 = w[i - 15].rotate_right(7) ^ w[i - 15].rotate_right(18) ^ (w[i - 15] >> 3);
+            let s1 = w[i - 2].rotate_right(17) ^ w[i - 2].rotate_right(19) ^ (w[i - 2] >> 10);
+            w[i] = w[i - 16].wrapping_add(s0).wrapping_add(w[i - 7]).wrapping_add(s1);
+        }
+        let [mut a, mut b, mut c, mut d, mut e, mut f, mut g, mut hh] = h;
+        for i in 0..64 {
+            let s1 = e.rotate_right(6) ^ e.rotate_right(11) ^ e.rotate_right(25);
+            let ch = (e & f) ^ ((!e) & g);
+            let temp1 = hh.wrapping_add(s1).wrapping_add(ch).wrapping_add(K[i]).wrapping_add(w[i]);
+            let s0 = a.rotate_right(2) ^ a.rotate_right(13) ^ a.rotate_right(22);
+            let maj = (a & b) ^ (a & c) ^ (b & c);
+            let temp2 = s0.wrapping_add(maj);
+            hh = g;
+            g = f;
+            f = e;
+            e = d.wrapping_add(temp1);
+            d = c;
+            c = b;
+            b = a;
+            a = temp1.wrapping_add(temp2);
+        }
+        h[0] = h[0].wrapping_add(a);
+        h[1] = h[1].wrapping_add(b);
+        h[2] = h[2].wrapping_add(c);
+        h[3] = h[3].wrapping_add(d);
+        h[4] = h[4].wrapping_add(e);
+        h[5] = h[5].wrapping_add(f);
+        h[6] = h[6].wrapping_add(g);
+        h[7] = h[7].wrapping_add(hh);
+    }
+
+    let mut out = [0u8; 32];
+    for (i, word) in h.iter().enumerate() {
+        out[4 * i..4 * i + 4].copy_from_slice(&word.to_be_bytes());
+    }
+    out
+}
+
+impl Sp1StarkPolicy {
+    pub fn validate(&self) -> Result<(), Sp1PolicyError> {
+        if self.allowed_vkey_hashes.is_empty() {
+            return Err(Sp1PolicyError::InvalidPolicy("allowed_vkey_hashes must be non-empty"));
+        }
+        if self.allowed_vkey_hashes.iter().any(|vk| *vk == [0u8; 32]) {
+            return Err(Sp1PolicyError::InvalidPolicy("all-zero vkey_hash is forbidden"));
+        }
+        if self.allowed_fields.is_empty() {
+            return Err(Sp1PolicyError::InvalidPolicy("allowed_fields must be non-empty"));
+        }
+        if self.allowed_hash_commitments.is_empty() {
+            return Err(Sp1PolicyError::InvalidPolicy("allowed_hash_commitments must be non-empty"));
+        }
+        if self.chain_id == 0 {
+            return Err(Sp1PolicyError::InvalidPolicy("chain_id must be non-zero"));
+        }
+        if self.settlement_contract == [0u8; 20] {
+            return Err(Sp1PolicyError::InvalidPolicy("settlement_contract must be non-zero"));
+        }
+        if self.min_fri_conjectured_bits < 100 {
+            return Err(Sp1PolicyError::InvalidPolicy("min_fri_conjectured_bits must be >= 100"));
+        }
+        if self.min_fri_blowup_factor < 8 || !self.min_fri_blowup_factor.is_power_of_two() {
+            return Err(Sp1PolicyError::InvalidPolicy("min_fri_blowup_factor must be a power of two >= 8"));
+        }
+        if self.min_fri_queries < 34 {
+            return Err(Sp1PolicyError::InvalidPolicy("min_fri_queries must be >= 34"));
+        }
+        let compound_bits = self.min_fri_blowup_factor.trailing_zeros() * (self.min_fri_queries as u32);
+        if compound_bits < (self.min_fri_conjectured_bits as u32) {
+            return Err(Sp1PolicyError::InvalidPolicy("log2(min_fri_blowup_factor) * min_fri_queries < min_fri_conjectured_bits"));
+        }
+        if self.max_tracked_nullifiers == 0 {
+            return Err(Sp1PolicyError::InvalidPolicy("max_tracked_nullifiers must be >= 1"));
+        }
+        if !self.forbid_mock_prover {
+            return Err(Sp1PolicyError::InvalidPolicy("forbid_mock_prover must be true in production"));
+        }
+        Ok(())
+    }
+}
+
+impl Sp1StarkSettlementGate {
+    pub fn new(policy: Sp1StarkPolicy) -> Result<Self, Sp1PolicyError> {
+        policy.validate()?;
+        Ok(Self {
+            policy,
+            paused: false,
+            consumed_nullifiers: BTreeSet::new(),
+        })
+    }
+
+    pub fn set_paused(&mut self, paused: bool) {
+        self.paused = paused;
+    }
+
+    pub fn is_paused(&self) -> bool {
+        self.paused
+    }
+
+    pub fn tracked_nullifier_count(&self) -> usize {
+        self.consumed_nullifiers.len()
+    }
+
+    pub fn compute_nullifier(&self, submission: &Sp1ProofSubmission) -> [u8; 32] {
+        let mut buf = Vec::with_capacity(20 + 8 + 20 + 3 + 32 + 32);
+        buf.extend_from_slice(b"SOCRATE_SP1_STARK_V2");
+        buf.extend_from_slice(&self.policy.chain_id.to_be_bytes());
+        buf.extend_from_slice(&self.policy.settlement_contract);
+        buf.push(submission.envelope as u8);
+        buf.push(submission.field as u8);
+        buf.push(submission.hash_commitment as u8);
+        buf.extend_from_slice(&submission.vkey_hash);
+        buf.extend_from_slice(&submission.public_values_sha256);
+        sha256_fips180_4(&buf)
+    }
+
+    /// Enforce policy invariants, run cryptographic STARK verification, and record replay nullifier.
+    /// Off-chain verification runs before inserting the nullifier so invalid submissions cannot grief valid proofs.
+    pub fn admit_and_verify<F>(
+        &mut self,
+        submission: &Sp1ProofSubmission,
+        verify_stark_fn: F,
+    ) -> Result<[u8; 32], Sp1PolicyError>
+    where
+        F: FnOnce(&Sp1ProofSubmission) -> bool,
+    {
+        check_env_sp1_prover_not_mock()?;
+        if self.paused {
+            return Err(Sp1PolicyError::GatePaused);
+        }
+        match submission.envelope {
+            Sp1ProofEnvelope::PairingSnarkWrapper => return Err(Sp1PolicyError::PairingWrapperForbidden),
+            Sp1ProofEnvelope::CoreStark if !self.policy.allow_core_stark => {
+                return Err(Sp1PolicyError::CoreStarkNotPermitted);
+            }
+            Sp1ProofEnvelope::CompressedStark | Sp1ProofEnvelope::CoreStark => {}
+        }
+        if submission.is_mock_prover {
+            return Err(Sp1PolicyError::MockProverForbidden);
+        }
+        if !self.policy.allowed_fields.contains(&submission.field) {
+            return Err(Sp1PolicyError::DisallowedField);
+        }
+        if !self.policy.allowed_hash_commitments.contains(&submission.hash_commitment) {
+            return Err(Sp1PolicyError::DisallowedHashCommitment);
+        }
+        if submission.fri_conjectured_bits < self.policy.min_fri_conjectured_bits {
+            return Err(Sp1PolicyError::WeakFriSecurityBits {
+                got: submission.fri_conjectured_bits,
+                min: self.policy.min_fri_conjectured_bits,
+            });
+        }
+        if submission.fri_blowup_factor < self.policy.min_fri_blowup_factor
+            || !submission.fri_blowup_factor.is_power_of_two()
+        {
+            return Err(Sp1PolicyError::WeakFriBlowupFactor {
+                got: submission.fri_blowup_factor,
+                min: self.policy.min_fri_blowup_factor,
+            });
+        }
+        if submission.fri_queries < self.policy.min_fri_queries {
+            return Err(Sp1PolicyError::WeakFriQueries {
+                got: submission.fri_queries,
+                min: self.policy.min_fri_queries,
+            });
+        }
+        let eff_bits = submission.fri_blowup_factor.trailing_zeros() * (submission.fri_queries as u32);
+        if eff_bits < (self.policy.min_fri_conjectured_bits as u32) {
+            return Err(Sp1PolicyError::WeakCompoundFriSoundness {
+                effective_bits: eff_bits,
+                min_bits: self.policy.min_fri_conjectured_bits as u32,
+            });
+        }
+        if submission.proof_bytes_len < MIN_STARK_PROOF_BYTES
+            || submission.proof_bytes_len > MAX_STARK_PROOF_BYTES
+        {
+            return Err(Sp1PolicyError::InvalidProofLength(submission.proof_bytes_len));
+        }
+        if submission.domain_chain_id != self.policy.chain_id
+            || ct_eq_bytes_mask(&submission.domain_contract, &self.policy.settlement_contract) != 1
+        {
+            return Err(Sp1PolicyError::DomainMismatch);
+        }
+        if submission.public_values_sha256 == [0u8; 32] {
+            return Err(Sp1PolicyError::ZeroPublicValuesDigest);
+        }
+        if !ct_contains_32(&self.policy.allowed_vkey_hashes, &submission.vkey_hash) {
+            return Err(Sp1PolicyError::UnknownVerificationKey);
+        }
+
+        let nullifier = self.compute_nullifier(submission);
+        if self.consumed_nullifiers.contains(&nullifier) {
+            return Err(Sp1PolicyError::NullifierAlreadyConsumed);
+        }
+        if self.consumed_nullifiers.len() >= self.policy.max_tracked_nullifiers {
+            return Err(Sp1PolicyError::NullifierCapacityExceeded);
+        }
+        if !verify_stark_fn(submission) {
+            return Err(Sp1PolicyError::CryptographicVerificationFailed);
+        }
+        self.consumed_nullifiers.insert(nullifier);
+        Ok(nullifier)
+    }
+}
+"""
+
+RISC0_STARK_VERIFIER_POLICY_RS = r"""// Plan B [P0.2 / Wave B2.3] — RISC Zero zkVM Native Hash-Based STARK Receipt Verifier Policy Gate
+// Addresses Botrel ePrint 2026/2831 (PEER_REVIEWED: 254-bit pairing STNFS 2^95.4) and
+// NSA PP-26-4956 (OFFICIAL_POLICY: Dec 2, 2026 pairing-curve warning).
+//
+// Enforces native Succinct/Composite STARK receipts (`ProverOpts::succinct()`), rejects pairing SNARK
+// wrappers and fake/dev-mode receipts (`RISC0_DEV_MODE` incl. non-UTF-8 fail-closed), pins `chain_id`,
+// `settlement_contract`, `image_id`, `control_root`, and `hash_suite` in branchless constant time,
+// enforces compound FRI soundness (`log2(blowup) * queries >= bits`), and bounds replay state.
+
+use std::collections::BTreeSet;
+use std::hint::black_box;
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[repr(u8)]
+pub enum Risc0ReceiptKind {
+    SuccinctStark = 1,
+    CompositeStark = 2,
+    PairingSnarkWrapper = 3,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[repr(u8)]
+pub enum Risc0HashSuite {
+    Poseidon2 = 1,
+    Sha256 = 2,
+    Blake2b = 3,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Risc0PolicyError {
+    InvalidPolicy(&'static str),
+    GatePaused,
+    DevModeActiveInEnvironment,
+    DevModeReceiptForbidden,
+    PairingWrapperForbidden,
+    CompositeStarkNotPermitted,
+    DisallowedHashSuite,
+    EmptyOrInvalidSealLength(usize),
+    WeakFriSecurityBits { got: u16, min: u16 },
+    WeakFriBlowupFactor { got: u16, min: u16 },
+    WeakFriQueries { got: u16, min: u16 },
+    WeakCompoundFriSoundness { effective_bits: u32, min_bits: u32 },
+    DomainMismatch,
+    ZeroJournalDigest,
+    UnknownImageId,
+    UnknownControlRoot,
+    ReceiptAlreadyConsumed,
+    ReceiptCapacityExceeded,
+    CryptographicVerificationFailed,
+}
+
+#[derive(Debug, Clone)]
+pub struct Risc0StarkPolicy {
+    pub allowed_image_ids: Vec<[u8; 32]>,
+    pub allowed_control_roots: Vec<[u8; 32]>,
+    pub allowed_hash_suites: Vec<Risc0HashSuite>,
+    pub chain_id: u64,
+    pub settlement_contract: [u8; 20],
+    pub min_fri_security_bits: u16,
+    pub min_fri_blowup_factor: u16,
+    pub min_fri_queries: u16,
+    pub max_tracked_receipts: usize,
+    pub forbid_dev_mode: bool,
+    pub allow_composite_stark: bool,
+}
+
+#[derive(Debug, Clone)]
+pub struct Risc0ReceiptEnvelope {
+    pub kind: Risc0ReceiptKind,
+    pub hash_suite: Risc0HashSuite,
+    pub image_id: [u8; 32],
+    pub control_root: [u8; 32],
+    pub journal_sha256: [u8; 32],
+    pub seal_len_bytes: usize,
+    pub fri_security_bits: u16,
+    pub fri_blowup_factor: u16,
+    pub fri_queries: u16,
+    pub dev_mode_flag: bool,
+    pub domain_chain_id: u64,
+    pub domain_contract: [u8; 20],
+}
+
+pub struct Risc0StarkGate {
+    policy: Risc0StarkPolicy,
+    paused: bool,
+    consumed_receipts: BTreeSet<[u8; 32]>,
+}
+
+const MIN_SEAL_BYTES: usize = 1024;
+const MAX_SEAL_BYTES: usize = 16 * 1024 * 1024;
+
+#[inline(never)]
+fn ct_eq_bytes_mask(a: &[u8], b: &[u8]) -> u8 {
+    if a.len() != b.len() {
+        return 0;
+    }
+    let mut diff: u8 = 0;
+    for i in 0..a.len() {
+        diff |= black_box(a[i]) ^ black_box(b[i]);
+    }
+    // Branchless equality mask: 1 iff diff == 0, else 0.
+    (((black_box(diff) as u16).wrapping_sub(1) >> 8) as u8) & 1
+}
+
+#[inline(never)]
+fn ct_contains_32(allowlist: &[[u8; 32]], target: &[u8; 32]) -> bool {
+    let mut found: u8 = 0;
+    for item in allowlist {
+        found |= ct_eq_bytes_mask(item, target);
+    }
+    black_box(found) == 1
+}
+
+/// Fail-closed check ensuring `RISC0_DEV_MODE` is absent or explicitly disabled (rejects `"off"` & non-UTF-8!).
+/// Matches real `risc0-zkvm` `is_dev_mode()`, where only `""`, `"0"`, `"false"`, `"no"` disable dev mode.
+pub fn check_env_dev_mode_disabled() -> Result<(), Risc0PolicyError> {
+    match std::env::var("RISC0_DEV_MODE") {
+        Ok(raw) => {
+            let norm = raw.trim().to_ascii_lowercase();
+            if !norm.is_empty() && norm != "0" && norm != "false" && norm != "no" {
+                return Err(Risc0PolicyError::DevModeActiveInEnvironment);
+            }
+            Ok(())
+        }
+        Err(std::env::VarError::NotPresent) => Ok(()),
+        Err(std::env::VarError::NotUnicode(_)) => Err(Risc0PolicyError::DevModeActiveInEnvironment),
+    }
+}
+
+/// Exact FIPS 180-4 SHA-256 for domain-separated receipt replay nullifiers.
+pub fn sha256_fips180_4(data: &[u8]) -> [u8; 32] {
+    const K: [u32; 64] = [
+        0x428a2f98, 0x71374491, 0xb5c0fbcf, 0xe9b5dba5, 0x3956c25b, 0x59f111f1, 0x923f82a4, 0xab1c5ed5,
+        0xd807aa98, 0x12835b01, 0x243185be, 0x550c7dc3, 0x72be5d74, 0x80deb1fe, 0x9bdc06a7, 0xc19bf174,
+        0xe49b69c1, 0xefbe4786, 0x0fc19dc6, 0x240ca1cc, 0x2de92c6f, 0x4a7484aa, 0x5cb0a9dc, 0x76f988da,
+        0x983e5152, 0xa831c66d, 0xb00327c8, 0xbf597fc7, 0xc6e00bf3, 0xd5a79147, 0x06ca6351, 0x14292967,
+        0x27b70a85, 0x2e1b2138, 0x4d2c6dfc, 0x53380d13, 0x650a7354, 0x766a0abb, 0x81c2c92e, 0x92722c85,
+        0xa2bfe8a1, 0xa81a664b, 0xc24b8b70, 0xc76c51a3, 0xd192e819, 0xd6990624, 0xf40e3585, 0x106aa070,
+        0x19a4c116, 0x1e376c08, 0x2748774c, 0x34b0bcb5, 0x391c0cb3, 0x4ed8aa4a, 0x5b9cca4f, 0x682e6ff3,
+        0x748f82ee, 0x78a5636f, 0x84c87814, 0x8cc70208, 0x90befffa, 0xa4506ceb, 0xbef9a3f7, 0xc67178f2,
+    ];
+    let mut h: [u32; 8] = [
+        0x6a09e667, 0xbb67ae85, 0x3c6ef372, 0xa54ff53a,
+        0x510e527f, 0x9b05688c, 0x1f83d9ab, 0x5be0cd19,
+    ];
+    let bit_len = (data.len() as u64)
+        .checked_mul(8)
+        .expect("sha256_fips180_4 input bit-length overflow");
+    let mut msg = Vec::with_capacity(data.len() + 72);
+    msg.extend_from_slice(data);
+    msg.push(0x80);
+    while (msg.len() % 64) != 56 {
+        msg.push(0x00);
+    }
+    msg.extend_from_slice(&bit_len.to_be_bytes());
+
+    for chunk in msg.chunks_exact(64) {
+        let mut w = [0u32; 64];
+        for i in 0..16 {
+            w[i] = u32::from_be_bytes([
+                chunk[4 * i],
+                chunk[4 * i + 1],
+                chunk[4 * i + 2],
+                chunk[4 * i + 3],
+            ]);
+        }
+        for i in 16..64 {
+            let s0 = w[i - 15].rotate_right(7) ^ w[i - 15].rotate_right(18) ^ (w[i - 15] >> 3);
+            let s1 = w[i - 2].rotate_right(17) ^ w[i - 2].rotate_right(19) ^ (w[i - 2] >> 10);
+            w[i] = w[i - 16].wrapping_add(s0).wrapping_add(w[i - 7]).wrapping_add(s1);
+        }
+        let [mut a, mut b, mut c, mut d, mut e, mut f, mut g, mut hh] = h;
+        for i in 0..64 {
+            let s1 = e.rotate_right(6) ^ e.rotate_right(11) ^ e.rotate_right(25);
+            let ch = (e & f) ^ ((!e) & g);
+            let temp1 = hh.wrapping_add(s1).wrapping_add(ch).wrapping_add(K[i]).wrapping_add(w[i]);
+            let s0 = a.rotate_right(2) ^ a.rotate_right(13) ^ a.rotate_right(22);
+            let maj = (a & b) ^ (a & c) ^ (b & c);
+            let temp2 = s0.wrapping_add(maj);
+            hh = g;
+            g = f;
+            f = e;
+            e = d.wrapping_add(temp1);
+            d = c;
+            c = b;
+            b = a;
+            a = temp1.wrapping_add(temp2);
+        }
+        h[0] = h[0].wrapping_add(a);
+        h[1] = h[1].wrapping_add(b);
+        h[2] = h[2].wrapping_add(c);
+        h[3] = h[3].wrapping_add(d);
+        h[4] = h[4].wrapping_add(e);
+        h[5] = h[5].wrapping_add(f);
+        h[6] = h[6].wrapping_add(g);
+        h[7] = h[7].wrapping_add(hh);
+    }
+
+    let mut out = [0u8; 32];
+    for (i, word) in h.iter().enumerate() {
+        out[4 * i..4 * i + 4].copy_from_slice(&word.to_be_bytes());
+    }
+    out
+}
+
+impl Risc0StarkPolicy {
+    pub fn validate(&self) -> Result<(), Risc0PolicyError> {
+        if self.allowed_image_ids.is_empty()
+            || self.allowed_image_ids.iter().any(|id| *id == [0u8; 32])
+        {
+            return Err(Risc0PolicyError::InvalidPolicy("allowed_image_ids must be non-empty and non-zero"));
+        }
+        if self.allowed_control_roots.is_empty()
+            || self.allowed_control_roots.iter().any(|r| *r == [0u8; 32])
+        {
+            return Err(Risc0PolicyError::InvalidPolicy("allowed_control_roots must be non-empty and non-zero"));
+        }
+        if self.allowed_hash_suites.is_empty() {
+            return Err(Risc0PolicyError::InvalidPolicy("allowed_hash_suites must be non-empty"));
+        }
+        if self.chain_id == 0 {
+            return Err(Risc0PolicyError::InvalidPolicy("chain_id must be non-zero"));
+        }
+        if self.settlement_contract == [0u8; 20] {
+            return Err(Risc0PolicyError::InvalidPolicy("settlement_contract must be non-zero"));
+        }
+        if self.min_fri_security_bits < 100 {
+            return Err(Risc0PolicyError::InvalidPolicy("min_fri_security_bits must be >= 100"));
+        }
+        if self.min_fri_blowup_factor < 4 || !self.min_fri_blowup_factor.is_power_of_two() {
+            return Err(Risc0PolicyError::InvalidPolicy("min_fri_blowup_factor must be a power of two >= 4"));
+        }
+        if self.min_fri_queries < 50 {
+            return Err(Risc0PolicyError::InvalidPolicy("min_fri_queries must be >= 50"));
+        }
+        let compound_bits = self.min_fri_blowup_factor.trailing_zeros() * (self.min_fri_queries as u32);
+        if compound_bits < (self.min_fri_security_bits as u32) {
+            return Err(Risc0PolicyError::InvalidPolicy("log2(min_fri_blowup_factor) * min_fri_queries < min_fri_security_bits"));
+        }
+        if self.max_tracked_receipts == 0 {
+            return Err(Risc0PolicyError::InvalidPolicy("max_tracked_receipts must be >= 1"));
+        }
+        if !self.forbid_dev_mode {
+            return Err(Risc0PolicyError::InvalidPolicy("forbid_dev_mode must be true"));
+        }
+        Ok(())
+    }
+}
+
+impl Risc0StarkGate {
+    pub fn new(policy: Risc0StarkPolicy) -> Result<Self, Risc0PolicyError> {
+        policy.validate()?;
+        Ok(Self {
+            policy,
+            paused: false,
+            consumed_receipts: BTreeSet::new(),
+        })
+    }
+
+    pub fn set_paused(&mut self, paused: bool) {
+        self.paused = paused;
+    }
+
+    pub fn is_paused(&self) -> bool {
+        self.paused
+    }
+
+    pub fn tracked_receipt_count(&self) -> usize {
+        self.consumed_receipts.len()
+    }
+
+    /// Nullifier is bound strictly to pinned domain parameters & authenticated receipt digests
+    /// (zero caller-malleable unverified metadata).
+    pub fn compute_receipt_nullifier(&self, receipt: &Risc0ReceiptEnvelope) -> [u8; 32] {
+        let mut buf = Vec::with_capacity(22 + 8 + 20 + 2 + 32 + 32 + 32);
+        buf.extend_from_slice(b"SOCRATE_RISC0_STARK_V2");
+        buf.extend_from_slice(&self.policy.chain_id.to_be_bytes());
+        buf.extend_from_slice(&self.policy.settlement_contract);
+        buf.push(receipt.kind as u8);
+        buf.push(receipt.hash_suite as u8);
+        buf.extend_from_slice(&receipt.image_id);
+        buf.extend_from_slice(&receipt.control_root);
+        buf.extend_from_slice(&receipt.journal_sha256);
+        sha256_fips180_4(&buf)
+    }
+
+    pub fn verify_receipt<F>(
+        &mut self,
+        receipt: &Risc0ReceiptEnvelope,
+        verify_stark_fn: F,
+    ) -> Result<[u8; 32], Risc0PolicyError>
+    where
+        F: FnOnce(&Risc0ReceiptEnvelope) -> bool,
+    {
+        check_env_dev_mode_disabled()?;
+        if self.paused {
+            return Err(Risc0PolicyError::GatePaused);
+        }
+        if receipt.dev_mode_flag {
+            return Err(Risc0PolicyError::DevModeReceiptForbidden);
+        }
+        match receipt.kind {
+            Risc0ReceiptKind::PairingSnarkWrapper => return Err(Risc0PolicyError::PairingWrapperForbidden),
+            Risc0ReceiptKind::CompositeStark if !self.policy.allow_composite_stark => {
+                return Err(Risc0PolicyError::CompositeStarkNotPermitted);
+            }
+            Risc0ReceiptKind::SuccinctStark | Risc0ReceiptKind::CompositeStark => {}
+        }
+        if !self.policy.allowed_hash_suites.contains(&receipt.hash_suite) {
+            return Err(Risc0PolicyError::DisallowedHashSuite);
+        }
+        if receipt.seal_len_bytes < MIN_SEAL_BYTES || receipt.seal_len_bytes > MAX_SEAL_BYTES {
+            return Err(Risc0PolicyError::EmptyOrInvalidSealLength(receipt.seal_len_bytes));
+        }
+        if receipt.fri_security_bits < self.policy.min_fri_security_bits {
+            return Err(Risc0PolicyError::WeakFriSecurityBits {
+                got: receipt.fri_security_bits,
+                min: self.policy.min_fri_security_bits,
+            });
+        }
+        if receipt.fri_blowup_factor < self.policy.min_fri_blowup_factor
+            || !receipt.fri_blowup_factor.is_power_of_two()
+        {
+            return Err(Risc0PolicyError::WeakFriBlowupFactor {
+                got: receipt.fri_blowup_factor,
+                min: self.policy.min_fri_blowup_factor,
+            });
+        }
+        if receipt.fri_queries < self.policy.min_fri_queries {
+            return Err(Risc0PolicyError::WeakFriQueries {
+                got: receipt.fri_queries,
+                min: self.policy.min_fri_queries,
+            });
+        }
+        let eff_bits = receipt.fri_blowup_factor.trailing_zeros() * (receipt.fri_queries as u32);
+        if eff_bits < (self.policy.min_fri_security_bits as u32) {
+            return Err(Risc0PolicyError::WeakCompoundFriSoundness {
+                effective_bits: eff_bits,
+                min_bits: self.policy.min_fri_security_bits as u32,
+            });
+        }
+        if receipt.domain_chain_id != self.policy.chain_id
+            || ct_eq_bytes_mask(&receipt.domain_contract, &self.policy.settlement_contract) != 1
+        {
+            return Err(Risc0PolicyError::DomainMismatch);
+        }
+        if receipt.journal_sha256 == [0u8; 32] {
+            return Err(Risc0PolicyError::ZeroJournalDigest);
+        }
+        if !ct_contains_32(&self.policy.allowed_image_ids, &receipt.image_id) {
+            return Err(Risc0PolicyError::UnknownImageId);
+        }
+        if !ct_contains_32(&self.policy.allowed_control_roots, &receipt.control_root) {
+            return Err(Risc0PolicyError::UnknownControlRoot);
+        }
+
+        let nullifier = self.compute_receipt_nullifier(receipt);
+        if self.consumed_receipts.contains(&nullifier) {
+            return Err(Risc0PolicyError::ReceiptAlreadyConsumed);
+        }
+        if self.consumed_receipts.len() >= self.policy.max_tracked_receipts {
+            return Err(Risc0PolicyError::ReceiptCapacityExceeded);
+        }
+        if !verify_stark_fn(receipt) {
+            return Err(Risc0PolicyError::CryptographicVerificationFailed);
+        }
+        self.consumed_receipts.insert(nullifier);
+        Ok(nullifier)
+    }
+}
+"""
+
+NOIR_BARRETENBERG_MIGRATION_POLICY_YAML = """# Plan B [P0.2 / Wave B2.3] — Noir / Barretenberg & zkVM Pairing-Exit Policy (Hash-Based STARK / FRI Target)
+# Addresses Botrel ePrint 2026/2831 (PEER_REVIEWED: 254-bit pairing STNFS 2^95.4 vs 381-bit pairing 2^120.4)
+# and NSA PP-26-4956 (OFFICIAL_POLICY: Dec 2, 2026 pairing-curve warning).
+#
+# Prevents two critical L2/rollup traps:
+#   1) Leaving Noir/Barretenberg circuits on default 254-bit KZG/UltraHonk Solidity verifiers.
+#   2) Wrapping SP1/RISC Zero STARK proofs inside a 254-bit Groth16/PLONK verifier or enabling dev/mock mode.
+
+apiVersion: zksecurity.socrateai.io/v1alpha1
+kind: ZkVmStarkMigrationPolicy
+metadata:
+  name: planb-b2-zkvm-and-noir-stark-exit
+  labels:
+    workstream: B2
+    priority: P0
+    wave: B2.3
+spec:
+  epistemic_basis:
+    stnfs_complexity: "PEER_REVIEWED (Botrel ePrint 2026/2831)"
+    pairing_advisory: "OFFICIAL_POLICY (NSA PP-26-4956 Dec 2, 2026)"
+    evm_precompiles: "OFFICIAL_POLICY (Ethereum Pectra EIP-2537 0x0b..0x11)"
+
+  prohibited_patterns:
+    forbid_254bit_pairing_precompiles: true
+    forbid_pairing_snark_wrappers_around_starks: true
+    forbid_dev_mode_and_mock_provers: true
+    forbid_unbounded_outflow_on_legacy_verifiers: true
+    blocked_env_overrides:
+      RISC0_DEV_MODE: "0"
+      SP1_PROVER: "cpu"
+
+  fri_stark_security_floor:
+    min_conjectured_bits: 100
+    min_provable_bits: 100
+    min_blowup_factor: 8
+    min_log_blowup: 3
+    min_queries: 50
+    pairing_assumption: false
+    allowed_fields:
+      - "Goldilocks"
+      - "BabyBear"
+      - "KoalaBear"
+      - "Mersenne31"
+    allowed_hash_commitments:
+      - "poseidon2"
+      - "blake3"
+      - "sha256"
+      - "blake2s"
+
+  stack_migration_paths:
+    sp1_zkvm:
+      required_proof_mode: "CompressedStark"
+      # Reference Rust gate: patches/industry_plan_b/b2_bn254_zk/sp1_hash_stark_prover_policy.rs
+      reference_gate: "Sp1StarkSettlementGate"
+      # On-chain adapter: patches/industry_plan_b/b2_bn254_zk/StarkBridgeSettlementAdapter.sol
+      on_chain_adapter: "StarkBridgeSettlementAdapter"
+    risc0_zkvm:
+      required_receipt_kind: "SuccinctStark"
+      require_control_root_pinning: true
+      # Reference Rust gate: patches/industry_plan_b/b2_bn254_zk/risc0_stark_verifier_policy.rs
+      reference_gate: "Risc0StarkGate"
+    cairo_starknet_stwo:
+      required_verifier_family: "CircleSTARK_Stwo_HashBased"
+      forbid_garaga_254bit_pairing_verifier: true
+      # Reference Cairo contract: patches/industry_plan_b/b2_bn254_zk/cairo_stwo_stark_settlement_verifier.cairo
+      reference_contract: "CairoStwoStarkSettlementGate"
+    noir_circuits:
+      day1_containment: "Wrap existing L1 settlement with 25-bucket rolling timelock (max 5% TVL / 24h)"
+      stage_1_interim_bridge: "381-bit pairing precompiles (EIP-2537 0x0b..0x11) with full Fp/Fr + subgroup checks"
+      stage_2_permanent_exit: "Re-target proof generation to hash-based FRI/STARK (Plonky3 / Stwo / SP1 / RISC0)"
+
+  ci_enforcement:
+    command: "socrate-crypto industry-plan --dir ."
+    max_critical_findings: 0
+    require_stark_or_eip2537_readiness: true
+"""
+
+CAIRO_STWO_STARK_SETTLEMENT_VERIFIER_CAIRO = """// Plan B [P0.2 / Wave B2.3] — Starknet / Cairo 2.x Native Hash-Based STARK (Stwo) Settlement Gate
+// Zero elliptic-curve pairings; zero 254-bit pairing SNARK wrappers.
+// Enforces:
+//   - Immutable pinned `verifier_contract` (hash-based STARK / Circle-STARK Stwo verifier) & `allowed_program_hash`
+//   - Domain-separated Poseidon nullifier binding (version tag, chain_id, contract_address, program_hash, public_inputs_hash)
+//   - Checks-Effects-Interactions (CEI) nullifier write prior to external verifier dispatch (atomic revert on false)
+//   - 2-step governance transfer (`propose_governance` -> `accept_governance`) + emergency `pause` circuit-breaker
+
+use starknet::ContractAddress;
+
+#[starknet::interface]
+pub trait IHashStarkVerifier<TContractState> {
+    fn verify_stark_proof(
+        self: @TContractState,
+        program_hash: felt252,
+        public_inputs_hash: felt252,
+        proof: Span<felt252>,
+    ) -> bool;
+}
+
+#[starknet::interface]
+pub trait IStarkSettlementGate<TContractState> {
+    fn settle_stark_proof(
+        ref self: TContractState,
+        public_inputs: Span<felt252>,
+        proof: Span<felt252>,
+    ) -> felt252;
+    fn pause(ref self: TContractState);
+    fn unpause(ref self: TContractState);
+    fn propose_governance(ref self: TContractState, new_governance: ContractAddress);
+    fn cancel_governance_proposal(ref self: TContractState);
+    fn accept_governance(ref self: TContractState);
+    fn get_governance(self: @TContractState) -> ContractAddress;
+    fn get_pending_governance(self: @TContractState) -> ContractAddress;
+    fn get_verifier_contract(self: @TContractState) -> ContractAddress;
+    fn get_allowed_program_hash(self: @TContractState) -> felt252;
+    fn get_min_proof_felts(self: @TContractState) -> u32;
+    fn is_nullifier_consumed(self: @TContractState, nullifier: felt252) -> bool;
+    fn is_paused(self: @TContractState) -> bool;
+}
+
+#[starknet::contract]
+pub mod CairoStwoStarkSettlementGate {
+    use core::num::traits::Zero;
+    use core::poseidon::poseidon_hash_span;
+    use starknet::storage::{
+        Map, StorageMapReadAccess, StorageMapWriteAccess, StoragePointerReadAccess,
+        StoragePointerWriteAccess,
+    };
+    use starknet::{ContractAddress, get_caller_address, get_contract_address, get_tx_info};
+    use super::{IHashStarkVerifierDispatcher, IHashStarkVerifierDispatcherTrait};
+
+    const DOMAIN_TAG: felt252 = 'SOCRATE_STARK_SETTLE_V1';
+    const MIN_ALLOWED_PROOF_FELTS: u32 = 32;
+    const MAX_ALLOWED_PROOF_FELTS: u32 = 16384;
+    const MAX_PUBLIC_INPUTS_FELTS: u32 = 1024;
+
+    #[storage]
+    struct Storage {
+        governance: ContractAddress,
+        pending_governance: ContractAddress,
+        verifier_contract: ContractAddress,
+        allowed_program_hash: felt252,
+        min_proof_felts: u32,
+        paused: bool,
+        consumed_nullifiers: Map<felt252, bool>,
+    }
+
+    #[event]
+    #[derive(Drop, starknet::Event)]
+    pub enum Event {
+        PauseStateChanged: PauseStateChanged,
+        GovernanceProposed: GovernanceProposed,
+        GovernanceProposalCancelled: GovernanceProposalCancelled,
+        GovernanceAccepted: GovernanceAccepted,
+        StarkSettlementVerified: StarkSettlementVerified,
+    }
+
+    #[derive(Drop, starknet::Event)]
+    pub struct PauseStateChanged {
+        pub paused: bool,
+        #[key]
+        pub caller: ContractAddress,
+    }
+
+    #[derive(Drop, starknet::Event)]
+    pub struct GovernanceProposed {
+        #[key]
+        pub current_governance: ContractAddress,
+        #[key]
+        pub proposed_governance: ContractAddress,
+    }
+
+    #[derive(Drop, starknet::Event)]
+    pub struct GovernanceProposalCancelled {
+        #[key]
+        pub current_governance: ContractAddress,
+        #[key]
+        pub cancelled_governance: ContractAddress,
+    }
+
+    #[derive(Drop, starknet::Event)]
+    pub struct GovernanceAccepted {
+        #[key]
+        pub previous_governance: ContractAddress,
+        #[key]
+        pub new_governance: ContractAddress,
+    }
+
+    #[derive(Drop, starknet::Event)]
+    pub struct StarkSettlementVerified {
+        #[key]
+        pub nullifier: felt252,
+        #[key]
+        pub program_hash: felt252,
+        pub public_inputs_hash: felt252,
+        #[key]
+        pub caller: ContractAddress,
+    }
+
+    #[constructor]
+    fn constructor(
+        ref self: ContractState,
+        governance: ContractAddress,
+        verifier_contract: ContractAddress,
+        allowed_program_hash: felt252,
+        min_proof_felts: u32,
+    ) {
+        let this_contract = get_contract_address();
+        assert(!governance.is_zero(), 'ZERO_GOVERNANCE');
+        assert(governance != this_contract, 'SELF_GOVERNANCE');
+        assert(!verifier_contract.is_zero(), 'ZERO_VERIFIER');
+        assert(verifier_contract != this_contract, 'SELF_VERIFIER');
+        assert(governance != verifier_contract, 'GOV_EQUALS_VERIFIER');
+        assert(allowed_program_hash != 0, 'ZERO_PROGRAM_HASH');
+        assert(min_proof_felts >= MIN_ALLOWED_PROOF_FELTS, 'PROOF_FLOOR_TOO_SMALL');
+        assert(min_proof_felts <= MAX_ALLOWED_PROOF_FELTS, 'PROOF_FLOOR_TOO_LARGE');
+
+        self.governance.write(governance);
+        self.pending_governance.write(Zero::zero());
+        self.verifier_contract.write(verifier_contract);
+        self.allowed_program_hash.write(allowed_program_hash);
+        self.min_proof_felts.write(min_proof_felts);
+        self.paused.write(false);
+    }
+
+    #[abi(embed_v0)]
+    impl StarkSettlementGateImpl of super::IStarkSettlementGate<ContractState> {
+        fn settle_stark_proof(
+            ref self: ContractState,
+            public_inputs: Span<felt252>,
+            proof: Span<felt252>,
+        ) -> felt252 {
+            assert(!self.paused.read(), 'SETTLEMENT_PAUSED');
+            assert(public_inputs.len() > 0, 'EMPTY_PUBLIC_INPUTS');
+            assert(public_inputs.len() <= MAX_PUBLIC_INPUTS_FELTS, 'TOO_MANY_PUBLIC_INPUTS');
+            assert(proof.len() >= self.min_proof_felts.read(), 'PROOF_TOO_SHORT');
+            assert(proof.len() <= MAX_ALLOWED_PROOF_FELTS, 'PROOF_TOO_LARGE');
+
+            let program_hash = self.allowed_program_hash.read();
+            let public_inputs_hash = poseidon_hash_span(public_inputs);
+            assert(public_inputs_hash != 0, 'ZERO_PUBLIC_INPUTS_HASH');
+            let chain_id = get_tx_info().unbox().chain_id;
+            assert(chain_id != 0, 'ZERO_CHAIN_ID');
+            let this_addr: felt252 = get_contract_address().into();
+
+            let nullifier = poseidon_hash_span(
+                array![DOMAIN_TAG, chain_id, this_addr, program_hash, public_inputs_hash].span(),
+            );
+            assert(!self.consumed_nullifiers.read(nullifier), 'NULLIFIER_ALREADY_CONSUMED');
+
+            // Checks-Effects-Interactions: mark nullifier consumed before external verifier call;
+            // Starknet reverts all state changes atomically if verification fails.
+            self.consumed_nullifiers.write(nullifier, true);
+
+            let verifier = IHashStarkVerifierDispatcher {
+                contract_address: self.verifier_contract.read(),
+            };
+            let ok = verifier.verify_stark_proof(program_hash, public_inputs_hash, proof);
+            assert(ok, 'STARK_PROOF_INVALID');
+
+            self.emit(StarkSettlementVerified {
+                nullifier,
+                program_hash,
+                public_inputs_hash,
+                caller: get_caller_address(),
+            });
+            nullifier
+        }
+
+        fn pause(ref self: ContractState) {
+            assert(get_caller_address() == self.governance.read(), 'ONLY_GOVERNANCE');
+            assert(!self.paused.read(), 'ALREADY_PAUSED');
+            self.paused.write(true);
+            self.emit(PauseStateChanged { paused: true, caller: get_caller_address() });
+        }
+
+        fn unpause(ref self: ContractState) {
+            assert(get_caller_address() == self.governance.read(), 'ONLY_GOVERNANCE');
+            assert(self.paused.read(), 'NOT_PAUSED');
+            self.paused.write(false);
+            self.emit(PauseStateChanged { paused: false, caller: get_caller_address() });
+        }
+
+        fn propose_governance(ref self: ContractState, new_governance: ContractAddress) {
+            let caller = get_caller_address();
+            assert(caller == self.governance.read(), 'ONLY_GOVERNANCE');
+            assert(!new_governance.is_zero(), 'ZERO_GOVERNANCE');
+            assert(new_governance != caller, 'ALREADY_GOVERNANCE');
+            assert(new_governance != get_contract_address(), 'SELF_GOVERNANCE');
+            assert(new_governance != self.verifier_contract.read(), 'GOV_EQUALS_VERIFIER');
+            self.pending_governance.write(new_governance);
+            self.emit(GovernanceProposed {
+                current_governance: caller,
+                proposed_governance: new_governance,
+            });
+        }
+
+        fn cancel_governance_proposal(ref self: ContractState) {
+            let caller = get_caller_address();
+            assert(caller == self.governance.read(), 'ONLY_GOVERNANCE');
+            let pending = self.pending_governance.read();
+            assert(!pending.is_zero(), 'NO_PENDING_GOVERNANCE');
+            self.pending_governance.write(Zero::zero());
+            self.emit(GovernanceProposalCancelled {
+                current_governance: caller,
+                cancelled_governance: pending,
+            });
+        }
+
+        fn accept_governance(ref self: ContractState) {
+            let caller = get_caller_address();
+            let pending = self.pending_governance.read();
+            assert(!pending.is_zero() && caller == pending, 'ONLY_PENDING_GOVERNANCE');
+            let prev = self.governance.read();
+            self.governance.write(pending);
+            self.pending_governance.write(Zero::zero());
+            self.emit(GovernanceAccepted {
+                previous_governance: prev,
+                new_governance: pending,
+            });
+        }
+
+        fn get_governance(self: @ContractState) -> ContractAddress {
+            self.governance.read()
+        }
+
+        fn get_pending_governance(self: @ContractState) -> ContractAddress {
+            self.pending_governance.read()
+        }
+
+        fn get_verifier_contract(self: @ContractState) -> ContractAddress {
+            self.verifier_contract.read()
+        }
+
+        fn get_allowed_program_hash(self: @ContractState) -> felt252 {
+            self.allowed_program_hash.read()
+        }
+
+        fn get_min_proof_felts(self: @ContractState) -> u32 {
+            self.min_proof_felts.read()
+        }
+
+        fn is_nullifier_consumed(self: @ContractState, nullifier: felt252) -> bool {
+            self.consumed_nullifiers.read(nullifier)
+        }
+
+        fn is_paused(self: @ContractState) -> bool {
+            self.paused.read()
+        }
+    }
+}
+"""
+
 # ---------------------------------------------------------------------------
 # Workstream B3 [P1]: Enterprise VPN & IPsec HNDL Shield (Libreswan + WG Rotator)
 # ---------------------------------------------------------------------------
@@ -4330,6 +5435,10 @@ def generate_industry_plan_b_kit(out_dir: Path) -> Dict[str, Any]:
         "b2_bn254_zk/eip2537_bls12_381_groth16_verifier.sol": EIP2537_BLS12_381_GROTH16_VERIFIER_SOL,
         "b2_bn254_zk/halo2_kzg_to_fri_stark_migration.rs": HALO2_KZG_TO_FRI_STARK_MIGRATION_RS,
         "b2_bn254_zk/zk_bridge_circuit_breaker_policy.yaml": ZK_BRIDGE_CIRCUIT_BREAKER_POLICY_YAML,
+        "b2_bn254_zk/sp1_hash_stark_prover_policy.rs": SP1_HASH_STARK_PROVER_POLICY_RS,
+        "b2_bn254_zk/risc0_stark_verifier_policy.rs": RISC0_STARK_VERIFIER_POLICY_RS,
+        "b2_bn254_zk/noir_barretenberg_migration_policy.yaml": NOIR_BARRETENBERG_MIGRATION_POLICY_YAML,
+        "b2_bn254_zk/cairo_stwo_stark_settlement_verifier.cairo": CAIRO_STWO_STARK_SETTLEMENT_VERIFIER_CAIRO,
         "b3_vpn_ipsec/libreswan_rfc8784_ppk.conf": LIBRESWAN_RFC8784_PPK_CONF,
         "b3_vpn_ipsec/strongswan_rfc8784_ppk_swanctl.conf": STRONGSWAN_RFC8784_PPK_SWANCTL_CONF,
         "b3_vpn_ipsec/rosenpass_wireguard_hybrid.toml": ROSENPASS_WIREGUARD_HYBRID_TOML,
@@ -4373,7 +5482,7 @@ def generate_industry_plan_b_kit(out_dir: Path) -> Dict[str, Any]:
         written.append(rel)
 
     manifest = {
-        "kit_version": "2.15.0-planb-wave-b1-cloud-gateways-dotnet",
+        "kit_version": "2.16.0-planb-wave-b2-zkvm-stark-migration",
         "scope": "Plan B General Industry Quick-Win Non-PQC & Hybrid Protection Suite (Workstreams B1-B6)",
         "epistemic_basis": "OFFICIAL_POLICY (Chrome 164 Mar 15 2027, NSA PP-26-4956, NIST IR 8547, RFC 8784, RFC 8725, RFC 10024, EIP-2537, BIP-360 P2MR)",
         "workstreams": {
@@ -4409,6 +5518,10 @@ def generate_industry_plan_b_kit(out_dir: Path) -> Dict[str, Any]:
                 "Hardened EIP-2537 BLS12-381 Groth16 Verifier (0x0b/0x0c/0x0f, Fp/Fr bounds)",
                 "Rust Zero-Pairing FRI/STARK Settlement Adapter (Plonky3/BabyBear/Goldilocks)",
                 "ZK Bridge Circuit-Breaker & Staged Pairing Exit Policy YAML",
+                "Succinct SP1 Native Hash-Based STARK Prover/Verifier Policy Gate (Rust)",
+                "RISC Zero Native Succinct STARK Receipt Policy Gate & Dev-Mode Guard (Rust)",
+                "Aztec Noir / Barretenberg & zkVM Pairing-Exit FRI Security Policy YAML",
+                "Starknet / Cairo 2.x Native Stwo Hash-Based STARK Settlement Gate (Cairo)",
             ],
             "B3_P1_VPN_IPsec": [
                 "Libreswan RFC 8784 Mandatory PPK",
@@ -4745,6 +5858,9 @@ _RULE_TO_WORKSTREAM: Dict[str, Tuple[str, str, str]] = {
     "bn254-zk-toolchain-default": ("B2", "P0", "Recompile snarkjs/Circom/Noir/Halo2/ZoKrates circuit onto --prime bls12381 (EIP-2537) or hash-based STARK/FRI"),
     "bn254-snark-wrapped-stark": ("B2", "P0", "Eliminate BN254 Groth16/PLONK/UltraHonk on-chain wrapper around STARK proofs; verify native FRI/STARK or interim EIP-2537 BLS12-381"),
     "bn254-hardcoded-field-prime": ("B2", "P0", "Eliminate hardcoded BN254 field modulus; recompile onto BLS12-381 or hash-based STARK"),
+    "zkvm-bn254-wrapper-downgrade": ("B2", "P0", "Switch SP1/RISC0/Cairo off BN254 Groth16/PLONK wrappers onto native compressed/succinct/Stwo STARK (`sp1_hash_stark_prover_policy.rs`, `risc0_stark_verifier_policy.rs`, `cairo_stwo_stark_settlement_verifier.cairo`)"),
+    "zkvm-dev-mode-or-weak-fri": ("B2", "P0", "Disable `RISC0_DEV_MODE`/`SP1_PROVER=mock`/FakeReceipt bypasses and enforce >=100-bit FRI security floor (`noir_barretenberg_migration_policy.yaml`)"),
+    "zkvm-stark-wrapper-or-devmode": ("B2", "P0", "Eliminate zkVM BN254 SNARK wrappers, dev/mock prover bypasses, and sub-100-bit FRI configs (Wave B2.3 templates)"),
     # B3 [P1] VPN / IKE / DH / Service Mesh
     "crypto-deprecated-dh-ike": ("B3", "P1", "Strip IKE groups 22-24 & MODP<=2048/ffdhe2048; enable RFC 8784 mandatory PPK / WireGuard PSK"),
     "vpn-wireguard-missing-psk": ("B3", "P1", "Add mandatory 256-bit PresharedKey per WireGuard [Peer] and rotate via Rosenpass (`wireguard_hardened_psk.conf`)"),
@@ -4946,6 +6062,9 @@ def _rewrite_config_line_safely(
     is_gcp_ssl_tf: bool = False,
     is_azure_tls_tf: bool = False,
     is_kong_file: bool = False,
+    is_sp1_rust_file: bool = False,
+    is_rust_pattern_or_denylist: bool = False,
+    is_dockerfile_file: bool = False,
 ) -> Tuple[str, List[str]]:
     """Apply conservative, directive-anchored Plan B rewrites preserving comments, CRLF, and unrelated flags."""
     if is_go_file or is_rust_file:
@@ -4971,12 +6090,33 @@ def _rewrite_config_line_safely(
             new_body, notes = _rewrite_code_spans_only(body, spans, _rw_go)
             return f"{new_body}{eol}", notes
         else:
+            _rust_code_joined = " ".join(body[s:e] for s, e in spans)
+            _is_rust_guard_or_import = is_rust_pattern_or_denylist or bool(
+                re.search(
+                    r"^\s*(?:pub\s+)?use\b|=>|==|!=|\bmatches!\s*\(|\bassert_(?:eq|ne)!\s*\(|\b(?:if|while)\b|\[|\||(?:\b(?:FORBIDDEN|DISALLOWED|BLOCKED|DENY|DENYLIST|REJECT)\b)",
+                    _rust_code_joined,
+                    re.IGNORECASE,
+                )
+            )
+
             def _rw_rust(seg: str) -> Tuple[str, List[str]]:
                 n_list: List[str] = []
                 res = seg
                 if _RUST_DANGER_ACCEPT_RW_RE.search(res):
                     res = _RUST_DANGER_ACCEPT_RW_RE.sub(r"\1false\2", res)
                     n_list.append("Disable Rust TLS danger_accept_invalid_certs/hostnames bypass (Wave B1.2)")
+                # Rule 17 (Wave B2.3): Replace zkVM BN254 SNARK wrappers with native hash-based STARK modes
+                # HIGH-3 guard: NEVER rewrite `use` imports, `match` arms (`=>`), or comparison/assertion guards!
+                if not _is_rust_guard_or_import:
+                    if re.search(r"\bSP1ProofMode\s*::\s*(?:Groth16|Plonk)\b", res):
+                        res = re.sub(r"\bSP1ProofMode\s*::\s*(?:Groth16|Plonk)\b", "SP1ProofMode::Compressed", res)
+                        n_list.append("Replace SP1ProofMode::Groth16/Plonk with native STARK SP1ProofMode::Compressed (Wave B2.3)")
+                    if re.search(r"\bProverOpts\s*::\s*groth16\s*\(\s*\)", res):
+                        res = re.sub(r"\bProverOpts\s*::\s*groth16\s*\(\s*\)", "ProverOpts::succinct()", res)
+                        n_list.append("Replace RISC Zero ProverOpts::groth16() with native STARK ProverOpts::succinct() (Wave B2.3)")
+                    if is_sp1_rust_file and re.search(r"\.\s*(?:groth16|plonk)\s*\(\s*\)", res):
+                        res = re.sub(r"\.\s*(?:groth16|plonk)\s*\(\s*\)", ".compressed()", res)
+                        n_list.append("Replace SP1 .groth16()/.plonk() BN254 wrapper with native STARK .compressed() (Wave B2.3)")
                 return res, n_list
 
             new_body, notes = _rewrite_code_spans_only(body, spans, _rw_rust)
@@ -5773,6 +6913,63 @@ def _rewrite_config_line_safely(
             )
             notes.append("Upgrade Kong ssl_cipher_suite = modern (Wave B1.3)")
 
+    # Rule 17 (Wave B2.3): Disable zkVM dev/mock prover overrides (`RISC0_DEV_MODE`, `SP1_PROVER=mock`)
+    # Supports `.env`, shell `export`, Dockerfile `ENV`, YAML/TOML, Docker Compose `- KEY=VAL` & `- "KEY=VAL"`, and trailing `; ...`.
+    # Matches real `risc0-zkvm`: ONLY `0`, `false`, `no` disable dev mode (`off` is rewritten to `0`!).
+    m_r0_compose_q = re.match(
+        r"^([ \t]*-[ \t]+)(['\"])RISC0_DEV_MODE=([^\s#;,\"']+)\2([ \t]*)$",
+        updated,
+        re.IGNORECASE,
+    )
+    if m_r0_compose_q:
+        val_tok = m_r0_compose_q.group(3).lower()
+        if val_tok not in ("0", "false", "no"):
+            repl_val = "false" if val_tok == "true" else "0"
+            updated = f"{m_r0_compose_q.group(1)}{m_r0_compose_q.group(2)}RISC0_DEV_MODE={repl_val}{m_r0_compose_q.group(2)}{m_r0_compose_q.group(4)}"
+            notes.append("Disable RISC Zero dev/fake-receipt mode (RISC0_DEV_MODE=0) (Wave B2.3)")
+    else:
+        m_r0_dev = re.match(
+            r"^([ \t]*(?:(?:export|ENV)[ \t]+|-[ \t]+)?['\"]?RISC0_DEV_MODE['\"]?[ \t]*[=:][ \t]*)(['\"]?)([^\s#;,\"']+)\2([ \t]*(?:;.*)?)$",
+            updated,
+            re.IGNORECASE,
+        )
+        if not m_r0_dev and is_dockerfile_file:
+            m_r0_dev = re.match(
+                r"^([ \t]*ENV[ \t]+RISC0_DEV_MODE[ \t]+)(['\"]?)([^\s#;,\"']+)\2([ \t]*)$",
+                updated,
+                re.IGNORECASE,
+            )
+        if m_r0_dev:
+            val_tok = m_r0_dev.group(3).lower()
+            if val_tok not in ("0", "false", "no"):
+                repl_val = "false" if val_tok == "true" else "0"
+                updated = f"{m_r0_dev.group(1)}{m_r0_dev.group(2)}{repl_val}{m_r0_dev.group(2)}{m_r0_dev.group(4)}"
+                notes.append("Disable RISC Zero dev/fake-receipt mode (RISC0_DEV_MODE=0) (Wave B2.3)")
+
+    m_sp1_compose_q = re.match(
+        r"^([ \t]*-[ \t]+)(['\"])SP1_PROVER=mock\2([ \t]*)$",
+        updated,
+        re.IGNORECASE,
+    )
+    if m_sp1_compose_q:
+        updated = f"{m_sp1_compose_q.group(1)}{m_sp1_compose_q.group(2)}SP1_PROVER=cpu{m_sp1_compose_q.group(2)}{m_sp1_compose_q.group(3)}"
+        notes.append("Disable SP1 mock prover (SP1_PROVER=cpu) (Wave B2.3)")
+    else:
+        m_sp1_mock = re.match(
+            r"^([ \t]*(?:(?:export|ENV)[ \t]+|-[ \t]+)?['\"]?SP1_PROVER['\"]?[ \t]*[=:][ \t]*)(['\"]?)mock\2([ \t]*(?:;.*)?)$",
+            updated,
+            re.IGNORECASE,
+        )
+        if not m_sp1_mock and is_dockerfile_file:
+            m_sp1_mock = re.match(
+                r"^([ \t]*ENV[ \t]+SP1_PROVER[ \t]+)(['\"]?)mock\2([ \t]*)$",
+                updated,
+                re.IGNORECASE,
+            )
+        if m_sp1_mock:
+            updated = f"{m_sp1_mock.group(1)}{m_sp1_mock.group(2)}cpu{m_sp1_mock.group(2)}{m_sp1_mock.group(3)}"
+            notes.append("Disable SP1 mock prover (SP1_PROVER=cpu) (Wave B2.3)")
+
     return f"{updated}{trail_ws}{comment}{eol}", notes
 
 
@@ -5795,6 +6992,9 @@ _RULE_TO_STANDARD_FALLBACK: Dict[str, str] = {
     "bn254-zk-toolchain-default": "bn254",
     "bn254-snark-wrapped-stark": "bn254",
     "bn254-hardcoded-field-prime": "bn254",
+    "zkvm-bn254-wrapper-downgrade": "bn254",
+    "zkvm-dev-mode-or-weak-fri": "risc0-dev-mode",
+    "zkvm-stark-wrapper-or-devmode": "bn254",
     "crypto-deprecated-dh-ike": "modp2048",
     "vpn-wireguard-missing-psk": "wireguard-no-psk",
     "vpn-openvpn-weak-crypto": "openvpn-cbc",
@@ -6036,15 +7236,47 @@ def generate_industry_remediation_plan(
         has_rabbitmq_ssl_listener = bool(_RABBITMQ_SSL_LISTENER_ACTIVE_RE.search(full_active_rw))
         is_go_file = path.suffix.lower() == ".go"
         is_rust_file = path.suffix.lower() == ".rs"
+        is_dockerfile_file = pname_l == "dockerfile" or pname_l.startswith("dockerfile.")
+        is_sp1_rust_file = False
+        rust_pattern_lines: set = set()
         c_spans_by_idx: Optional[List[List[Tuple[int, int]]]] = None
         if is_go_file or is_rust_file:
             no_eol_lines = [ln.rstrip("\r\n") for ln in orig_lines]
-            _, c_spans_by_idx = _scan_c_style_lines(
+            c_masked_lines, c_spans_by_idx = _scan_c_style_lines(
                 no_eol_lines,
                 mask_strings=True,
                 is_go=is_go_file,
                 is_rust=is_rust_file,
             )
+            if is_rust_file:
+                is_sp1_rust_file = bool(
+                    re.search(
+                        r"(?<![A-Za-z0-9_])(?:sp1_sdk|sp1_prover|ProverClient|CpuProver|NetworkProver|EnvProver|SP1Stdin|SP1ProofWithPublicValues|SP1ProvingKey|SP1VerifyingKey)(?![A-Za-z0-9_])",
+                        "\n".join(c_masked_lines),
+                    )
+                )
+                # MEDIUM-3: Detect multiline Rust `match` arms (`SP1ProofMode::Groth16\n | ... =>`) and multiline `[` denylist arrays
+                bracket_depth = 0
+                n_ml = len(c_masked_lines)
+                for r_i, r_ln in enumerate(c_masked_lines):
+                    r_strip = r_ln.strip()
+                    if bracket_depth > 0:
+                        rust_pattern_lines.add(r_i)
+                    bracket_depth += r_ln.count("[") - r_ln.count("]")
+                    if bracket_depth < 0:
+                        bracket_depth = 0
+                    if r_strip and re.search(r"\bSP1ProofMode\s*::\s*(?:Groth16|Plonk)\b", r_strip):
+                        # Look ahead across subsequent non-empty masked lines for `|` or `=>` before `;`
+                        for r_j in range(r_i + 1, min(n_ml, r_i + 6)):
+                            nxt_s = c_masked_lines[r_j].strip()
+                            if not nxt_s:
+                                continue
+                            if nxt_s.startswith("|") or ("=>" in nxt_s and (";" not in nxt_s or nxt_s.index("=>") < nxt_s.index(";"))):
+                                rust_pattern_lines.add(r_i)
+                            break
+                        # Bare enum variant line (e.g. inside match arm or array) without assignment/call/return
+                        if not re.search(r"[=;(]|\breturn\b", r_strip):
+                            rust_pattern_lines.add(r_i)
         yaml_events_by_lineno: Dict[int, List[Tuple[Tuple[str, ...], str, bool]]] = {}
         yaml_paths_with_tls13: set = set()
         yaml_doc_kind_by_lineno: Dict[int, str] = {}
@@ -6204,6 +7436,9 @@ def generate_industry_remediation_plan(
                 is_gcp_ssl_tf=line_is_gcp_ssl,
                 is_azure_tls_tf=line_is_azure_tls,
                 is_kong_file=is_kong_file,
+                is_sp1_rust_file=is_sp1_rust_file,
+                is_rust_pattern_or_denylist=(idx in rust_pattern_lines),
+                is_dockerfile_file=is_dockerfile_file,
             )
             new_lines.append(rewritten)
             for n in line_notes:
