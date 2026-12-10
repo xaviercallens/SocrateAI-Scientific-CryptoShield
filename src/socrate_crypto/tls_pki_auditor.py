@@ -14,6 +14,7 @@ from __future__ import annotations
 
 import base64
 import fnmatch
+import hashlib
 import ipaddress
 import math
 import re
@@ -163,7 +164,7 @@ CONFIG_AUDIT_RULES: Sequence[Tuple[str, str, str, str, str, str]] = (
 SCANNABLE_EXTENSIONS = {
     ".py", ".go", ".ts", ".tsx", ".js", ".jsx", ".mjs", ".cjs", ".php",
     ".rs", ".sol", ".java", ".kt", ".kts", ".c", ".cpp", ".h",
-    ".conf", ".cnf", ".cf", ".cfg", ".ini", ".ovpn", ".gitconfig", ".yaml", ".yml", ".json", ".toml", ".tf", ".hcl", ".nginx",
+    ".conf", ".cnf", ".cf", ".cfg", ".ini", ".ovpn", ".gitconfig", ".desc", ".yaml", ".yml", ".json", ".toml", ".tf", ".hcl", ".nginx",
     ".env", ".sh", ".txt", ".properties", ".xml", ".pem", ".key", ".crt",
 }
 
@@ -1114,6 +1115,7 @@ NON_SUPPRESSIBLE_RULES = frozenset({
     "sec-headerless-base64-key",
     "sec-bip39-mnemonic-seed",
     "sec-binary-private-key-container",
+    "sec-btc-extended-privkey",
     "crypto-post-restore-rotation-required",
 })
 _MAX_IGNORE_FILE_BYTES = 65536
@@ -4893,6 +4895,274 @@ def audit_config_directory(target_dir: Path, ignore_dirs: Optional[Sequence[str]
                                         summary=f"GnuPG `{gdir}` permits legacy/128-bit cipher {weak_c}.",
                                         remediation="Restrict GnuPG ciphers to `AES256` or migrate Git signing to SSH P-384 (`git_ssh_p384_signing.gitconfig`).",
                                         matched_token="gpg-weak-cipher-algo",
+                                    )
+                                )
+
+            # Plan B Wave B5.2: Bitcoin BIP-380 Extended Private Key & Base58Check WIF Leak (NON-SUPPRESSIBLE) & Custody Policy / EIP-7702 Guard Audit
+            if all_lines:
+                _B52_EXT_PRIV_RE = re.compile(
+                    r"(?<![1-9A-HJ-NP-Za-km-z])(?:[xyzXYZtuvTUV]prv[1-9A-HJ-NP-Za-km-z]{80,115})(?![1-9A-HJ-NP-Za-km-z])"
+                )
+                _B52_WIF_CANDIDATE_RE = re.compile(
+                    r"(?<![1-9A-HJ-NP-Za-km-z])(?:5[HJK][1-9A-HJ-NP-Za-km-z]{49}|[KLc][1-9A-HJ-NP-Za-km-z]{51}|9[1-9A-HJ-NP-Za-km-z]{50})(?![1-9A-HJ-NP-Za-km-z])"
+                )
+                _B58_ALPHABET = "123456789ABCDEFGHJKLMNPQRSTUVWXYZabcdefghijkmnopqrstuvwxyz"
+
+                def _is_valid_btc_wif(tok: str) -> bool:
+                    num = 0
+                    for ch in tok:
+                        idx = _B58_ALPHABET.find(ch)
+                        if idx < 0:
+                            return False
+                        num = num * 58 + idx
+                    raw = num.to_bytes((num.bit_length() + 7) // 8, "big") if num else b""
+                    pad = len(tok) - len(tok.lstrip("1"))
+                    full = (b"\x00" * pad) + raw
+                    if len(full) not in (37, 38):
+                        return False
+                    if full[0] not in (0x80, 0xEF):
+                        return False
+                    if len(full) == 38 and full[-5] != 0x01:
+                        return False
+                    payload, csum = full[:-4], full[-4:]
+                    return hashlib.sha256(hashlib.sha256(payload).digest()).digest()[:4] == csum
+
+                for lineno, raw_l in enumerate(all_lines, start=1):
+                    if lineno in public_pem_body_lines:
+                        continue
+                    for m_xp in _B52_EXT_PRIV_RE.finditer(raw_l):
+                        findings.append(
+                            AuditFinding(
+                                rule_id="sec-btc-extended-privkey",
+                                severity="CRITICAL",
+                                standard="BIP-32 / BIP-380 Custody Secret Hygiene (Plan B Wave B5.2)",
+                                location=f"{rel}:{lineno}",
+                                summary="Bitcoin extended private key (`xprv`/`yprv`/`zprv`/`tprv`) detected in source or config file.",
+                                remediation="Purge extended private key immediately, rotate compromised seed, sweep funds to hardware-backed `wsh(sortedmulti(2,...))`, and store strictly `xpub` watch-only descriptors.",
+                                matched_token=_mask_secret_token(m_xp.group(0)),
+                            )
+                        )
+                    for m_wif in _B52_WIF_CANDIDATE_RE.finditer(raw_l):
+                        cand = m_wif.group(0)
+                        if _is_valid_btc_wif(cand):
+                            findings.append(
+                                AuditFinding(
+                                    rule_id="sec-btc-extended-privkey",
+                                    severity="CRITICAL",
+                                    standard="Bitcoin WIF Private Key Hygiene (Plan B Wave B5.2)",
+                                    location=f"{rel}:{lineno}",
+                                    summary="Bitcoin Wallet Import Format (WIF) raw secp256k1 private key (valid Base58Check) detected in file.",
+                                    remediation="Purge WIF private key immediately, sweep funds to hardware-backed `wsh(sortedmulti(2,...))`, and never store raw private keys in files.",
+                                    matched_token=_mask_secret_token(cand),
+                                )
+                            )
+
+            if active_lines:
+                # 1. Bitcoin Taproot `tr(...)` / raw `pk(...)` / `combo(...)` output descriptors in custody/descriptor configs & code
+                if ext_lower in {
+                    ".desc", ".txt", ".json", ".yaml", ".yml", ".conf", ".cfg", ".toml", ".env",
+                    ".py", ".ts", ".tsx", ".js", ".jsx", ".mjs", ".cjs", ".go", ".rs",
+                }:
+                    has_btc_desc_ctx = (
+                        ext_lower == ".desc"
+                        or bool(re.search(r"(?:desc|btc|bitcoin|custody|wallet|treasury)", str(rel), re.IGNORECASE))
+                        or bool(re.search(r"\b(?:descriptor|descriptors|xpub|tpub|ypub|zpub|sortedmulti|btc|bitcoin|custody|bip380|bip360|musig)\b", full_active, re.IGNORECASE))
+                    )
+                    if has_btc_desc_ctx:
+                        _B52_DESC_TR_RE = re.compile(
+                            r"(?<![A-Za-z0-9_])tr\(\s*(?:\[[0-9a-fA-F]{8}(?:/|\])|musig\(|[xyzXYZtuvTUV]pub|[0-9a-fA-F]{64,130})",
+                            re.IGNORECASE,
+                        )
+                        _B52_DESC_PK_RE = re.compile(
+                            r"(?<![A-Za-z0-9_:])(?:pk|combo)\(\s*(?:\[[0-9a-fA-F]{8}(?:/|\])|[xyzXYZtuvTUV]pub|0[234][0-9a-fA-F]{64,128})",
+                            re.IGNORECASE,
+                        )
+                        _B52_HASH_WRAPPER_START_RE = re.compile(
+                            r"(?<![A-Za-z0-9_])(?:wsh|sh|thresh|and_v|and_b|and_n|or_b|or_c|or_d|or_i|andor)\(",
+                            re.IGNORECASE,
+                        )
+
+                        def _inside_unclosed_hash_wrapper(prefix: str) -> bool:
+                            for wm in _B52_HASH_WRAPPER_START_RE.finditer(prefix):
+                                depth = 0
+                                bracket_depth = 0
+                                closed_or_broken = False
+                                tail = prefix[wm.end() - 1 :]
+                                for idx, ch in enumerate(tail):
+                                    if ch == "[":
+                                        bracket_depth += 1
+                                    elif ch == "]" and bracket_depth > 0:
+                                        bracket_depth -= 1
+                                    elif ch == '"':
+                                        closed_or_broken = True
+                                        break
+                                    elif ch == "'":
+                                        # Ignore BIP-32 hardened path apostrophes (inside `[...]` or right after a digit like `48'`)
+                                        if bracket_depth == 0 and not (idx > 0 and tail[idx - 1].isdigit()):
+                                            closed_or_broken = True
+                                            break
+                                    elif ch == "(":
+                                        depth += 1
+                                    elif ch == ")":
+                                        depth -= 1
+                                        if depth <= 0:
+                                            closed_or_broken = True
+                                            break
+                                if not closed_or_broken and depth > 0:
+                                    return True
+                            return False
+
+                        for lineno, act in active_lines:
+                            for m_pk in _B52_DESC_PK_RE.finditer(act):
+                                prefix_slice = act[:m_pk.start()]
+                                # Do NOT false-positive on nested Miniscript `pk(...)` inside an UNCLOSED `wsh(...)`/`thresh(...)`
+                                if m_pk.group(0).lower().startswith("pk(") and _inside_unclosed_hash_wrapper(prefix_slice):
+                                    continue
+                                findings.append(
+                                    AuditFinding(
+                                        rule_id="custody-eip7702-or-descriptor-weak",
+                                        severity="CRITICAL",
+                                        standard="arXiv:2603.28846 / BIP-380 / Plan B Wave B5.2",
+                                        location=f"{rel}:{lineno}",
+                                        summary="Bitcoin `pk(...)` or `combo(...)` output descriptor exposes raw secp256k1 pubkeys directly on-chain.",
+                                        remediation="Migrate cold storage to hash-hidden `wsh(sortedmulti(2,...))` with zero address reuse (`btc_wsh_multisig_descriptor_policy.yaml`).",
+                                        matched_token="btc-descriptor-p2pk-or-combo",
+                                    )
+                                )
+                                break
+                            if _B52_DESC_TR_RE.search(act):
+                                findings.append(
+                                    AuditFinding(
+                                        rule_id="custody-eip7702-or-descriptor-weak",
+                                        severity="HIGH",
+                                        standard="arXiv:2603.28846 / BIP-386 / BIP-360 / Plan B Wave B5.2",
+                                        location=f"{rel}:{lineno}",
+                                        summary="Bitcoin Taproot `tr(...)` output descriptor exposes a tweaked x-only secp256k1 pubkey before first spend.",
+                                        remediation="Avoid `tr(...)` for cold treasury; use native SegWit `wsh(sortedmulti(2,...))` until BIP-360 P2MR activation (`btc_wsh_multisig_descriptor_policy.yaml`).",
+                                        matched_token="btc-descriptor-taproot-exposed",
+                                    )
+                                )
+
+                # 2. Custody policy guardrails in JSON / YAML / TOML (Safe Commit-Reveal, EIP-7702, BIP-360/380)
+                if ext_lower in {".yaml", ".yml", ".json", ".toml"}:
+                    has_custody_policy_ctx = bool(
+                        re.search(
+                            r"\b(?:commit_reveal|commitReveal|guardian_threshold|guardianThreshold|min_guardian_threshold|min_multisig_threshold|min_reveal_delay|minRevealDelay|eip7702|eip_7702|allow_eip7702|allowEip7702|allow_address_reuse|allowAddressReuse|allow_p2tr_cold_storage|allowP2tr|p2mr|safe_multisig|custody|bip380|bip360)\b",
+                            full_active,
+                            re.IGNORECASE,
+                        )
+                    )
+                    if has_custody_policy_ctx:
+                        for lineno, act in active_lines:
+                            m_gt = re.search(
+                                r"['\"]?(?:guardian_threshold|guardianThreshold|min_guardian_threshold|min_multisig_threshold|min_threshold)['\"]?\s*[:=]\s*['\"]?(-?\d+)['\"]?(?!\d)",
+                                act,
+                                re.IGNORECASE,
+                            )
+                            if m_gt and int(m_gt.group(1)) < 2:
+                                findings.append(
+                                    AuditFinding(
+                                        rule_id="custody-eip7702-or-descriptor-weak",
+                                        severity="HIGH",
+                                        standard="arXiv:2603.28846 / Plan B Wave B5.2 (Safe/ERC-4337 Custody)",
+                                        location=f"{rel}:{lineno}",
+                                        summary=f"Custody policy sets weak threshold `{m_gt.group(1)}` (< 2 single-signer quorum).",
+                                        remediation="Enforce `guardian_threshold >= 2` distinct hardware guardians (`eth_erc4337_commit_reveal_guard.sol`).",
+                                        matched_token="custody-policy-guardrail-weak",
+                                    )
+                                )
+                            m_rd = re.search(
+                                r"['\"]?(?:min_reveal_delay_seconds|min_reveal_delay|minRevealDelaySeconds|minRevealDelay)['\"]?\s*[:=]\s*['\"]?(-?\d+)['\"]?(?!\d)",
+                                act,
+                                re.IGNORECASE,
+                            )
+                            if m_rd and int(m_rd.group(1)) < 3600:
+                                findings.append(
+                                    AuditFinding(
+                                        rule_id="custody-eip7702-or-descriptor-weak",
+                                        severity="HIGH",
+                                        standard="arXiv:2603.28846 / Plan B Wave B5.2 (Commit-Reveal Delay)",
+                                        location=f"{rel}:{lineno}",
+                                        summary=f"Custody policy sets `min_reveal_delay_seconds: {m_rd.group(1)}` (< 3600s), insufficient against rapid-ECC mempool front-running.",
+                                        remediation="Enforce `min_reveal_delay_seconds >= 3600` (1 hour minimum) (`eth_erc4337_commit_reveal_guard.sol`).",
+                                        matched_token="custody-policy-guardrail-weak",
+                                    )
+                                )
+                            if re.search(
+                                r"['\"]?(?:commit_reveal_enabled|commitRevealEnabled)['\"]?\s*[:=]\s*['\"]?(?:false|no|off|0)['\"]?\b",
+                                act,
+                                re.IGNORECASE,
+                            ):
+                                findings.append(
+                                    AuditFinding(
+                                        rule_id="custody-eip7702-or-descriptor-weak",
+                                        severity="HIGH",
+                                        standard="arXiv:2603.28846 / Plan B Wave B5.2 (Commit-Reveal)",
+                                        location=f"{rel}:{lineno}",
+                                        summary="Custody policy disables hash-commit reveal protection (`commit_reveal_enabled: false`).",
+                                        remediation="Enable `commit_reveal_enabled: true` with standalone contract vault (`eth_erc4337_commit_reveal_guard.sol`).",
+                                        matched_token="custody-policy-guardrail-weak",
+                                    )
+                                )
+                            if re.search(
+                                r"['\"]?(?:allow_eip7702_delegated_eoa|allowEip7702DelegatedEoa)['\"]?\s*[:=]\s*['\"]?(?:true|yes|on|1)['\"]?\b",
+                                act,
+                                re.IGNORECASE,
+                            ):
+                                findings.append(
+                                    AuditFinding(
+                                        rule_id="custody-eip7702-or-descriptor-weak",
+                                        severity="HIGH",
+                                        standard="EIP-7702 / arXiv:2603.28846 / Plan B Wave B5.2",
+                                        location=f"{rel}:{lineno}",
+                                        summary="Custody policy permits EIP-7702 delegated EOAs (`allow_eip7702_delegated_eoa: true`), retaining a re-delegatable secp256k1 master key.",
+                                        remediation="Set `allow_eip7702_delegated_eoa: false` and deploy standalone contract vaults (`eip7702_delegation_blocklist_policy.yaml`).",
+                                        matched_token="eth-eip7702-delegation-custody-risk",
+                                    )
+                                )
+                            if re.search(
+                                r"['\"]?(?:allow_address_reuse|allowAddressReuse|allow_p2tr_cold_storage|allowP2trColdStorage)['\"]?\s*[:=]\s*['\"]?(?:true|yes|on|1)['\"]?\b",
+                                act,
+                                re.IGNORECASE,
+                            ):
+                                findings.append(
+                                    AuditFinding(
+                                        rule_id="custody-eip7702-or-descriptor-weak",
+                                        severity="HIGH",
+                                        standard="arXiv:2603.28846 / BIP-360 / Plan B Wave B5.2",
+                                        location=f"{rel}:{lineno}",
+                                        summary="Bitcoin custody policy permits address reuse or P2TR Taproot cold storage, exposing secp256k1 pubkeys on-chain.",
+                                        remediation="Enforce `allow_address_reuse: false` and `allow_p2tr_cold_storage: false` (`btc_wsh_multisig_descriptor_policy.yaml`).",
+                                        matched_token="custody-policy-guardrail-weak",
+                                    )
+                                )
+
+                # 3. EIP-7702 delegation signing in custody/wallet JS/TS/Py/Go/Rs scripts
+                if ext_lower in {".ts", ".tsx", ".js", ".jsx", ".mjs", ".cjs", ".py", ".go", ".rs"}:
+                    has_wallet_ctx = bool(
+                        re.search(
+                            r"(?:custody|treasury|vault|multisig|safe|cold_?wallet|wallet|signer|eth_account|viem|ethers|alloy|eip7702|set_?code)",
+                            str(rel) + "\n" + full_active,
+                            re.IGNORECASE,
+                        )
+                    )
+                    if has_wallet_ctx:
+                        _EIP7702_SIGN_RE = re.compile(
+                            r"\b(?:signAuthorization|experimental_signAuthorization|authorizationList|"
+                            r"sign_authorization|authorization_list|"
+                            r"SignSetCode|SetCodeTx|SetCodeAuthorization|TxEip7702|AuthList)\b"
+                        )
+                        for lineno, act in active_lines:
+                            if _EIP7702_SIGN_RE.search(act):
+                                findings.append(
+                                    AuditFinding(
+                                        rule_id="custody-eip7702-or-descriptor-weak",
+                                        severity="HIGH",
+                                        standard="EIP-7702 / arXiv:2603.28846 / Plan B Wave B5.2",
+                                        location=f"{rel}:{lineno}",
+                                        summary="Treasury/custody wallet code invokes EIP-7702 EOA delegation (`signAuthorization`/`authorizationList`/`SetCodeTx`), exposing the underlying secp256k1 master key.",
+                                        remediation="Do not use EIP-7702 delegated EOAs for cold treasury; migrate funds to standalone `CommitRevealCustodyGuard` (`eip7702_delegation_blocklist_policy.yaml`).",
+                                        matched_token="eth-eip7702-delegation-custody-risk",
                                     )
                                 )
 

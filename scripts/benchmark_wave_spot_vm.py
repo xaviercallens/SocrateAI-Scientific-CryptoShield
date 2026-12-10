@@ -699,6 +699,59 @@ def run_local_benchmarks(iterations: int = 200) -> Dict[str, Any]:
         **_summarize_ms(b42_times_ms),
     }
 
+    # 3N. Plan B Wave B5.2 BIP-380 Bitcoin Descriptor & EIP-7702 / ERC-4337 Custody Guard Benchmark
+    from socrate_crypto.secp256k1_custody import audit_btc_output_descriptors, descsum_create
+
+    b52_times_ms: List[float] = []
+    last_b52_summary: Dict[str, Any] = {}
+    sample_pk_hex = "02" + ("11" * 32)
+    sample_pk2_hex = "03" + ("22" * 32)
+    sample_xonly = "a" * 64
+    sample_descriptors = [
+        f"pk({sample_pk_hex})#{descsum_create(f'pk({sample_pk_hex})')}",
+        f"tr({sample_xonly})#{descsum_create(f'tr({sample_xonly})')}",
+        (
+            f"wsh(sortedmulti(2,[aabbccdd/48h/0h/0h/2h]{sample_pk_hex},[11223344/48h/0h/0h/2h]{sample_pk2_hex}))#"
+            + descsum_create(f"wsh(sortedmulti(2,[aabbccdd/48h/0h/0h/2h]{sample_pk_hex},[11223344/48h/0h/0h/2h]{sample_pk2_hex}))")
+        ),
+        "wsh(sortedmulti(2,02" + ("33" * 32) + ",03" + ("44" * 32) + "))#badcheck",
+    ]
+    with tempfile.TemporaryDirectory(prefix="socrate_bench_b52_") as td_b52:
+        root_b52 = Path(td_b52)
+        (root_b52 / "treasury_descriptors.desc").write_text(
+            f"pk({sample_pk_hex})\ntr({sample_xonly})\n",
+            encoding="utf-8",
+        )
+        (root_b52 / "custody_policy.yaml").write_text(
+            "custody:\n"
+            "  commit_reveal_enabled: false\n"
+            "  guardian_threshold: 1\n"
+            "  min_reveal_delay_seconds: 60\n"
+            "  allow_eip7702_delegated_eoa: true\n"
+            "  allow_p2tr_cold_storage: true\n",
+            encoding="utf-8",
+        )
+        (root_b52 / "treasury_signer.ts").write_text(
+            "const auth = await walletClient.signAuthorization({ contractAddress: impl });\n",
+            encoding="utf-8",
+        )
+        for _ in range(15):
+            t0 = time.perf_counter_ns()
+            desc_rep = audit_btc_output_descriptors(sample_descriptors)
+            b52_plan = generate_industry_remediation_plan(root_b52)
+            b52_times_ms.append((time.perf_counter_ns() - t0) / 1_000_000.0)
+            last_b52_summary = {
+                "descriptors_audited": desc_rep["descriptor_count"],
+                "descriptor_findings": desc_rep["exposed_descriptor_count"],
+                "descriptor_posture": desc_rep["descriptor_posture"],
+                "config_findings": b52_plan["total_findings"],
+                "matched_standards": [m["canonical_name"] for m in b52_plan["standard_algorithm_matches"]],
+            }
+    results["plan_b_wave_b5_2_custody_descriptors_aa_audit"] = {
+        **last_b52_summary,
+        **_summarize_ms(b52_times_ms),
+    }
+
     # 4. Rust `#![no_std]` `runux-crypto-fw` cargo test timing & exact count
     cargo_toml = ROOT / "patches" / "wave3" / "runux_kernel" / "Cargo.toml"
     cargo_bin = shutil.which("cargo") or (
@@ -1182,6 +1235,15 @@ def main(argv: Optional[List[str]] = None) -> int:
     b42_res = lb.get("plan_b_wave_b4_2_supplychain_ssh_audit")
     if not isinstance(b42_res, dict) or int(b42_res.get("total_findings", 0)) < 12 or int(b42_res.get("dry_run_patch_diffs_count", 0)) < 3:
         print("ERROR: Wave B4.2 Supply-Chain/SSH/Git local benchmark gate failed!", file=sys.stderr)
+        return 1
+    b52_res = lb.get("plan_b_wave_b5_2_custody_descriptors_aa_audit")
+    if (
+        not isinstance(b52_res, dict)
+        or int(b52_res.get("descriptors_audited", 0)) != 4
+        or int(b52_res.get("descriptor_findings", 0)) < 3
+        or int(b52_res.get("config_findings", 0)) < 8
+    ):
+        print("ERROR: Wave B5.2 BIP-380 Descriptor & EIP-7702/ERC-4337 Custody local benchmark gate failed!", file=sys.stderr)
         return 1
     rust_res = lb.get("rust_runux_crypto_fw_tests")
     if rust_res is not None and rust_res.get("passed") is False:

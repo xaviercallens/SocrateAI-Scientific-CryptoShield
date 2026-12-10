@@ -1,0 +1,23 @@
+# Plan B [P1.3 / Wave B5.2] — Institutional EVM EIP-7702 Delegation Blocklist & Mempool Sweep Policy
+# Epistemic basis: PEER_REVIEWED (arXiv:2603.28846 rapid secp256k1 key recovery) & OFFICIAL_POLICY (EIP-7702 / ERC-4337).
+# Why EIP-7702 is forbidden for cold treasury: a type-0x04 authorization exposes the EOA secp256k1 pubkey on-chain
+# AND the EOA master key retains permanent authority to re-delegate the account to a drainer, bypassing vault code.
+apiVersion: custody.socrateai.io/v1alpha1
+kind: EvmCustodyGuardPolicy
+metadata:
+  name: institutional-evm-eip7702-blocklist
+spec:
+  allow_eip7702_delegated_eoa: false
+  reject_code_prefix_hex: "0xef0100"
+  required_vault_architecture:
+    - "SAFE_COMMIT_REVEAL"
+    - "ERC4337_COMMIT_REVEAL"
+  commit_reveal_enabled: true
+  guardian_threshold: 2
+  min_reveal_delay_seconds: 3600
+  max_reveal_delay_seconds: 2592000
+  unavoidable_eoa_sweep_controls:
+    require_private_mempool_rpc: true
+    forbid_public_mempool_broadcast: true
+    rotate_exposed_signer_after_single_spend: true
+  guard_contract_reference: "patches/industry_plan_b/b5_secp256k1_custody/eth_erc4337_commit_reveal_guard.sol"

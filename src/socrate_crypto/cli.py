@@ -70,7 +70,7 @@ from .quantum_models import (
 )
 from .risk_engine import rank_all_curves, to_markdown_table
 from .runux_policy import generate_wave3_patch_kit
-from .secp256k1_custody import audit_secp256k1_custody_file
+from .secp256k1_custody import audit_btc_output_descriptors_file, audit_secp256k1_custody_file
 from .secure_mem import ZeroizingSecretBuf, disable_core_dumps
 from .shield_gui import create_shield_http_server
 from .siem_governance import (
@@ -299,6 +299,12 @@ def main(argv: Optional[List[str]] = None) -> int:
         help="Wave 2: Audit offline Bitcoin/Ethereum custody JSON manifest for exposed secp256k1 public keys.",
     )
     p_cust.add_argument("--manifest", type=Path, required=True, help="Path to custody manifest JSON.")
+
+    p_desc = sub.add_parser(
+        "custody-descriptors",
+        help="Wave B5.2: Audit offline Bitcoin BIP-380 output descriptors (JSON or text) for checksum, xprv leak, and PQ custody risk.",
+    )
+    p_desc.add_argument("--file", type=Path, required=True, help="Path to BIP-380 output descriptor file (JSON or text).")
 
     p_w2 = sub.add_parser(
         "wave2-patch-kit",
@@ -600,6 +606,15 @@ def main(argv: Optional[List[str]] = None) -> int:
             return 0
         except (ValueError, OSError, UnicodeDecodeError, RecursionError, json.JSONDecodeError) as exc:
             print(json.dumps({"custody_audit": "SocrateAI-secp256k1", "error": str(exc)}, indent=2), file=sys.stderr)
+            return 2
+
+    if args.command == "custody-descriptors":
+        try:
+            res = audit_btc_output_descriptors_file(args.file)
+            print(json.dumps(res, indent=2))
+            return 0
+        except (ValueError, OSError, UnicodeDecodeError, RecursionError, json.JSONDecodeError) as exc:
+            print(json.dumps({"descriptor_audit": "SocrateAI-BIP380", "error": str(exc)}, indent=2), file=sys.stderr)
             return 2
 
     if args.command == "wave2-patch-kit":

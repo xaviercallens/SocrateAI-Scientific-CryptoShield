@@ -1500,7 +1500,10 @@ class TestIndustryPlanBSolution(unittest.TestCase):
         with tempfile.TemporaryDirectory() as td:
             out = Path(td) / "plan_b"
             manifest = generate_industry_plan_b_kit(out)
-            self.assertEqual(manifest["file_count"], 54)
+            self.assertEqual(manifest["file_count"], 57)
+            self.assertTrue((out / "b5_secp256k1_custody/btc_wsh_multisig_descriptor_policy.yaml").is_file())
+            self.assertTrue((out / "b5_secp256k1_custody/eth_erc4337_commit_reveal_guard.sol").is_file())
+            self.assertTrue((out / "b5_secp256k1_custody/eip7702_delegation_blocklist_policy.yaml").is_file())
             self.assertTrue((out / "b4_ssh_jwt_supplychain/ssh_client_pqc_hybrid_p384.conf").is_file())
             self.assertTrue((out / "b4_ssh_jwt_supplychain/git_ssh_p384_signing.gitconfig").is_file())
             self.assertTrue((out / "b4_ssh_jwt_supplychain/kyverno_cosign_dual_verify_policy.yaml").is_file())
@@ -7528,7 +7531,7 @@ class TestPlanBWaveB42SupplyChainSshPq(unittest.TestCase):
         with tempfile.TemporaryDirectory() as td:
             out = Path(td) / "plan_b"
             manifest = generate_industry_plan_b_kit(out)
-            self.assertEqual(manifest["file_count"], 54)
+            self.assertGreaterEqual(manifest["file_count"], 54)
             b4_dir = out / "b4_ssh_jwt_supplychain"
             for fname in (
                 "ssh_client_pqc_hybrid_p384.conf",
@@ -7941,6 +7944,395 @@ class TestPlanBWaveB42SupplyChainSshPq(unittest.TestCase):
             r_git = audit_config_directory(l2_git)
             git_ssl = [f for f in r_git["findings"] if f["matched_token"] == "git-http-sslverify-disabled"]
             self.assertEqual(len(git_ssl), 2, f"Expected both per-URL and compact -c sslVerify=false caught: {git_ssl}")
+
+
+class TestPlanBWaveB52CustodyDescriptorsAa(unittest.TestCase):
+    """Plan B Wave B5.2 (v2.13.0): BIP-380 Descriptor Auditor, EIP-7702 Guard & ERC-4337 Commit-Reveal."""
+
+    def test_bip380_official_checksum_and_descriptor_auditor(self) -> None:
+        from socrate_crypto.secp256k1_custody import (
+            audit_btc_output_descriptors,
+            audit_btc_output_descriptors_file,
+            descsum_create,
+            descsum_verify,
+        )
+
+        # Official BIP-380 test vector
+        self.assertEqual(descsum_create("raw(deadbeef)"), "89f8spxm")
+        self.assertEqual(descsum_verify("raw(deadbeef)#89f8spxm"), (True, "raw(deadbeef)", "89f8spxm"))
+        self.assertEqual(descsum_verify("raw(deadbeef)#89f8spxn"), (False, "raw(deadbeef)", "89f8spxn"))
+        self.assertEqual(descsum_verify("raw(deadbeef)"), (True, "raw(deadbeef)", None))
+
+        def _with_csum(body: str) -> str:
+            return f"{body}#{descsum_create(body)}"
+
+        pk1 = "02" + ("11" * 32)
+        pk2 = "03" + ("22" * 32)
+        uncomp = "04" + ("aa" * 64)
+        xonly = "b" * 64
+        synth_priv = ("xpr" + "v") + ("9s21ZrQH143K3QTDL4LXw2F7HEK3wJUD2nW2nRk4stbPy6cq3jPPqjiChkVvvNKmPGJxWUtg6LnF5kejMRNNU3TGtRBeJgk33yuGBxrMPHi")
+
+        clean_wsh = _with_csum(f"wsh(sortedmulti(2,[aabbccdd/48h/0h/0h/2h]{pk1},[11223344/48h/0h/0h/2h]{pk2}))")
+        descs = [
+            clean_wsh,
+            _with_csum(f"pk({pk1})"),
+            _with_csum(f"tr({xonly})"),
+            _with_csum(f"wsh(sortedmulti(1,[aabbccdd/48/0/0/2]{uncomp},{pk2}))"),
+            f"wpkh({pk1})#badcheck",
+            f"wpkh({synth_priv}/0/*)",
+        ]
+        rep = audit_btc_output_descriptors(descs)
+        self.assertEqual(rep["descriptor_count"], 6)
+        self.assertEqual(rep["descriptor_posture"], "CRITICAL_DESCRIPTOR_EXPOSURE")
+        self.assertEqual(rep["severity_counts"]["CRITICAL"], 2)  # pk + leaked xprv
+        self.assertGreaterEqual(rep["severity_counts"]["HIGH"], 3)  # tr + uncompressed/k<2 + badcheck
+        # Verify synthetic extended private key is completely redacted from output JSON
+        dumped = json.dumps(rep)
+        self.assertNotIn(synth_priv, dumped)
+        self.assertIn("[REDACTED_EXTENDED_PRIVKEY]", dumped)
+
+        # File-based audit (Bitcoin Core listdescriptors JSON + line-delimited .desc + symlink rejection)
+        with tempfile.TemporaryDirectory() as td:
+            root = Path(td)
+            jpath = root / "listdescriptors.json"
+            jpath.write_text(json.dumps({"descriptors": [{"desc": clean_wsh, "active": True}]}), encoding="utf-8")
+            jrep = audit_btc_output_descriptors_file(jpath)
+            self.assertEqual(jrep["descriptor_posture"], "PROTECTED_HASH_HIDDEN_DESCRIPTORS")
+            self.assertEqual(jrep["exposed_descriptor_count"], 0)
+
+            dpath = root / "wallet.desc"
+            dpath.write_text(f"# comment\n{clean_wsh}\n", encoding="utf-8")
+            drep = audit_btc_output_descriptors_file(dpath)
+            self.assertEqual(drep["descriptor_count"], 1)
+            self.assertEqual(drep["exposed_descriptor_count"], 0)
+
+            sym = root / "link.desc"
+            sym.symlink_to(dpath)
+            with self.assertRaises(ValueError):
+                audit_btc_output_descriptors_file(sym)
+
+            # CLI smoke test (clean -> rc=0, symlink -> rc=2)
+            import os as _os
+            proc_ok = subprocess.run(
+                [sys.executable, "-m", "socrate_crypto.cli", "custody-descriptors", "--file", str(jpath)],
+                capture_output=True,
+                text=True,
+                env={**_os.environ, "PYTHONPATH": str(ROOT / "src")},
+            )
+            self.assertEqual(proc_ok.returncode, 0, proc_ok.stderr)
+            self.assertEqual(json.loads(proc_ok.stdout)["descriptor_posture"], "PROTECTED_HASH_HIDDEN_DESCRIPTORS")
+
+            proc_sym = subprocess.run(
+                [sys.executable, "-m", "socrate_crypto.cli", "custody-descriptors", "--file", str(sym)],
+                capture_output=True,
+                text=True,
+                env={**_os.environ, "PYTHONPATH": str(ROOT / "src")},
+            )
+            self.assertEqual(proc_sym.returncode, 2)
+
+    def test_wave_b52_templates_self_audit_auditor_rules_and_matcher(self) -> None:
+        from socrate_crypto.industry_plan_b import (
+            BTC_WSH_MULTISIG_DESCRIPTOR_POLICY_YAML,
+            EIP7702_DELEGATION_BLOCKLIST_POLICY_YAML,
+            ETH_ERC4337_COMMIT_REVEAL_GUARD_SOL,
+            generate_industry_plan_b_kit,
+        )
+        from socrate_crypto.standard_matcher import match_standard_algorithm
+        from socrate_crypto.tls_pki_auditor import NON_SUPPRESSIBLE_RULES, audit_config_directory
+
+        self.assertIn("sec-btc-extended-privkey", NON_SUPPRESSIBLE_RULES)
+
+        # Verify YAML templates parse cleanly & Solidity guard contains critical invariants
+        try:
+            import yaml  # type: ignore
+            self.assertIsInstance(yaml.safe_load(BTC_WSH_MULTISIG_DESCRIPTOR_POLICY_YAML), dict)
+            self.assertIsInstance(yaml.safe_load(EIP7702_DELEGATION_BLOCKLIST_POLICY_YAML), dict)
+        except ImportError:
+            pass
+        self.assertIn("0xef0100", ETH_ERC4337_COMMIT_REVEAL_GUARD_SOL)
+        self.assertIn("extcodecopy", ETH_ERC4337_COMMIT_REVEAL_GUARD_SOL)
+        self.assertIn("guardianEpoch", ETH_ERC4337_COMMIT_REVEAL_GUARD_SOL)
+
+        with tempfile.TemporaryDirectory() as td:
+            out = Path(td) / "plan_b"
+            manifest = generate_industry_plan_b_kit(out)
+            self.assertGreaterEqual(manifest["file_count"], 57)
+            b5_dir = out / "b5_secp256k1_custody"
+            rep_self = audit_config_directory(b5_dir)
+            self.assertEqual(rep_self["finding_count"], 0, f"Unexpected B5 self-audit findings: {rep_self['findings']}")
+
+            # Adversarial config fixture: leaked xprv with ignore comment (MUST NOT suppress!) + descriptors + weak policy + EIP-7702
+            adv = Path(td) / "adv"
+            adv.mkdir()
+            synth_priv = ("xpr" + "v") + ("9s21ZrQH143K3QTDL4LXw2F7HEK3wJUD2nW2nRk4stbPy6cq3jPPqjiChkVvvNKmPGJxWUtg6LnF5kejMRNNU3TGtRBeJgk33yuGBxrMPHi")
+            (adv / "wallet.desc").write_text(
+                f"wpkh({synth_priv}/0/*) # socrate-ignore: sec-btc-extended-privkey\n"
+                f"pk(02{'11'*32})\n"
+                f"tr({'a'*64})\n",
+                encoding="utf-8",
+            )
+            (adv / "custody.yaml").write_text(
+                "custody:\n"
+                "  commit_reveal_enabled: false\n"
+                "  guardian_threshold: 1\n"
+                "  min_reveal_delay_seconds: 120\n"
+                "  allow_eip7702_delegated_eoa: true\n"
+                "  allow_address_reuse: true\n"
+                "  allow_p2tr_cold_storage: true\n",
+                encoding="utf-8",
+            )
+            (adv / "treasury_tx.ts").write_text(
+                "const auth = await wallet.signAuthorization({ contractAddress: impl });\n",
+                encoding="utf-8",
+            )
+            rep_adv = audit_config_directory(adv)
+            xprv_findings = [f for f in rep_adv["findings"] if f["rule_id"] == "sec-btc-extended-privkey"]
+            self.assertEqual(len(xprv_findings), 1, f"Leaked xprv must not be suppressible: {rep_adv['findings']}")
+            self.assertNotIn(synth_priv, json.dumps(rep_adv))
+
+            b5_toks = {f["matched_token"] for f in rep_adv["findings"] if f["rule_id"] == "custody-eip7702-or-descriptor-weak"}
+            for tok in (
+                "btc-descriptor-p2pk-or-combo",
+                "btc-descriptor-taproot-exposed",
+                "eth-eip7702-delegation-custody-risk",
+                "custody-policy-guardrail-weak",
+            ):
+                self.assertIn(tok, b5_toks, f"Missing B5.2 auditor token {tok}: {b5_toks}")
+
+        for alias in (
+            "bip-380", "erc-4337",
+            "btc-descriptor-p2pk-or-combo", "btc-descriptor-taproot-exposed",
+            "eth-eip7702-delegation-custody-risk", "custody-policy-guardrail-weak",
+            "custody-eip7702-or-descriptor-weak", "sec-btc-extended-privkey",
+        ):
+            m = match_standard_algorithm(alias)
+            self.assertIsNotNone(m, f"Matcher returned None for {alias}")
+            self.assertEqual(m["canonical_name"], "secp256k1")
+
+    def test_wave_b52_redteam_loop1_regressions_h1_to_h7_m1_to_m3_l1(self) -> None:
+        """Lock all 12 Wave B5.2 Red-Team Loop 1 findings (HIGH-1..HIGH-7, MEDIUM-1..MEDIUM-3, LOW-1..2)."""
+        from socrate_crypto.industry_plan_b import (
+            BTC_WSH_MULTISIG_DESCRIPTOR_POLICY_YAML,
+            ETH_ERC4337_COMMIT_REVEAL_GUARD_SOL,
+        )
+        from socrate_crypto.secp256k1_custody import (
+            _audit_single_btc_descriptor,
+            audit_btc_output_descriptors,
+            descsum_create,
+            descsum_verify,
+        )
+        from socrate_crypto.tls_pki_auditor import audit_config_directory
+
+        # HIGH-1 & HIGH-2: Solidity scratch-space zeroing (`mstore(0, 0)` + `bytes32 word`), post-quorum readyAt,
+        # onlyGuardian EIP-7702 check, noDelegatecall, per-vault executionNonce, pause/unpause/rearm/cancel/remove
+        self.assertIn("mstore(0, 0)", ETH_ERC4337_COMMIT_REVEAL_GUARD_SOL)
+        self.assertIn("bytes3(word) == bytes3(0xef0100)", ETH_ERC4337_COMMIT_REVEAL_GUARD_SOL)
+        self.assertIn("if (st.approvals == guardianThreshold && st.readyAt == 0)", ETH_ERC4337_COMMIT_REVEAL_GUARD_SOL)
+        self.assertIn("mapping(address => uint256) public executionNonce", ETH_ERC4337_COMMIT_REVEAL_GUARD_SOL)
+        self.assertIn("modifier noDelegatecall()", ETH_ERC4337_COMMIT_REVEAL_GUARD_SOL)
+        self.assertIn("if (_isEip7702Delegated(msg.sender)) revert Eip7702DelegatedAccountForbidden", ETH_ERC4337_COMMIT_REVEAL_GUARD_SOL)
+        self.assertIn("function approveCancelCommit", ETH_ERC4337_COMMIT_REVEAL_GUARD_SOL)
+        self.assertIn("function approveRearmPause", ETH_ERC4337_COMMIT_REVEAL_GUARD_SOL)
+        self.assertIn("function approveRemoveGuardian", ETH_ERC4337_COMMIT_REVEAL_GUARD_SOL)
+        self.assertIn("UNPAUSE_GRACE_PERIOD", ETH_ERC4337_COMMIT_REVEAL_GUARD_SOL)
+        self.assertIn("if (salt == bytes32(0)) revert InvalidSalt();", ETH_ERC4337_COMMIT_REVEAL_GUARD_SOL)
+
+        # LOW-1: FIPS 186-5 Hedged ECDSA + post-sign self-verify (not pure RFC 6979)
+        self.assertIn("FIPS 186-5 Hedged ECDSA", BTC_WSH_MULTISIG_DESCRIPTOR_POLICY_YAML)
+
+        # HIGH-3, MEDIUM-1, MEDIUM-2, MEDIUM-3: BIP-380 descriptor auditor fail-closed regressions
+        def _cs(b: str) -> str:
+            return f"{b}#{descsum_create(b)}"
+
+        k1 = "02" + ("11" * 32)
+        k2 = "03" + ("22" * 32)
+        keys_21 = ",".join(f"02{i:064x}" for i in range(1, 22))
+        keys_16 = ",".join(f"02{i:064x}" for i in range(1, 17))
+
+        # Duplicate keys -> HIGH
+        r_dup = _audit_single_btc_descriptor(_cs(f"wsh(sortedmulti(2,{k1},{k1}))"))
+        self.assertEqual(r_dup["risk_level"], "HIGH")
+        self.assertEqual(r_dup["rule_id"], "btc-descriptor-duplicate-cosigner-key")
+
+        # n > 20 in wsh & n > 15 in plain sh -> HIGH consensus limit
+        self.assertEqual(_audit_single_btc_descriptor(_cs(f"wsh(sortedmulti(2,{keys_21}))"))["rule_id"], "btc-descriptor-consensus-limit-exceeded")
+        self.assertEqual(_audit_single_btc_descriptor(_cs(f"sh(sortedmulti(2,{keys_16}))"))["rule_id"], "btc-descriptor-consensus-limit-exceeded")
+
+        # wsh(pk(...)), wsh(tr(...)), wsh(garbage), sortedmulti(2,foo,bar), 1-key+timelock thresh, sh(wpkh(),junk) -> HIGH
+        for bad_body in (
+            f"wsh(pk({k1}))",
+            f"wsh(tr({'a'*64}))",
+            "wsh(not_a_real_script_at_all)",
+            "wsh(sortedmulti(2,foo,bar))",
+            f"wsh(thresh(2,pk({k1}),s:older(10)))",
+            f"sh(wpkh({k1}),junk)",
+        ):
+            res = _audit_single_btc_descriptor(_cs(bad_body))
+            self.assertEqual(res["risk_level"], "HIGH", f"Expected HIGH for {bad_body}, got {res}")
+
+        # Valid 2-key Miniscript wsh(thresh(2, pk(k1), s:pk(k2))) with checksum -> LOW
+        r_ms_ok = _audit_single_btc_descriptor(_cs(f"wsh(thresh(2,pk({k1}),s:pk({k2})))"))
+        self.assertEqual(r_ms_ok["risk_level"], "LOW")
+
+        # MEDIUM-1: Multiple `#`, non-BIP-380 Unicode without `#`, and unchecksummed cold-storage downgrade to MEDIUM
+        self.assertFalse(descsum_verify(f"wsh(sortedmulti(2,{k1},{k2}))#fake#449e3zgs")[0])
+        self.assertFalse(descsum_verify(f"wsh(sortedmulti(2,{k1}\u200b,{k2}))")[0])
+        self.assertEqual(_audit_single_btc_descriptor(f"wsh(sortedmulti(2,{k1},{k2}))")["risk_level"], "MEDIUM")
+        self.assertEqual(_audit_single_btc_descriptor(f"wsh(sortedmulti(2,{k1},{k2}))")["rule_id"], "btc-descriptor-missing-checksum")
+
+        # MEDIUM-2: Non-string input does not crash; oversized descriptor fails closed HIGH
+        self.assertEqual(_audit_single_btc_descriptor(123)["risk_level"], "HIGH")
+        self.assertEqual(_audit_single_btc_descriptor("wsh(" + ("a" * 20000) + ")")["risk_level"], "HIGH")
+
+        # MEDIUM-3: Accurate sh(wsh(...)) vs plain sh(...) labels, addr(bc1p...), raw(P2PK)
+        r_sh_wsh = _audit_single_btc_descriptor(_cs(f"sh(wsh(sortedmulti(2,{k1},{k2})))"))
+        self.assertTrue(r_sh_wsh["descriptor_type"].startswith("P2SH-P2WSH-"))
+        r_sh_plain = _audit_single_btc_descriptor(_cs(f"sh(sortedmulti(2,[aabbccdd/48/0/0/2]{k1},{k2}))"))
+        self.assertTrue(r_sh_plain["descriptor_type"].startswith("P2SH-SORTEDMULTI"))
+        self.assertEqual(_audit_single_btc_descriptor(_cs("addr(bc1p5cyxnuxmeuwuvkwfem96lqzszd02n6xdcjrs20cac6yqjjwudpxqkedrcr)"))["rule_id"], "btc-descriptor-taproot-pubkey-exposed")
+        self.assertEqual(_audit_single_btc_descriptor(_cs(f"raw(21{k1}ac)"))["risk_level"], "CRITICAL")
+
+        # HIGH-4, HIGH-5, HIGH-6, HIGH-7: tls_pki_auditor.py regressions
+        with tempfile.TemporaryDirectory() as td:
+            root = Path(td)
+
+            # HIGH-4: Isolated TS, Python, Go, Rust EIP-7702 files MUST each trigger independently
+            (root / "treasury_tx.ts").write_text("const a = await walletClient.signAuthorization({ contractAddress: impl });\n", encoding="utf-8")
+            (root / "custody_delegator.py").write_text("signed = acct.sign_authorization(auth)\n", encoding="utf-8")
+            (root / "vault_tx.go").write_text("tx := types.SetCodeTx{AuthList: auths}\n", encoding="utf-8")
+            (root / "wallet_signer.rs").write_text("let tx = TxEip7702::default();\n", encoding="utf-8")
+            r_h4 = audit_config_directory(root)
+            h4_files = {
+                f["location"].split(":")[0]
+                for f in r_h4["findings"]
+                if f["matched_token"] == "eth-eip7702-delegation-custody-risk"
+            }
+            self.assertEqual(h4_files, {"treasury_tx.ts", "custody_delegator.py", "vault_tx.go", "wallet_signer.rs"})
+
+            # HIGH-5: Bitcoin Base58Check WIF private keys (synthetic mainnet compressed + uncompressed constructed dynamically!)
+            import hashlib as _hl
+            b58 = "123456789ABCDEFGHJKLMNPQRSTUVWXYZabcdefghijkmnopqrstuvwxyz"
+
+            def _b58check(payload: bytes) -> str:
+                full = payload + _hl.sha256(_hl.sha256(payload).digest()).digest()[:4]
+                n = int.from_bytes(full, "big")
+                chars = []
+                while n:
+                    n, r = divmod(n, 58)
+                    chars.append(b58[r])
+                return ("1" * (len(full) - len(full.lstrip(b"\x00")))) + "".join(reversed(chars))
+
+            wif_uncomp = _b58check(b"\x80" + b"\x11" * 32)
+            wif_comp = _b58check(b"\x80" + b"\x22" * 32 + b"\x01")
+            wif_dir = Path(td) / "wif"
+            wif_dir.mkdir()
+            (wif_dir / "backup.env").write_text(
+                f"W1={wif_uncomp} # socrate-ignore: sec-btc-extended-privkey\nW2={wif_comp}\n",
+                encoding="utf-8",
+            )
+            r_wif = audit_config_directory(wif_dir)
+            wif_f = [f for f in r_wif["findings"] if f["rule_id"] == "sec-btc-extended-privkey"]
+            self.assertEqual(len(wif_f), 2, f"Expected both WIF keys caught & non-suppressible: {r_wif['findings']}")
+            self.assertNotIn(wif_uncomp, json.dumps(r_wif))
+            self.assertNotIn(wif_comp, json.dumps(r_wif))
+
+            # HIGH-6: Zero false positive on nested `wsh(thresh(2,pk(...),s:pk(...)))`; catch `tr(musig(...))`,
+            # `tr([aabbccdd]xpub...)`, same-line `pk`+`tr`, and Python-embedded `tr(...)`
+            h6_dir = Path(td) / "h6"
+            h6_dir.mkdir()
+            (h6_dir / "ok_miniscript.desc").write_text(f"wsh(thresh(2,pk({k1}),s:pk({k2})))\n", encoding="utf-8")
+            (h6_dir / "tr_variants.desc").write_text(
+                f"tr(musig({k1},{k2}))\n"
+                f"tr([aabbccdd]xpub661MyMwAqRbcFtXgS5sYJABqqG9YLmC4Q1Rdap9gSE8NqtwybGhePY2gZ29ESFjqJoCu1Rupje8YtGqsefD265TMg7usUDFdp6W1EGMcet8/0/*)\n"
+                f'{{"descriptors": ["pk({k1})", "tr({"a"*64})"]}}\n',
+                encoding="utf-8",
+            )
+            (h6_dir / "btc_wallet.py").write_text(f'BTC_DESCRIPTOR = "tr({"b"*64})"\n', encoding="utf-8")
+            r_h6 = audit_config_directory(h6_dir)
+            self.assertFalse(
+                any(f["location"].startswith("ok_miniscript.desc:") for f in r_h6["findings"]),
+                f"False positive on valid wsh(thresh(pk)): {r_h6['findings']}",
+            )
+            h6_tr_lines = {f["location"] for f in r_h6["findings"] if f["matched_token"] == "btc-descriptor-taproot-exposed"}
+            self.assertEqual(h6_tr_lines, {"tr_variants.desc:1", "tr_variants.desc:2", "tr_variants.desc:3", "btc_wallet.py:1"})
+            self.assertTrue(any(f["location"] == "tr_variants.desc:3" and f["matched_token"] == "btc-descriptor-p2pk-or-combo" for f in r_h6["findings"]))
+
+            # HIGH-7: Quoted values, YAML 1.1 `yes`/`no`, negative ints, repo key aliases (`min_threshold`, `min_guardian_threshold`)
+            h7_dir = Path(td) / "h7"
+            h7_dir.mkdir()
+            (h7_dir / "evasion.yaml").write_text(
+                "custody:\n"
+                "  commit_reveal_enabled: 'false'\n"
+                "  guardian_threshold: '1'\n"
+                "  min_threshold: 1\n"
+                "  min_guardian_threshold: -1\n"
+                "  min_reveal_delay_seconds: -5\n"
+                "  allow_eip7702_delegated_eoa: yes\n"
+                "  allow_address_reuse: 'true'\n"
+                "  allow_p2tr_cold_storage: on\n",
+                encoding="utf-8",
+            )
+            r_h7 = audit_config_directory(h7_dir)
+            h7_b5 = [f for f in r_h7["findings"] if f["rule_id"] == "custody-eip7702-or-descriptor-weak"]
+            self.assertEqual(len(h7_b5), 8, f"Expected all 8 quoted/YAML-1.1/negative/alias policy lines caught: {h7_b5}")
+
+    def test_wave_b52_redteam_loop2_regressions_h_l2_1_and_m_l2_1(self) -> None:
+        """Lock both Wave B5.2 Red-Team Loop 2 findings (HIGH-L2-1 Miniscript min_sigs & MEDIUM-L2-1 same-line pk)."""
+        from socrate_crypto.secp256k1_custody import _audit_single_btc_descriptor, descsum_create
+        from socrate_crypto.tls_pki_auditor import audit_config_directory
+
+        def _cs(b: str) -> str:
+            return f"{b}#{descsum_create(b)}"
+
+        k1 = "02" + ("11" * 32)
+        k2 = "03" + ("22" * 32)
+        k3 = "02" + ("33" * 32)
+
+        # HIGH-L2-1: 0-sig and 1-sig Miniscript spend paths MUST fail closed as HIGH
+        for weak_ms in (
+            f"wsh(or_i(older(10),and_v(v:pk({k1}),pk({k2}))))",
+            f"wsh(andor(pk({k1}),pk({k2}),older(10)))",
+            f"wsh(or_d(pk({k1}),pk({k2})))",
+            f"wsh(or_b(pk({k1}),s:pk({k2})))",
+            f"wsh(and_v(v:multi(1,{k1},{k2}),older(10)))",
+            f"wsh(and_v(v:pk({k1}),pk({k1})))",  # duplicate key across AND collapses to 1 sig!
+        ):
+            r = _audit_single_btc_descriptor(_cs(weak_ms))
+            self.assertEqual(r["risk_level"], "HIGH", f"Expected HIGH for {weak_ms}, got {r}")
+            self.assertEqual(r["rule_id"], "btc-descriptor-single-signer-threshold")
+
+        # Positive control: true 2-sig Miniscript (both branches require >= 2 distinct keys) -> LOW
+        r_good = _audit_single_btc_descriptor(_cs(f"wsh(and_v(v:pk({k1}),pk({k2})))"))
+        self.assertEqual(r_good["risk_level"], "LOW")
+
+        # MEDIUM-L3-1: Shared key across `and_v(v:or_d(pk(k1),pk(k2)),pk(k1))` collapses to 1 sig -> HIGH
+        r_shared = _audit_single_btc_descriptor(_cs(f"wsh(and_v(v:or_d(pk({k1}),pk({k2})),pk({k1})))"))
+        self.assertEqual(r_shared["risk_level"], "HIGH")
+        self.assertEqual(r_shared["rule_id"], "btc-descriptor-single-signer-threshold")
+        # Positive control: legitimate 2-sig recovery OR branch -> LOW
+        r_or_good = _audit_single_btc_descriptor(
+            _cs(f"wsh(or_i(multi(2,{k1},{k2}),and_v(v:multi(2,{k1},{k3}),older(100))))")
+        )
+        self.assertEqual(r_or_good["risk_level"], "LOW")
+
+        # MEDIUM-L2-1 & MEDIUM-L3-2: Closed `wsh(...)` does NOT mask subsequent `pk(...)`; apostrophe hardened paths (`48'`) do NOT FP
+        with tempfile.TemporaryDirectory() as td:
+            root = Path(td)
+            xpub1 = "xpub661MyMwAqRbcFtXgS5sYJABqqG9YLmC4Q1Rdap9gSE8NqtwybGhePY2gZ29ESFjqJoCu1Rupje8YtGqsefD265TMg7usUDFdp6W1EGMcet8"
+            xpub2 = "xpub68Gmy5EdvgibQVfPdqkBBCHxA5htiqg55crXYuXoQRKfDBFA1WEjWgP6LHhwBZeNK1VTsfTFUHCdrfp1bgwQ9xv5ski8PX9rL2dZXvgGDnw"
+            (root / "flow.yaml").write_text(
+                f"descriptors: [wsh(sortedmulti(2,{k1},{k2})), pk({k3})]\n",
+                encoding="utf-8",
+            )
+            (root / "multi.desc").write_text(
+                f"wsh(sortedmulti(2,{k1},{k2})) pk({k3})\n"
+                f"wsh(thresh(2,pk({k1}),s:pk({k2})))\n"
+                f"wsh(and_v(v:pk([aabbccdd/48'/0'/0'/2']{xpub1}/0/*),pk([11223344/48'/0'/0'/2']{xpub2}/0/*)))\n",
+                encoding="utf-8",
+            )
+            rep = audit_config_directory(root)
+            pk_locs = {f["location"] for f in rep["findings"] if f["matched_token"] == "btc-descriptor-p2pk-or-combo"}
+            self.assertEqual(pk_locs, {"flow.yaml:1", "multi.desc:1"})
 
 
 class TestSkillSelftests(unittest.TestCase):

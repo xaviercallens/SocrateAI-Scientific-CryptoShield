@@ -15,7 +15,7 @@ import json
 import math
 import re
 from pathlib import Path
-from typing import Any, Dict, List, Optional
+from typing import Any, Dict, List, Optional, Tuple
 
 from .threat_feed import read_regular_file_bounded, strict_json_loads
 from .user_rex import reject_symlink_components
@@ -608,6 +608,1134 @@ def audit_secp256k1_custody_file(path: Path) -> Dict[str, Any]:
     raw_bytes = read_regular_file_bounded(path, MAX_CUSTODY_MANIFEST_BYTES)
     data = strict_json_loads(raw_bytes.decode("utf-8"))
     return audit_secp256k1_custody_manifest(data)
+
+
+# ---------------------------------------------------------------------------
+# Plan B Wave B5.2 — BIP-380 Output Descriptor Checksum & PQ Custody Auditor
+# ---------------------------------------------------------------------------
+
+_BIP380_INPUT_CHARSET = (
+    "0123456789()[],'/*abcdefgh@:$%{}"
+    "IJKLMNOPQRSTUVWXYZ&+-.;<=>?!^_|~"
+    "ijklmnopqrstuvwxyzABCDEFGH`#\"\\ "
+)
+_BIP380_CHECKSUM_CHARSET = "qpzry9x8gf2tvdw0s3jn54khce6mua7l"
+_BIP380_GENERATOR = (0xF5DEE51989, 0xA9FDCA3312, 0x1BAB10E32D, 0x3706B1677A, 0x644D626FFD)
+_BIP380_EXT_PRIVKEY_RE = re.compile(
+    rf"(?<![{_BASE58_CHARS}])(?:[xyzXYZtuvTUV]prv[{_BASE58_CHARS}]{{80,115}})(?![{_BASE58_CHARS}])"
+)
+_BIP380_WIF_PRIVKEY_RE = re.compile(
+    rf"(?<![{_BASE58_CHARS}])(?:5[HJK][{_BASE58_CHARS}]{{49}}|[KLc][{_BASE58_CHARS}]{{51}}|9[{_BASE58_CHARS}]{{50}})(?![{_BASE58_CHARS}])"
+)
+_BIP380_UNCOMPRESSED_PUB_RE = re.compile(r"(?<![0-9a-fA-F])04[0-9a-fA-F]{128}(?![0-9a-fA-F])")
+_BIP380_ORIGIN_RE = re.compile(r"\[([0-9a-fA-F]{8})((?:/\d+[hH']?)+)\]")
+_BIP380_KEY_EXPR_RE = re.compile(
+    rf"^(?:\[([0-9a-fA-F]{{8}})((?:/\d+[hH']?)*)\])?"
+    rf"(?:"
+    rf"(0[23][0-9a-fA-F]{{64}})"
+    rf"|(04[0-9a-fA-F]{{128}})"
+    rf"|([xyzXYZtuvTUV]pub[{_BASE58_CHARS}]{{80,115}})((?:/(?:\d+[hH']?|<\d+(?:;\d+)+>|\*))*)"
+    rf")$"
+)
+_BIP380_MINISCRIPT_WRAPPED_RE = re.compile(r"^(?:[acsdvjnul]+:)*([a-z0-9_]+)\((.*)\)$", re.IGNORECASE)
+_BIP380_MINISCRIPT_ALLOWED_FNS = frozenset({
+    "pk", "pkh", "pk_k", "pk_h", "multi", "sortedmulti", "multi_a", "sortedmulti_a",
+    "thresh", "older", "after", "sha256", "hash256", "ripemd160", "hash160",
+    "and_v", "and_b", "and_n", "or_b", "or_c", "or_d", "or_i", "andor",
+})
+_MAX_DESCRIPTORS_COUNT = 2000
+_MAX_SINGLE_DESCRIPTOR_LEN = 16384
+
+
+def _bip380_polymod(symbols: List[int]) -> int:
+    chk = 1
+    for value in symbols:
+        top = chk >> 35
+        chk = ((chk & 0x7FFFFFFFF) << 5) ^ value
+        for i in range(5):
+            if (top >> i) & 1:
+                chk ^= _BIP380_GENERATOR[i]
+    return chk
+
+
+def _bip380_expand(desc_body: str) -> Optional[List[int]]:
+    groups: List[int] = []
+    symbols: List[int] = []
+    for ch in desc_body:
+        v = _BIP380_INPUT_CHARSET.find(ch)
+        if v == -1:
+            return None
+        symbols.append(v & 31)
+        groups.append(v >> 5)
+        if len(groups) == 3:
+            symbols.append(groups[0] * 9 + groups[1] * 3 + groups[2])
+            groups = []
+    if len(groups) == 1:
+        symbols.append(groups[0])
+    elif len(groups) == 2:
+        symbols.append(groups[0] * 3 + groups[1])
+    return symbols
+
+
+def descsum_create(desc_body: str) -> str:
+    """Compute the exact 8-character BIP-380 output descriptor checksum (VERIFIED_MATH)."""
+    expanded = _bip380_expand(desc_body)
+    if expanded is None:
+        raise ValueError("Descriptor contains characters outside the BIP-380 INPUT_CHARSET")
+    polymod = _bip380_polymod(expanded + [0, 0, 0, 0, 0, 0, 0, 0]) ^ 1
+    return "".join(_BIP380_CHECKSUM_CHARSET[(polymod >> (5 * (7 - i))) & 31] for i in range(8))
+
+
+def descsum_verify(descriptor: str) -> Tuple[bool, str, Optional[str]]:
+    """Verify optional `#xxxxxxxx` BIP-380 checksum and BIP-380 INPUT_CHARSET. Returns `(valid, body, provided_checksum)`."""
+    if not isinstance(descriptor, str):
+        return False, "", None
+    if descriptor.count("#") > 1:
+        return False, descriptor, None
+    if "#" not in descriptor:
+        if _bip380_expand(descriptor) is None:
+            return False, descriptor, None
+        return True, descriptor, None
+    body, csum = descriptor.split("#", 1)
+    if len(csum) != 8 or any(ch not in _BIP380_CHECKSUM_CHARSET for ch in csum):
+        return False, body, csum
+    try:
+        expected = descsum_create(body)
+    except ValueError:
+        return False, body, csum
+    return expected == csum, body, csum
+
+
+def _validate_bip380_key_expr(expr: str) -> Tuple[bool, str, bool, bool]:
+    """Validate a single BIP-380 key expression. Returns `(valid, canonical_key_id, is_uncompressed, has_unhardened)`."""
+    s = expr.strip()
+    m = _BIP380_KEY_EXPR_RE.match(s)
+    if not m:
+        return False, "", False, False
+    origin_steps_raw = m.group(2) or ""
+    has_unhardened = False
+    if origin_steps_raw:
+        steps = [st for st in origin_steps_raw.split("/") if st]
+        if any(not st.endswith(("h", "H", "'")) for st in steps):
+            has_unhardened = True
+    if m.group(3):  # compressed 33-byte SEC1 pubkey
+        return True, m.group(3).lower(), False, has_unhardened
+    if m.group(4):  # uncompressed 65-byte SEC1 pubkey
+        return True, m.group(4).lower(), True, has_unhardened
+    # BIP-32 extended pubkey (xpub/tpub/...)
+    return True, m.group(5), False, has_unhardened
+
+
+def _extract_miniscript_keys(expr: str, depth: int = 0) -> Tuple[bool, List[str], bool, bool, int]:
+    """Validate Miniscript clause structure & compute worst-case minimum distinct signatures required.
+
+    Returns `(valid, key_ids, has_uncompressed, has_unhardened, min_sigs)`.
+    `min_sigs` is the exact compositional lower bound on distinct signatures required across ALL valid spend paths.
+    """
+    if depth > 16:
+        return False, [], False, False, 0
+    s = expr.strip()
+    m = _BIP380_MINISCRIPT_WRAPPED_RE.match(s)
+    if not m:
+        return False, [], False, False, 0
+    fn = m.group(1).lower()
+    inner = m.group(2).strip()
+    if fn in {"tr", "wsh", "sh", "combo", "wpkh", "raw", "addr"}:
+        return False, [], False, False, 0
+    if fn not in _BIP380_MINISCRIPT_ALLOWED_FNS:
+        return False, [], False, False, 0
+    args = _split_top_level_args(inner)
+    if args is None or not args:
+        return False, [], False, False, 0
+
+    if fn in {"pk", "pkh", "pk_k", "pk_h"}:
+        if len(args) != 1:
+            return False, [], False, False, 0
+        ok, kid, unc, unh = _validate_bip380_key_expr(args[0])
+        return ok, ([kid] if ok else []), unc, unh, (1 if ok else 0)
+
+    if fn in {"multi", "sortedmulti", "multi_a", "sortedmulti_a"}:
+        if len(args) < 2 or not re.fullmatch(r"\d+", args[0]):
+            return False, [], False, False, 0
+        k_v = int(args[0])
+        n_v = len(args) - 1
+        if k_v < 1 or k_v > n_v or n_v > 20:
+            return False, [], False, False, 0
+        kids: List[str] = []
+        any_unc = False
+        any_unh = False
+        for k_arg in args[1:]:
+            ok, kid, unc, unh = _validate_bip380_key_expr(k_arg)
+            if not ok:
+                return False, [], False, False, 0
+            kids.append(kid)
+            any_unc = any_unc or unc
+            any_unh = any_unh or unh
+        if len(set(kids)) < len(kids):
+            return False, kids, any_unc, any_unh, 0
+        return True, kids, any_unc, any_unh, k_v
+
+    if fn in {"older", "after"}:
+        if len(args) != 1 or not re.fullmatch(r"\d+", args[0]):
+            return False, [], False, False, 0
+        return True, [], False, False, 0
+
+    if fn in {"sha256", "hash256", "ripemd160", "hash160"}:
+        expected_len = 64 if fn in {"sha256", "hash256"} else 40
+        if len(args) != 1 or not re.fullmatch(rf"[0-9a-fA-F]{{{expected_len}}}", args[0]):
+            return False, [], False, False, 0
+        return True, [], False, False, 0
+
+    if fn == "thresh":
+        if len(args) < 2 or not re.fullmatch(r"\d+", args[0]):
+            return False, [], False, False, 0
+        k_v = int(args[0])
+        sub_args = args[1:]
+        if k_v < 1 or k_v > len(sub_args):
+            return False, [], False, False, 0
+        all_kids: List[str] = []
+        any_unc = False
+        any_unh = False
+        sub_mins: List[int] = []
+        for sub in sub_args:
+            ok, skids, sunc, sunh, smin = _extract_miniscript_keys(sub, depth + 1)
+            if not ok:
+                return False, [], False, False, 0
+            all_kids.extend(skids)
+            any_unc = any_unc or sunc
+            any_unh = any_unh or sunh
+            sub_mins.append(smin)
+        # Adversarial spender chooses the k cheapest sub-clauses; subtract any shared-key overlap across clauses
+        dup_overlap = len(all_kids) - len(set(all_kids))
+        base_min = sum(sorted(sub_mins)[:k_v])
+        floor_min = max(sub_mins) if k_v == len(sub_mins) else (min(sub_mins) if sub_mins else 0)
+        min_sigs = min(max(floor_min, base_min - dup_overlap), len(set(all_kids)))
+        return True, all_kids, any_unc, any_unh, min_sigs
+
+    # Combinators: and_v, and_b, and_n, or_b, or_c, or_d, or_i (2 args), andor (3 args)
+    expected_arity = 3 if fn == "andor" else 2
+    if len(args) != expected_arity:
+        return False, [], False, False, 0
+    all_kids = []
+    any_unc = False
+    any_unh = False
+    sub_results: List[Tuple[List[str], int]] = []
+    for sub in args:
+        ok, skids, sunc, sunh, smin = _extract_miniscript_keys(sub, depth + 1)
+        if not ok:
+            return False, [], False, False, 0
+        all_kids.extend(skids)
+        any_unc = any_unc or sunc
+        any_unh = any_unh or sunh
+        sub_results.append((skids, smin))
+
+    if fn in {"and_v", "and_b", "and_n"}:
+        # Both branches must be satisfied; subtract shared-key overlap between X and Y so 1 key cannot satisfy both
+        overlap = len(set(sub_results[0][0]) & set(sub_results[1][0]))
+        min_sigs = min(
+            max(sub_results[0][1], sub_results[1][1], sub_results[0][1] + sub_results[1][1] - overlap),
+            len(set(all_kids)),
+        )
+    elif fn in {"or_b", "or_c", "or_d", "or_i"}:
+        # Either branch suffices -> minimum of the two branches
+        min_sigs = min(sub_results[0][1], sub_results[1][1])
+    else:  # andor(X, Y, Z) -> (X && Y) || Z
+        xy_distinct = len(set(sub_results[0][0]) | set(sub_results[1][0]))
+        xy_overlap = len(set(sub_results[0][0]) & set(sub_results[1][0]))
+        xy_min = min(
+            max(sub_results[0][1], sub_results[1][1], sub_results[0][1] + sub_results[1][1] - xy_overlap),
+            xy_distinct,
+        )
+        min_sigs = min(xy_min, sub_results[2][1])
+    return True, all_kids, any_unc, any_unh, min_sigs
+
+
+def _split_top_level_args(expr: str) -> Optional[List[str]]:
+    """Split comma-separated top-level arguments inside a descriptor expression; returns None if unbalanced."""
+    args: List[str] = []
+    buf: List[str] = []
+    depth = 0
+    for ch in expr:
+        if ch in "([{<":
+            depth += 1
+        elif ch in ")]}>":
+            depth -= 1
+            if depth < 0:
+                return None
+        elif ch == "," and depth == 0:
+            args.append("".join(buf).strip())
+            buf = []
+            continue
+        buf.append(ch)
+    if depth != 0:
+        return None
+    tail = "".join(buf).strip()
+    if tail:
+        args.append(tail)
+    return args
+
+
+def _redact_descriptor_secrets(raw_desc: str) -> str:
+    red = _BIP380_EXT_PRIVKEY_RE.sub("[REDACTED_EXTENDED_PRIVKEY]", raw_desc)
+    red = _BIP380_WIF_PRIVKEY_RE.sub("[REDACTED_WIF_PRIVKEY]", red)
+    return red[:160] + ("..." if len(red) > 160 else "")
+
+
+def _has_unhardened_account_origin(desc_body: str) -> bool:
+    for m in _BIP380_ORIGIN_RE.finditer(desc_body):
+        steps = [s for s in m.group(2).split("/") if s]
+        if any(not s.endswith(("h", "H", "'")) for s in steps):
+            return True
+    return False
+
+
+def _audit_single_btc_descriptor(raw_desc: Any, label: str = "", balance_usd: float = 0.0) -> Dict[str, Any]:
+    if not isinstance(raw_desc, str):
+        return {
+            "label": label,
+            "descriptor_preview": "<non-string descriptor>",
+            "descriptor_type": "MALFORMED",
+            "balance_usd": balance_usd,
+            "checksum_status": "INVALID",
+            "pubkey_exposed_on_chain": True,
+            "risk_level": "HIGH",
+            "rule_id": "btc-descriptor-malformed-fail-closed",
+            "summary": "Output descriptor is not a string; fail-closed HIGH.",
+            "remediation": "Supply a valid BIP-380 output descriptor string with verified `#checksum`.",
+        }
+    if len(raw_desc) > _MAX_SINGLE_DESCRIPTOR_LEN:
+        return {
+            "label": label,
+            "descriptor_preview": _redact_descriptor_secrets(raw_desc[:200]),
+            "descriptor_type": "MALFORMED",
+            "balance_usd": balance_usd,
+            "checksum_status": "INVALID",
+            "pubkey_exposed_on_chain": True,
+            "risk_level": "HIGH",
+            "rule_id": "btc-descriptor-malformed-fail-closed",
+            "summary": f"Output descriptor exceeds {_MAX_SINGLE_DESCRIPTOR_LEN}-byte safety cap; fail-closed HIGH.",
+            "remediation": "Supply a bounded BIP-380 output descriptor with verified `#checksum`.",
+        }
+    preview = _redact_descriptor_secrets(raw_desc.strip())
+    if not raw_desc.strip() or any(ord(c) < 32 or ord(c) == 127 for c in raw_desc):
+        return {
+            "label": label,
+            "descriptor_preview": preview,
+            "descriptor_type": "MALFORMED",
+            "balance_usd": balance_usd,
+            "checksum_status": "INVALID",
+            "pubkey_exposed_on_chain": True,
+            "risk_level": "HIGH",
+            "rule_id": "btc-descriptor-malformed-fail-closed",
+            "summary": "Output descriptor is empty or contains disallowed control characters; fail-closed HIGH.",
+            "remediation": "Supply a valid BIP-380 output descriptor with verified `#checksum`.",
+        }
+
+    desc = raw_desc.strip()
+    # 1. Extended private key / WIF leak MUST be flagged CRITICAL first (never leak raw key material!)
+    if _BIP380_EXT_PRIVKEY_RE.search(desc) or _BIP380_WIF_PRIVKEY_RE.search(desc):
+        return {
+            "label": label,
+            "descriptor_preview": preview,
+            "descriptor_type": "PRIVATE_KEY_LEAK",
+            "balance_usd": balance_usd,
+            "checksum_status": "REDACTED",
+            "pubkey_exposed_on_chain": True,
+            "risk_level": "CRITICAL",
+            "rule_id": "btc-descriptor-private-key-leak",
+            "summary": "Watch-only descriptor contains raw extended private key (`xprv`/`tprv`) or WIF private key material.",
+            "remediation": "Rotate compromised seed immediately, sweep funds to fresh hardware signers, and export strictly `xpub`/`tpub` watch-only descriptors (`btc_wsh_multisig_descriptor_policy.yaml`).",
+        }
+
+    # 2. Verify BIP-380 INPUT_CHARSET and optional `#checksum` (rejects multiple `#` and non-BIP-380 Unicode!)
+    csum_ok, body, provided_csum = descsum_verify(desc)
+    csum_status = "UNCHECKED" if (csum_ok and provided_csum is None) else ("VALID" if csum_ok else "INVALID")
+    if not csum_ok:
+        return {
+            "label": label,
+            "descriptor_preview": preview,
+            "descriptor_type": "INVALID_CHECKSUM",
+            "balance_usd": balance_usd,
+            "checksum_status": "INVALID",
+            "pubkey_exposed_on_chain": True,
+            "risk_level": "HIGH",
+            "rule_id": "btc-descriptor-invalid-checksum",
+            "summary": (
+                f"BIP-380 descriptor checksum '#{provided_csum}' failed verification; fail-closed HIGH."
+                if provided_csum is not None
+                else "Descriptor contains disallowed characters outside BIP-380 INPUT_CHARSET or multiple '#' delimiters; fail-closed HIGH."
+            ),
+            "remediation": "Re-export descriptor from verified hardware signer and verify exact BIP-380 `#checksum` before funding.",
+        }
+
+    # 3. Parse outer function `fn(inner)` and verify balanced delimiters
+    m_fn = re.match(r"^([a-zA-Z0-9_]+)\((.*)\)$", body)
+    if not m_fn:
+        return {
+            "label": label,
+            "descriptor_preview": preview,
+            "descriptor_type": "MALFORMED",
+            "balance_usd": balance_usd,
+            "checksum_status": csum_status,
+            "pubkey_exposed_on_chain": True,
+            "risk_level": "HIGH",
+            "rule_id": "btc-descriptor-malformed-fail-closed",
+            "summary": "Output descriptor syntax does not match a valid BIP-380 top-level function.",
+            "remediation": "Use a valid BIP-380 `wsh(sortedmulti(k,...))` watch-only descriptor (`btc_wsh_multisig_descriptor_policy.yaml`).",
+        }
+    outer_fn = m_fn.group(1).lower()
+    outer_inner = m_fn.group(2).strip()
+    top_args = _split_top_level_args(outer_inner)
+    if top_args is None or not top_args:
+        return {
+            "label": label,
+            "descriptor_preview": preview,
+            "descriptor_type": "MALFORMED",
+            "balance_usd": balance_usd,
+            "checksum_status": csum_status,
+            "pubkey_exposed_on_chain": True,
+            "risk_level": "HIGH",
+            "rule_id": "btc-descriptor-malformed-fail-closed",
+            "summary": "Output descriptor has unbalanced parentheses/brackets or empty arguments.",
+            "remediation": "Fix descriptor syntax and attach a valid BIP-380 `#checksum`.",
+        }
+
+    has_uncompressed = bool(_BIP380_UNCOMPRESSED_PUB_RE.search(body))
+    has_unhardened = _has_unhardened_account_origin(body)
+
+    if outer_fn == "pk":
+        return {
+            "label": label,
+            "descriptor_preview": preview,
+            "descriptor_type": "P2PK",
+            "balance_usd": balance_usd,
+            "checksum_status": csum_status,
+            "pubkey_exposed_on_chain": True,
+            "risk_level": "CRITICAL",
+            "rule_id": "btc-descriptor-p2pk-raw-pubkey-exposed",
+            "summary": "BIP-381 `pk(...)` descriptor places a raw secp256k1 public key directly in scriptPubKey.",
+            "remediation": "Migrate immediately to hash-hidden `wsh(sortedmulti(2,...))` with zero address reuse (`btc_wsh_multisig_descriptor_policy.yaml`).",
+        }
+
+    if outer_fn == "combo":
+        return {
+            "label": label,
+            "descriptor_preview": preview,
+            "descriptor_type": "COMBO",
+            "balance_usd": balance_usd,
+            "checksum_status": csum_status,
+            "pubkey_exposed_on_chain": True,
+            "risk_level": "HIGH",
+            "rule_id": "btc-descriptor-combo-exposes-p2pk",
+            "summary": "`combo(...)` descriptor derives legacy raw `pk(...)` scripts exposing raw secp256k1 pubkeys.",
+            "remediation": "Replace `combo(...)` with explicit `wsh(sortedmulti(2,...))` or fresh `wpkh(...)` (`btc_wsh_multisig_descriptor_policy.yaml`).",
+        }
+
+    if outer_fn == "tr":
+        return {
+            "label": label,
+            "descriptor_preview": preview,
+            "descriptor_type": "P2TR",
+            "balance_usd": balance_usd,
+            "checksum_status": csum_status,
+            "pubkey_exposed_on_chain": True,
+            "risk_level": "HIGH",
+            "rule_id": "btc-descriptor-taproot-pubkey-exposed",
+            "summary": (
+                "BIP-386 `tr(...)` Taproot descriptor exposes a tweaked x-only secp256k1 key-path output key "
+                "on-chain before first spend (quantum Shor key-path spend applies even with NUMS internal keys)."
+            ),
+            "remediation": "Avoid `tr(...)` for long-term cold storage; use native SegWit `wsh(sortedmulti(2,...))` until BIP-360 P2MR activation (`btc_wsh_multisig_descriptor_policy.yaml`).",
+        }
+
+    if outer_fn == "addr":
+        if len(top_args) != 1:
+            return {
+                "label": label,
+                "descriptor_preview": preview,
+                "descriptor_type": "MALFORMED",
+                "balance_usd": balance_usd,
+                "checksum_status": csum_status,
+                "pubkey_exposed_on_chain": True,
+                "risk_level": "HIGH",
+                "rule_id": "btc-descriptor-malformed-fail-closed",
+                "summary": "Malformed `addr(...)` descriptor; expected single Bitcoin address.",
+                "remediation": "Use a valid `wsh(sortedmulti(2,...))` descriptor with verified BIP-380 checksum.",
+            }
+        inferred = _infer_btc_script_from_address(top_args[0])
+        if inferred == "P2TR":
+            return {
+                "label": label,
+                "descriptor_preview": preview,
+                "descriptor_type": "ADDR-P2TR",
+                "balance_usd": balance_usd,
+                "checksum_status": csum_status,
+                "pubkey_exposed_on_chain": True,
+                "risk_level": "HIGH",
+                "rule_id": "btc-descriptor-taproot-pubkey-exposed",
+                "summary": "`addr(...)` points to a Bech32m Taproot (`P2TR`) output exposing an x-only secp256k1 pubkey on-chain.",
+                "remediation": "Migrate cold storage to `wsh(sortedmulti(2,...))` until BIP-360 P2MR activation.",
+            }
+        if inferred in {"P2WSH", "P2WPKH", "P2MR"}:
+            return {
+                "label": label,
+                "descriptor_preview": preview,
+                "descriptor_type": f"ADDR-{inferred}",
+                "balance_usd": balance_usd,
+                "checksum_status": csum_status,
+                "pubkey_exposed_on_chain": False,
+                "risk_level": "MEDIUM",
+                "rule_id": "btc-descriptor-missing-checksum" if csum_status == "UNCHECKED" else "btc-descriptor-static-addr-reuse-risk",
+                "summary": f"Static `addr(...)` ({inferred}) hides pubkey until spend, but cannot derive fresh change addresses (high address-reuse risk).",
+                "remediation": "Replace static `addr(...)` with HD watch-only `wsh(sortedmulti(2,...))` descriptor + BIP-380 `#checksum`.",
+            }
+        if inferred in {"P2PKH", "P2SH"}:
+            return {
+                "label": label,
+                "descriptor_preview": preview,
+                "descriptor_type": f"ADDR-{inferred}",
+                "balance_usd": balance_usd,
+                "checksum_status": csum_status,
+                "pubkey_exposed_on_chain": False,
+                "risk_level": "MEDIUM",
+                "rule_id": "btc-descriptor-legacy-hash160",
+                "summary": f"Static legacy `addr(...)` ({inferred}) uses 20-byte HASH160 and lacks HD derivation.",
+                "remediation": "Migrate to HD native SegWit `wsh(sortedmulti(2,...))` descriptor.",
+            }
+        return {
+            "label": label,
+            "descriptor_preview": preview,
+            "descriptor_type": "ADDR-UNKNOWN",
+            "balance_usd": balance_usd,
+            "checksum_status": csum_status,
+            "pubkey_exposed_on_chain": True,
+            "risk_level": "HIGH",
+            "rule_id": "btc-descriptor-malformed-fail-closed",
+            "summary": "Unrecognized Bitcoin address inside `addr(...)`; fail-closed HIGH.",
+            "remediation": "Verify address encoding and migrate to HD `wsh(sortedmulti(2,...))` descriptor.",
+        }
+
+    if outer_fn == "raw":
+        if len(top_args) != 1 or not re.fullmatch(r"[0-9a-fA-F]+", top_args[0]) or (len(top_args[0]) % 2 != 0):
+            return {
+                "label": label,
+                "descriptor_preview": preview,
+                "descriptor_type": "MALFORMED",
+                "balance_usd": balance_usd,
+                "checksum_status": csum_status,
+                "pubkey_exposed_on_chain": True,
+                "risk_level": "HIGH",
+                "rule_id": "btc-descriptor-malformed-fail-closed",
+                "summary": "Malformed hex payload in `raw(...)` descriptor; fail-closed HIGH.",
+                "remediation": "Replace `raw(...)` with structured `wsh(sortedmulti(2,...))` descriptor.",
+            }
+        hex_script = top_args[0].lower()
+        # Raw P2PK scriptPubKey: OP_PUSHBYTES_33 <02|03 + 32B> OP_CHECKSIG (0xac) OR OP_PUSHBYTES_65 <04 + 64B> OP_CHECKSIG
+        if re.fullmatch(r"(?:210[23][0-9a-f]{64}|4104[0-9a-f]{128})ac", hex_script):
+            return {
+                "label": label,
+                "descriptor_preview": preview,
+                "descriptor_type": "RAW-P2PK",
+                "balance_usd": balance_usd,
+                "checksum_status": csum_status,
+                "pubkey_exposed_on_chain": True,
+                "risk_level": "CRITICAL",
+                "rule_id": "btc-descriptor-p2pk-raw-pubkey-exposed",
+                "summary": "`raw(...)` scriptPubKey encodes raw P2PK (`<pubkey> OP_CHECKSIG`), exposing secp256k1 pubkey on-chain.",
+                "remediation": "Migrate immediately to hash-hidden `wsh(sortedmulti(2,...))` with zero address reuse.",
+            }
+        return {
+            "label": label,
+            "descriptor_preview": preview,
+            "descriptor_type": "RAW-SCRIPT",
+            "balance_usd": balance_usd,
+            "checksum_status": csum_status,
+            "pubkey_exposed_on_chain": True,
+            "risk_level": "HIGH",
+            "rule_id": "btc-descriptor-raw-script-unverified",
+            "summary": "Opaque `raw(...)` scriptPubKey cannot guarantee hash-hidden multisig custody; fail-closed HIGH.",
+            "remediation": "Migrate to structured BIP-380 `wsh(sortedmulti(2,...))` descriptor with verified `#checksum`.",
+        }
+
+    if outer_fn in ("wsh", "sh"):
+        if len(top_args) != 1:
+            return {
+                "label": label,
+                "descriptor_preview": preview,
+                "descriptor_type": "MALFORMED",
+                "balance_usd": balance_usd,
+                "checksum_status": csum_status,
+                "pubkey_exposed_on_chain": True,
+                "risk_level": "HIGH",
+                "rule_id": "btc-descriptor-malformed-fail-closed",
+                "summary": f"`{outer_fn}(...)` takes exactly 1 inner script argument; found {len(top_args)}.",
+                "remediation": "Fix descriptor syntax and verify BIP-380 `#checksum`.",
+            }
+        # Unwrap optional nested `sh(wsh(...))` with explicit `is_wrapped_wsh` tracking
+        is_native_wsh = outer_fn == "wsh"
+        is_wrapped_wsh = False
+        inner_expr = outer_inner
+        if outer_fn == "sh":
+            m_wsh = re.match(r"^wsh\((.*)\)$", outer_inner, re.IGNORECASE)
+            if m_wsh:
+                wsh_args = _split_top_level_args(m_wsh.group(1).strip())
+                if wsh_args is None or len(wsh_args) != 1:
+                    return {
+                        "label": label,
+                        "descriptor_preview": preview,
+                        "descriptor_type": "MALFORMED",
+                        "balance_usd": balance_usd,
+                        "checksum_status": csum_status,
+                        "pubkey_exposed_on_chain": True,
+                        "risk_level": "HIGH",
+                        "rule_id": "btc-descriptor-malformed-fail-closed",
+                        "summary": "Malformed nested `sh(wsh(...))` descriptor.",
+                        "remediation": "Migrate cold custody to native SegWit `wsh(sortedmulti(2,...))`.",
+                    }
+                is_wrapped_wsh = True
+                inner_expr = m_wsh.group(1).strip()
+            else:
+                m_wpkh = re.match(r"^wpkh\((.*)\)$", outer_inner, re.IGNORECASE)
+                if m_wpkh:
+                    wp_args = _split_top_level_args(m_wpkh.group(1).strip())
+                    if wp_args is None or len(wp_args) != 1:
+                        return {
+                            "label": label,
+                            "descriptor_preview": preview,
+                            "descriptor_type": "MALFORMED",
+                            "balance_usd": balance_usd,
+                            "checksum_status": csum_status,
+                            "pubkey_exposed_on_chain": True,
+                            "risk_level": "HIGH",
+                            "rule_id": "btc-descriptor-malformed-fail-closed",
+                            "summary": "Malformed `sh(wpkh(...))` descriptor (expected single key).",
+                            "remediation": "Migrate cold custody to native SegWit `wsh(sortedmulti(2,...))`.",
+                        }
+                    ok_k, _, unc_k, _ = _validate_bip380_key_expr(wp_args[0])
+                    if not ok_k:
+                        return {
+                            "label": label,
+                            "descriptor_preview": preview,
+                            "descriptor_type": "MALFORMED",
+                            "balance_usd": balance_usd,
+                            "checksum_status": csum_status,
+                            "pubkey_exposed_on_chain": True,
+                            "risk_level": "HIGH",
+                            "rule_id": "btc-descriptor-malformed-fail-closed",
+                            "summary": "Invalid key expression inside `sh(wpkh(...))`.",
+                            "remediation": "Use valid compressed pubkeys or BIP-32 xpubs.",
+                        }
+                    return {
+                        "label": label,
+                        "descriptor_preview": preview,
+                        "descriptor_type": "P2SH-P2WPKH",
+                        "balance_usd": balance_usd,
+                        "checksum_status": csum_status,
+                        "pubkey_exposed_on_chain": unc_k,
+                        "risk_level": "HIGH" if unc_k else "MEDIUM",
+                        "rule_id": "btc-descriptor-uncompressed-pubkey" if unc_k else "btc-descriptor-legacy-hash160",
+                        "summary": (
+                            "Nested `sh(wpkh(...))` embeds an invalid uncompressed 65-byte pubkey."
+                            if unc_k
+                            else "Nested `sh(wpkh(...))` uses 20-byte HASH160 single-sig; prefer native `wsh(sortedmulti(2,...))`."
+                        ),
+                        "remediation": "Migrate cold custody to native SegWit `wsh(sortedmulti(2,...))` (`btc_wsh_multisig_descriptor_policy.yaml`).",
+                    }
+
+        script_prefix = "P2WSH" if is_native_wsh else ("P2SH-P2WSH" if is_wrapped_wsh else "P2SH")
+        max_multisig_keys = 20 if (is_native_wsh or is_wrapped_wsh) else 15
+
+        m_multi = re.match(r"^(sortedmulti|multi|thresh)\((.*)\)$", inner_expr, re.IGNORECASE)
+        if m_multi:
+            m_kind = m_multi.group(1).lower()
+            m_args = _split_top_level_args(m_multi.group(2).strip())
+            if m_args is None or len(m_args) < 2 or not re.fullmatch(r"\d+", m_args[0]):
+                return {
+                    "label": label,
+                    "descriptor_preview": preview,
+                    "descriptor_type": f"{script_prefix}-{m_kind.upper()}",
+                    "balance_usd": balance_usd,
+                    "checksum_status": csum_status,
+                    "pubkey_exposed_on_chain": True,
+                    "risk_level": "HIGH",
+                    "rule_id": "btc-descriptor-malformed-fail-closed",
+                    "summary": f"Malformed `{m_kind}(...)` threshold or key list in descriptor.",
+                    "remediation": "Specify valid integer threshold `k` with `2 <= k <= n` distinct hardware cosigners.",
+                }
+            k_val = int(m_args[0])
+            n_val = len(m_args) - 1
+            if k_val < 1 or k_val > n_val:
+                return {
+                    "label": label,
+                    "descriptor_preview": preview,
+                    "descriptor_type": f"{script_prefix}-{m_kind.upper()}",
+                    "balance_usd": balance_usd,
+                    "checksum_status": csum_status,
+                    "pubkey_exposed_on_chain": True,
+                    "risk_level": "HIGH",
+                    "rule_id": "btc-descriptor-malformed-fail-closed",
+                    "summary": f"Invalid multisig threshold {k_val}-of-{n_val} in `{m_kind}(...)`.",
+                    "remediation": "Configure valid institutional quorum (`2 <= k <= n`, e.g. 2-of-3 or 3-of-5).",
+                }
+
+            if m_kind in {"sortedmulti", "multi"}:
+                if n_val > max_multisig_keys:
+                    return {
+                        "label": label,
+                        "descriptor_preview": preview,
+                        "descriptor_type": f"{script_prefix}-{m_kind.upper()}({k_val}-of-{n_val})",
+                        "balance_usd": balance_usd,
+                        "checksum_status": csum_status,
+                        "pubkey_exposed_on_chain": True,
+                        "risk_level": "HIGH",
+                        "rule_id": "btc-descriptor-consensus-limit-exceeded",
+                        "summary": f"`{script_prefix}` `{m_kind}` specifies {n_val} keys, exceeding Bitcoin's {max_multisig_keys}-key limit (unspendable/non-standard).",
+                        "remediation": f"Restrict `{script_prefix}` multisig to <= {max_multisig_keys} distinct cosigners (recommended: 2-of-3 or 3-of-5).",
+                    }
+                key_ids: List[str] = []
+                any_unc = False
+                any_unh = False
+                for k_arg in m_args[1:]:
+                    ok_k, kid, unc_k, unh_k = _validate_bip380_key_expr(k_arg)
+                    if not ok_k:
+                        return {
+                            "label": label,
+                            "descriptor_preview": preview,
+                            "descriptor_type": f"{script_prefix}-{m_kind.upper()}",
+                            "balance_usd": balance_usd,
+                            "checksum_status": csum_status,
+                            "pubkey_exposed_on_chain": True,
+                            "risk_level": "HIGH",
+                            "rule_id": "btc-descriptor-malformed-fail-closed",
+                            "summary": f"Invalid cosigner key expression in `{m_kind}(...)`; fail-closed HIGH.",
+                            "remediation": "Supply valid 33-byte compressed pubkeys or BIP-32 `xpub`/`tpub` expressions.",
+                        }
+                    key_ids.append(kid)
+                    any_unc = any_unc or unc_k
+                    any_unh = any_unh or unh_k
+                if any_unc:
+                    return {
+                        "label": label,
+                        "descriptor_preview": preview,
+                        "descriptor_type": f"{script_prefix}-{m_kind.upper()}",
+                        "balance_usd": balance_usd,
+                        "checksum_status": csum_status,
+                        "pubkey_exposed_on_chain": True,
+                        "risk_level": "HIGH",
+                        "rule_id": "btc-descriptor-uncompressed-pubkey",
+                        "summary": "Descriptor embeds an uncompressed 65-byte secp256k1 pubkey (`04...`), invalid in SegWit v0.",
+                        "remediation": "Use compressed 33-byte pubkeys / BIP-32 `xpub` keys exclusively.",
+                    }
+                if len(set(key_ids)) < len(key_ids):
+                    return {
+                        "label": label,
+                        "descriptor_preview": preview,
+                        "descriptor_type": f"{script_prefix}-{m_kind.upper()}({k_val}-of-{n_val})",
+                        "balance_usd": balance_usd,
+                        "checksum_status": csum_status,
+                        "pubkey_exposed_on_chain": True,
+                        "risk_level": "HIGH",
+                        "rule_id": "btc-descriptor-duplicate-cosigner-key",
+                        "summary": f"`{m_kind}` contains duplicate cosigner keys ({len(set(key_ids))} distinct of {n_val}), collapsing multisig quorum and violating BIP-383.",
+                        "remediation": "Ensure all cosigner keys belong to distinct independent hardware signers.",
+                    }
+                has_unhardened = has_unhardened or any_unh
+            else:
+                # `thresh(k, sub1, sub2, ...)` Miniscript validation
+                ok_ms, ms_kids, ms_unc, ms_unh, ms_min_sigs = _extract_miniscript_keys(inner_expr)
+                if not ok_ms or not ms_kids:
+                    return {
+                        "label": label,
+                        "descriptor_preview": preview,
+                        "descriptor_type": f"{script_prefix}-THRESH",
+                        "balance_usd": balance_usd,
+                        "checksum_status": csum_status,
+                        "pubkey_exposed_on_chain": True,
+                        "risk_level": "HIGH",
+                        "rule_id": "btc-descriptor-malformed-fail-closed",
+                        "summary": "Invalid or unverified Miniscript sub-expression inside `thresh(...)`; fail-closed HIGH.",
+                        "remediation": "Use valid BIP-379 Miniscript or `wsh(sortedmulti(2,...))` with distinct compressed cosigner keys.",
+                    }
+                if ms_unc:
+                    return {
+                        "label": label,
+                        "descriptor_preview": preview,
+                        "descriptor_type": f"{script_prefix}-THRESH",
+                        "balance_usd": balance_usd,
+                        "checksum_status": csum_status,
+                        "pubkey_exposed_on_chain": True,
+                        "risk_level": "HIGH",
+                        "rule_id": "btc-descriptor-uncompressed-pubkey",
+                        "summary": "Miniscript `thresh(...)` embeds an uncompressed 65-byte secp256k1 pubkey (`04...`), invalid in SegWit v0.",
+                        "remediation": "Use compressed 33-byte pubkeys / BIP-32 `xpub` keys exclusively.",
+                    }
+                if len(set(ms_kids)) < len(ms_kids):
+                    return {
+                        "label": label,
+                        "descriptor_preview": preview,
+                        "descriptor_type": f"{script_prefix}-THRESH({k_val}-of-{n_val})",
+                        "balance_usd": balance_usd,
+                        "checksum_status": csum_status,
+                        "pubkey_exposed_on_chain": True,
+                        "risk_level": "HIGH",
+                        "rule_id": "btc-descriptor-duplicate-cosigner-key",
+                        "summary": "Miniscript `thresh(...)` reuses duplicate signing keys, reducing effective quorum.",
+                        "remediation": "Use distinct cosigner keys for every `pk(...)` clause in `thresh(...)`.",
+                    }
+                if len(set(ms_kids)) < 2 or ms_min_sigs < 2:
+                    return {
+                        "label": label,
+                        "descriptor_preview": preview,
+                        "descriptor_type": f"{script_prefix}-THRESH({k_val}-of-{n_val})",
+                        "balance_usd": balance_usd,
+                        "checksum_status": csum_status,
+                        "pubkey_exposed_on_chain": False,
+                        "risk_level": "HIGH",
+                        "rule_id": "btc-descriptor-single-signer-threshold",
+                        "summary": (
+                            f"Miniscript `thresh({k_val}, ...)` has a spend path requiring only {ms_min_sigs} signature(s) "
+                            f"(< 2 required for institutional multisig custody)."
+                        ),
+                        "remediation": "Ensure at least 2 distinct cosigner signatures are always required (`wsh(sortedmulti(2,...))`).",
+                    }
+                has_unhardened = has_unhardened or ms_unh
+
+            if k_val < 2:
+                return {
+                    "label": label,
+                    "descriptor_preview": preview,
+                    "descriptor_type": f"{script_prefix}-{m_kind.upper()}",
+                    "balance_usd": balance_usd,
+                    "checksum_status": csum_status,
+                    "pubkey_exposed_on_chain": False,
+                    "risk_level": "HIGH",
+                    "rule_id": "btc-descriptor-single-signer-threshold",
+                    "summary": f"Multisig descriptor uses threshold {k_val}-of-{n_val} (single key compromise drains vault).",
+                    "remediation": "Raise multisig quorum to `k >= 2` (e.g. `wsh(sortedmulti(2,...))` or 3-of-5) (`btc_wsh_multisig_descriptor_policy.yaml`).",
+                }
+            if has_unhardened:
+                return {
+                    "label": label,
+                    "descriptor_preview": preview,
+                    "descriptor_type": f"{script_prefix}-{m_kind.upper()}",
+                    "balance_usd": balance_usd,
+                    "checksum_status": csum_status,
+                    "pubkey_exposed_on_chain": False,
+                    "risk_level": "MEDIUM",
+                    "rule_id": "btc-descriptor-unhardened-derivation-path",
+                    "summary": f"{k_val}-of-{n_val} descriptor uses unhardened BIP-32 origin derivation steps (parent xpub + single child privkey leak recovers master key).",
+                    "remediation": "Use hardened BIP-48 account origin paths (`[fingerprint/48h/0h/0h/2h]`) (`btc_wsh_multisig_descriptor_policy.yaml`).",
+                }
+            if is_native_wsh:
+                if csum_status == "UNCHECKED":
+                    return {
+                        "label": label,
+                        "descriptor_preview": preview,
+                        "descriptor_type": f"P2WSH-{m_kind.upper()}({k_val}-of-{n_val})",
+                        "balance_usd": balance_usd,
+                        "checksum_status": csum_status,
+                        "pubkey_exposed_on_chain": False,
+                        "risk_level": "MEDIUM",
+                        "rule_id": "btc-descriptor-missing-checksum",
+                        "summary": f"Native SegWit {k_val}-of-{n_val} `{m_kind}` is hash-hidden, but lacks a verified BIP-380 `#checksum` (`require_bip380_checksum: true`).",
+                        "remediation": "Attach and verify the exact 8-character BIP-380 `#checksum` before funding (`btc_wsh_multisig_descriptor_policy.yaml`).",
+                    }
+                return {
+                    "label": label,
+                    "descriptor_preview": preview,
+                    "descriptor_type": f"P2WSH-{m_kind.upper()}({k_val}-of-{n_val})",
+                    "balance_usd": balance_usd,
+                    "checksum_status": csum_status,
+                    "pubkey_exposed_on_chain": False,
+                    "risk_level": "LOW",
+                    "rule_id": "btc-descriptor-wsh-multisig-hash-hidden",
+                    "summary": (
+                        f"Native SegWit {k_val}-of-{n_val} `{m_kind}` hides all cosigner pubkeys behind a 32-byte "
+                        "SHA-256 witness script hash until spend (enforce zero address reuse)."
+                    ),
+                    "remediation": "Maintain strict zero address reuse, BIP-174 PSBT air-gapped signing, and plan BIP-360 P2MR migration when activated.",
+                }
+            return {
+                "label": label,
+                "descriptor_preview": preview,
+                "descriptor_type": f"{script_prefix}-{m_kind.upper()}({k_val}-of-{n_val})",
+                "balance_usd": balance_usd,
+                "checksum_status": csum_status,
+                "pubkey_exposed_on_chain": False,
+                "risk_level": "MEDIUM",
+                "rule_id": "btc-descriptor-legacy-hash160-multisig",
+                "summary": f"Legacy {script_prefix} {k_val}-of-{n_val} `{m_kind}` relies on 20-byte HASH160; upgrade to native 32-byte SHA-256 `wsh(sortedmulti(...))`.",
+                "remediation": "Migrate to native SegWit `wsh(sortedmulti(2,...))` with hardened BIP-48 derivation (`btc_wsh_multisig_descriptor_policy.yaml`).",
+            }
+
+        # Non-multisig `wsh(...)` / `sh(...)`: strictly validate inner Miniscript & exact spend-path `min_sigs >= 2`
+        if is_native_wsh or is_wrapped_wsh:
+            ok_ms, ms_kids, ms_unc, ms_unh, ms_min_sigs = _extract_miniscript_keys(inner_expr)
+            if not ok_ms or not ms_kids:
+                return {
+                    "label": label,
+                    "descriptor_preview": preview,
+                    "descriptor_type": f"{script_prefix}-INVALID-INNER",
+                    "balance_usd": balance_usd,
+                    "checksum_status": csum_status,
+                    "pubkey_exposed_on_chain": True,
+                    "risk_level": "HIGH",
+                    "rule_id": "btc-descriptor-malformed-fail-closed",
+                    "summary": f"Invalid or disallowed inner expression inside `{script_prefix}` descriptor; fail-closed HIGH.",
+                    "remediation": "Use valid `wsh(sortedmulti(2,...))` or verified BIP-379 Miniscript (`btc_wsh_multisig_descriptor_policy.yaml`).",
+                }
+            if ms_unc:
+                return {
+                    "label": label,
+                    "descriptor_preview": preview,
+                    "descriptor_type": f"{script_prefix}-MINISCRIPT",
+                    "balance_usd": balance_usd,
+                    "checksum_status": csum_status,
+                    "pubkey_exposed_on_chain": True,
+                    "risk_level": "HIGH",
+                    "rule_id": "btc-descriptor-uncompressed-pubkey",
+                    "summary": f"SegWit `{script_prefix}` descriptor contains an uncompressed 65-byte pubkey (`04...`).",
+                    "remediation": "Replace uncompressed pubkeys with compressed 33-byte keys / BIP-32 xpubs.",
+                }
+            if len(set(ms_kids)) < 2 or ms_min_sigs < 2:
+                return {
+                    "label": label,
+                    "descriptor_preview": preview,
+                    "descriptor_type": f"{script_prefix}-WEAK-MINISCRIPT",
+                    "balance_usd": balance_usd,
+                    "checksum_status": csum_status,
+                    "pubkey_exposed_on_chain": False,
+                    "risk_level": "HIGH",
+                    "rule_id": "btc-descriptor-single-signer-threshold",
+                    "summary": (
+                        f"`{script_prefix}` Miniscript has a spend path requiring only {ms_min_sigs} distinct signature(s) "
+                        "(zero-signature timelock or single-signer fallback violates M >= 2 cold custody)."
+                    ),
+                    "remediation": "Upgrade cold custody to M-of-N (`M >= 2` on ALL spend paths) via `wsh(sortedmulti(2,...))` (`btc_wsh_multisig_descriptor_policy.yaml`).",
+                }
+            has_unhardened = has_unhardened or ms_unh
+            if not is_native_wsh:
+                return {
+                    "label": label,
+                    "descriptor_preview": preview,
+                    "descriptor_type": f"{script_prefix}-MINISCRIPT",
+                    "balance_usd": balance_usd,
+                    "checksum_status": csum_status,
+                    "pubkey_exposed_on_chain": False,
+                    "risk_level": "MEDIUM",
+                    "rule_id": "btc-descriptor-legacy-hash160-multisig",
+                    "summary": "Wrapped `sh(wsh(...))` relies on 20-byte HASH160 outer script; upgrade to native `wsh(...)`.",
+                    "remediation": "Migrate to native SegWit `wsh(sortedmulti(2,...))` with BIP-380 `#checksum`.",
+                }
+            if has_unhardened or csum_status == "UNCHECKED":
+                return {
+                    "label": label,
+                    "descriptor_preview": preview,
+                    "descriptor_type": "P2WSH-MINISCRIPT",
+                    "balance_usd": balance_usd,
+                    "checksum_status": csum_status,
+                    "pubkey_exposed_on_chain": False,
+                    "risk_level": "MEDIUM",
+                    "rule_id": "btc-descriptor-unhardened-derivation-path" if has_unhardened else "btc-descriptor-missing-checksum",
+                    "summary": (
+                        "Native SegWit `wsh(...)` Miniscript uses unhardened BIP-32 origin paths."
+                        if has_unhardened
+                        else "Native SegWit `wsh(...)` Miniscript lacks a verified BIP-380 `#checksum`."
+                    ),
+                    "remediation": "Enforce hardened BIP-48 origin paths and attach verified BIP-380 `#checksum`.",
+                }
+            return {
+                "label": label,
+                "descriptor_preview": preview,
+                "descriptor_type": "P2WSH-MINISCRIPT",
+                "balance_usd": balance_usd,
+                "checksum_status": csum_status,
+                "pubkey_exposed_on_chain": False,
+                "risk_level": "LOW",
+                "rule_id": "btc-descriptor-wsh-multisig-hash-hidden",
+                "summary": "Native SegWit `wsh(...)` multi-key Miniscript hides all spending pubkeys behind 32-byte SHA-256 until spend.",
+                "remediation": "Enforce hardened BIP-48 origin paths and strict zero address reuse.",
+            }
+
+        # Plain `sh(...)` non-multisig fallback: fail-closed HIGH
+        return {
+            "label": label,
+            "descriptor_preview": preview,
+            "descriptor_type": "P2SH-UNVERIFIED",
+            "balance_usd": balance_usd,
+            "checksum_status": csum_status,
+            "pubkey_exposed_on_chain": True,
+            "risk_level": "HIGH",
+            "rule_id": "btc-descriptor-malformed-fail-closed",
+            "summary": "Unsupported or single-key inner script inside legacy `sh(...)`; fail-closed HIGH.",
+            "remediation": "Migrate cold custody to native SegWit `wsh(sortedmulti(2,...))` (`btc_wsh_multisig_descriptor_policy.yaml`).",
+        }
+
+    if outer_fn == "wpkh":
+        if len(top_args) != 1:
+            return {
+                "label": label,
+                "descriptor_preview": preview,
+                "descriptor_type": "MALFORMED",
+                "balance_usd": balance_usd,
+                "checksum_status": csum_status,
+                "pubkey_exposed_on_chain": True,
+                "risk_level": "HIGH",
+                "rule_id": "btc-descriptor-malformed-fail-closed",
+                "summary": "`wpkh(...)` expects exactly 1 key argument.",
+                "remediation": "Provide a single valid compressed pubkey/xpub or migrate to `wsh(sortedmulti(2,...))`.",
+            }
+        ok_k, _, unc_k, unh_k = _validate_bip380_key_expr(top_args[0])
+        if not ok_k:
+            return {
+                "label": label,
+                "descriptor_preview": preview,
+                "descriptor_type": "MALFORMED",
+                "balance_usd": balance_usd,
+                "checksum_status": csum_status,
+                "pubkey_exposed_on_chain": True,
+                "risk_level": "HIGH",
+                "rule_id": "btc-descriptor-malformed-fail-closed",
+                "summary": "Invalid key expression inside `wpkh(...)`; fail-closed HIGH.",
+                "remediation": "Provide a valid 33-byte compressed pubkey or BIP-32 xpub.",
+            }
+        if unc_k:
+            return {
+                "label": label,
+                "descriptor_preview": preview,
+                "descriptor_type": "P2WPKH",
+                "balance_usd": balance_usd,
+                "checksum_status": csum_status,
+                "pubkey_exposed_on_chain": True,
+                "risk_level": "HIGH",
+                "rule_id": "btc-descriptor-uncompressed-pubkey",
+                "summary": "`wpkh(...)` contains an invalid uncompressed 65-byte pubkey (`04...`).",
+                "remediation": "Use compressed 33-byte pubkeys or migrate to `wsh(sortedmulti(2,...))`.",
+            }
+        has_unhardened = has_unhardened or unh_k
+        return {
+            "label": label,
+            "descriptor_preview": preview,
+            "descriptor_type": "P2WPKH",
+            "balance_usd": balance_usd,
+            "checksum_status": csum_status,
+            "pubkey_exposed_on_chain": False,
+            "risk_level": "MEDIUM" if (has_unhardened or csum_status == "UNCHECKED") else "LOW",
+            "rule_id": (
+                "btc-descriptor-unhardened-derivation-path"
+                if has_unhardened
+                else ("btc-descriptor-missing-checksum" if csum_status == "UNCHECKED" else "btc-descriptor-wpkh-hash-hidden")
+            ),
+            "summary": "Native SegWit `wpkh(...)` hides pubkey behind HASH160 until spend (single-sig; use `wsh(sortedmulti(2,...))` for institutional treasury).",
+            "remediation": "Maintain strict zero address reuse and upgrade cold treasury to `wsh(sortedmulti(2,...))` (`btc_wsh_multisig_descriptor_policy.yaml`).",
+        }
+
+    if outer_fn == "pkh":
+        if len(top_args) != 1 or not _validate_bip380_key_expr(top_args[0])[0]:
+            return {
+                "label": label,
+                "descriptor_preview": preview,
+                "descriptor_type": "MALFORMED",
+                "balance_usd": balance_usd,
+                "checksum_status": csum_status,
+                "pubkey_exposed_on_chain": True,
+                "risk_level": "HIGH",
+                "rule_id": "btc-descriptor-malformed-fail-closed",
+                "summary": "Invalid key expression inside `pkh(...)`; fail-closed HIGH.",
+                "remediation": "Migrate cold storage to native `wsh(sortedmulti(2,...))` (`btc_wsh_multisig_descriptor_policy.yaml`).",
+            }
+        return {
+            "label": label,
+            "descriptor_preview": preview,
+            "descriptor_type": "P2PKH",
+            "balance_usd": balance_usd,
+            "checksum_status": csum_status,
+            "pubkey_exposed_on_chain": False,
+            "risk_level": "MEDIUM",
+            "rule_id": "btc-descriptor-legacy-hash160",
+            "summary": "Legacy `pkh(...)` descriptor hides pubkey until spend, but lacks SegWit malleability & 32-byte script hash upgrades.",
+            "remediation": "Migrate cold storage to native `wsh(sortedmulti(2,...))` (`btc_wsh_multisig_descriptor_policy.yaml`).",
+        }
+
+    return {
+        "label": label,
+        "descriptor_preview": preview,
+        "descriptor_type": outer_fn.upper(),
+        "balance_usd": balance_usd,
+        "checksum_status": csum_status,
+        "pubkey_exposed_on_chain": True,
+        "risk_level": "HIGH",
+        "rule_id": "btc-descriptor-unknown-fail-closed",
+        "summary": f"Unrecognized BIP-380 descriptor wrapper `{outer_fn}(...)`; fail-closed HIGH classification.",
+        "remediation": "Verify descriptor syntax and migrate cold custody to `wsh(sortedmulti(2,...))` (`btc_wsh_multisig_descriptor_policy.yaml`).",
+    }
+
+
+def audit_btc_output_descriptors(descriptors: List[Any]) -> Dict[str, Any]:
+    """Audit a list of BIP-380 Bitcoin output descriptors (strings or dicts) for PQ & operational custody risks."""
+    if not isinstance(descriptors, list) or not descriptors:
+        raise ValueError("descriptors must be a non-empty list")
+    if len(descriptors) > _MAX_DESCRIPTORS_COUNT:
+        raise ValueError(f"descriptors exceeds maximum cap of {_MAX_DESCRIPTORS_COUNT} entries")
+
+    audited: List[Dict[str, Any]] = []
+    for idx, item in enumerate(descriptors):
+        if isinstance(item, str):
+            audited.append(_audit_single_btc_descriptor(item, label=f"descriptor-{idx}"))
+        elif isinstance(item, dict):
+            raw_d = item.get("descriptor") if "descriptor" in item else item.get("desc")
+            if not isinstance(raw_d, str):
+                raise ValueError(f"Descriptor entry {idx} must include string 'descriptor' or 'desc'")
+            lbl = str(item.get("label") or f"descriptor-{idx}")
+            bal = _parse_nonneg_float(item.get("balance_usd"), "balance_usd", 0.0)
+            audited.append(_audit_single_btc_descriptor(raw_d, label=lbl, balance_usd=bal))
+        else:
+            raise ValueError(f"Descriptor entry {idx} must be a string or dict")
+
+    counts = {sev: sum(1 for r in audited if r["risk_level"] == sev) for sev in ("CRITICAL", "HIGH", "MEDIUM", "LOW")}
+    exposed_count = sum(1 for r in audited if r["pubkey_exposed_on_chain"])
+    if counts["CRITICAL"] > 0:
+        posture = "CRITICAL_DESCRIPTOR_EXPOSURE"
+    elif counts["HIGH"] > 0:
+        posture = "HIGH_DESCRIPTOR_RISK_MIGRATION_REQUIRED"
+    elif counts["MEDIUM"] > 0:
+        posture = "MODERATE_UPGRADE_TO_NATIVE_WSH_MULTISIG"
+    else:
+        posture = "PROTECTED_HASH_HIDDEN_DESCRIPTORS"
+
+    return {
+        "epistemic_tag": "VERIFIED_MATH",
+        "epistemic_breakdown": {
+            "checksum_math": "VERIFIED_MATH (BIP-380 exact polymod over GF(32) 8-char descriptor checksum)",
+            "quantum_threat_basis": "PEER_REVIEWED (arXiv:2603.28846 <500k qubits for secp256k1)",
+            "policy_tracking": "OFFICIAL_POLICY (Bitcoin BIP-380/383/386/360 P2MR & zero address reuse)",
+        },
+        "descriptor_posture": posture,
+        "descriptor_count": len(audited),
+        "exposed_descriptor_count": exposed_count,
+        "severity_counts": counts,
+        "descriptors": audited,
+    }
+
+
+def audit_btc_output_descriptors_file(path: Path) -> Dict[str, Any]:
+    """Load and audit a BIP-380 descriptor file (JSON or line-delimited text; symlink guard & 2 MiB cap)."""
+    reject_symlink_components(path)
+    raw_bytes = read_regular_file_bounded(path, MAX_CUSTODY_MANIFEST_BYTES)
+    text = raw_bytes.decode("utf-8")
+    stripped = text.lstrip()
+    if stripped.startswith(("{", "[")):
+        data = strict_json_loads(text)
+        if isinstance(data, dict):
+            descs = data.get("descriptors")
+            if not isinstance(descs, list):
+                raise ValueError("Descriptor JSON object must contain a 'descriptors' list")
+            return audit_btc_output_descriptors(descs)
+        if isinstance(data, list):
+            return audit_btc_output_descriptors(data)
+        raise ValueError("Descriptor JSON must be a list or object with 'descriptors'")
+    lines = [ln.strip() for ln in text.splitlines() if ln.strip() and not ln.strip().startswith("#")]
+    return audit_btc_output_descriptors(lines)
 
 
 COMMIT_REVEAL_VAULT_SOLIDITY = """// SPDX-License-Identifier: MIT
