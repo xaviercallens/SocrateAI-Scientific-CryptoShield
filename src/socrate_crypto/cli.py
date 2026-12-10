@@ -75,9 +75,11 @@ from .secure_mem import ZeroizingSecretBuf, disable_core_dumps
 from .shield_gui import create_shield_http_server
 from .siem_governance import (
     atomic_write_text,
+    diff_cbom_governance_files,
     evaluate_cbom_governance_file,
     export_findings_to_cef,
     export_findings_to_ocsf,
+    export_findings_to_sarif,
     export_plan_to_prometheus,
 )
 from .standard_matcher import (
@@ -490,7 +492,7 @@ def main(argv: Optional[List[str]] = None) -> int:
     p_siem.add_argument("--cbom", type=Path, help="CycloneDX 1.6 CBOM JSON path for governance gate / Prometheus export.")
     p_siem.add_argument(
         "--format",
-        choices=["cef", "ocsf", "prometheus", "gate-json"],
+        choices=["cef", "ocsf", "sarif", "prometheus", "gate-json"],
         default=None,
         help="Output format (default: gate-json when --gate is set, otherwise cef).",
     )
@@ -502,6 +504,22 @@ def main(argv: Optional[List[str]] = None) -> int:
     p_siem.add_argument("--allow-unknown", action="store_true", help="Allow unrecognized CBOM algorithms without failing closed.")
     p_siem.add_argument("--allow-empty", action="store_true", help="Allow empty CBOMs (0 crypto assets) without failing closed.")
     p_siem.add_argument("--out", type=Path, help="Optional output file path (refuses symlinks fail-closed).")
+
+    p_cdiff = sub.add_parser(
+        "cbom-diff",
+        help="Plan B Wave B6.2: Diff candidate CycloneDX 1.6 CBOM against a baseline CBOM to block cryptographic regressions fail-closed.",
+    )
+    p_cdiff.add_argument("--baseline", type=Path, required=True, help="Baseline CycloneDX 1.6 CBOM JSON path.")
+    p_cdiff.add_argument("--candidate", type=Path, required=True, help="Candidate CycloneDX 1.6 CBOM JSON path.")
+    p_cdiff.add_argument(
+        "--max-ratio-drop",
+        type=float,
+        default=0.0,
+        help="Maximum tolerated drop in PQC/Interim readiness ratio in [0.0, 1.0] (default: 0.0).",
+    )
+    p_cdiff.add_argument("--allow-unknown", action="store_true", help="Allow newly introduced unrecognized CBOM algorithms.")
+    p_cdiff.add_argument("--allow-empty", action="store_true", help="Allow empty baseline/candidate CBOMs.")
+    p_cdiff.add_argument("--out", type=Path, help="Optional output JSON report path (refuses symlinks fail-closed).")
 
     args = parser.parse_args(argv)
 
@@ -1090,6 +1108,9 @@ def main(argv: Optional[List[str]] = None) -> int:
                 if effective_format == "cef":
                     cef_lines = export_findings_to_cef(findings)
                     out_text = ("\n".join(cef_lines) + "\n") if cef_lines else ""
+                elif effective_format == "sarif":
+                    sarif_doc = export_findings_to_sarif(findings)
+                    out_text = json.dumps(sarif_doc, indent=2, allow_nan=False) + "\n"
                 else:
                     ocsf_recs = export_findings_to_ocsf(findings)
                     out_text = "\n".join(json.dumps(r, allow_nan=False) for r in ocsf_recs) + ("\n" if ocsf_recs else "")
@@ -1105,6 +1126,30 @@ def main(argv: Optional[List[str]] = None) -> int:
         except (OSError, ValueError, UnicodeDecodeError, RecursionError, json.JSONDecodeError) as exc:
             print(
                 json.dumps({"tool": "SocrateAI-WaveB6-SIEM-Governance", "error": sanitize_doctor_text(str(exc))}, indent=2),
+                file=sys.stderr,
+            )
+            return 2
+
+    if args.command == "cbom-diff":
+        try:
+            if args.out is not None:
+                reject_symlink_components(args.out)
+            rep = diff_cbom_governance_files(
+                args.baseline,
+                args.candidate,
+                allow_unknown=bool(args.allow_unknown),
+                allow_empty=bool(args.allow_empty),
+                max_ratio_drop=float(args.max_ratio_drop),
+            )
+            out_text = json.dumps(rep, indent=2, allow_nan=False) + "\n"
+            if args.out is not None:
+                atomic_write_text(args.out, out_text)
+            else:
+                print(out_text, end="")
+            return int(rep["exit_code"])
+        except (OSError, ValueError, UnicodeDecodeError, RecursionError, json.JSONDecodeError) as exc:
+            print(
+                json.dumps({"tool": "SocrateAI-WaveB6.2-CBOM-Diff", "error": sanitize_doctor_text(str(exc))}, indent=2),
                 file=sys.stderr,
             )
             return 2

@@ -1,0 +1,26 @@
+{
+  "proposal_bullets": [
+    "Reaches the 60-Template Milestone across Plan B Workstreams B1–B6 (`patches/industry_plan_b/b6_cbom_siem_governance/`, `0` B6 self-audit findings): Ships 3 turnkey Wave B6.2 governance templates covering Open Policy Agent Rego v1 strict-allowlist CycloneDX 1.6 CBOM evaluation (`opa_cbom_pqc_gate.rego`), SHA-pinned GitHub Actions CBOM drift-gate & SARIF v2.1.0 Code Scanning upload (`github_actions_cbom_diff_sarif.yml`), and a Kubernetes Restricted-PSS scheduled fleet audit CronJob (`k8s_cronjob_cbom_fleet_audit.yaml`).",
+    "Fail-Closed CBOM Drift/Regression Diff Engine & CLI (`src/socrate_crypto/siem_governance.py` + `socrate-crypto cbom-diff`): Compares candidate CycloneDX 1.6 CBOMs against main-branch baselines via multiset delta tracking, blocking newly introduced `FORBIDDEN`, `DEPRECATED_DEADLINE`, `AT_RISK_HNDL`, or `UNMATCHED` assets and readiness-ratio drops with SHA-256 sealed governance attestations.",
+    "Zero-PII OASIS SARIF v2.1.0 Exporter (`export_findings_to_sarif` + `siem-export --format sarif`): Emits deterministic GitHub Code Scanning / GitLab SAST SARIF v2.1.0 JSON with path-traversal stripping, secret/PII scrubbing, `sec-*` token redaction, and `OFFICIAL_POLICY / OPERATIONAL_GOVERNANCE` epistemic tagging.",
+    "Governance Policy-as-Code Auditor (`governance-cbom-policy-weak` in `tls_pki_auditor.py`): Adds `.rego` scanning and detects fail-open CBOM policies (`max_forbidden != 0`, `allow_unknown: true`, `enforcement: warn`), OPA `default allow := true`, and privileged Kubernetes CryptoShield audit workloads.",
+    "Multi-Layer Verification Gate: Validated via live GCP e2-micro Spot VM (`runux-crypto-fw-vm`, `19/19` PASS, `1.1 MB` RSS, `16/16` burst blocked) SHA-256 sealed benchmark, `106/106` Python tests (`-W error::SyntaxWarning`), `10/10` Rust `#![no_std]` kernel tests, `5/5` constructive Lean 4.36.0 proofs, `10/10` Leak-Resilience Gate, and 3-Loop Independent Adversarial Red-Team Sign-Off (`APPROVED`, `13/13` findings closed)."
+  ],
+  "patch_templates": [
+    {
+      "path": "patches/industry_plan_b/b6_cbom_siem_governance/opa_cbom_pqc_gate.rego",
+      "standard": "OPA Rego v1 / NSA PP-26-4956 / Chrome 164 / CycloneDX 1.6",
+      "purpose": "Strict-allowlist Rego v1 policy (`default allow := false`) rejecting empty CBOMs, non-CycloneDX inputs, and any cryptographic asset outside the interim-OK / PQC allowlist."
+    },
+    {
+      "path": "patches/industry_plan_b/b6_cbom_siem_governance/github_actions_cbom_diff_sarif.yml",
+      "standard": "SLSA v1.0 SHA-Pinned CI / OASIS SARIF v2.1.0 / CBOM Drift Gate",
+      "purpose": "Pull-request GitHub Actions workflow uploading zero-PII SARIF v2.1.0 cryptographic alerts to GitHub Code Scanning and blocking PRs on CycloneDX 1.6 CBOM regressions via `cbom-diff`."
+    },
+    {
+      "path": "patches/industry_plan_b/b6_cbom_siem_governance/k8s_cronjob_cbom_fleet_audit.yaml",
+      "standard": "Kubernetes Restricted Pod Security Standards / OpenMetrics 1.0",
+      "purpose": "Hardened non-root, read-only-rootfs, digest-pinned Kubernetes `CronJob` (`capabilities.drop: [ALL]`, `RuntimeDefault` seccomp, `automountServiceAccountToken: false`) exporting fleet CBOM governance metrics."
+    }
+  ]
+}

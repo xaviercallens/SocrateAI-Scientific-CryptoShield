@@ -729,9 +729,11 @@ STANDARD_ALGORITHM_CATALOG: Tuple[StandardAlgorithmMatch, ...] = (
             "gitlab-ci-unpinned-crypto-image", "gitlab-ci-unpinned-include",
             "git-commit-signing-disabled", "git-fsck-objects-disabled",
             "git-http-sslverify-disabled", "gpg-weak-digest-algo", "gpg-weak-cipher-algo",
+            "cbom-policy-fail-open", "opa-cbom-default-allow", "k8s-cbom-audit-privileged",
+            "governance-cbom-policy-weak", "cbom-drift-regression",
         ),
         standard_ids={
-            "policy": "SLSA v1.0 / Plan B B4 Supply-Chain Pinning, Git SSH P-384 Signing & Fail-Closed Dual Verification",
+            "policy": "SLSA v1.0 / Plan B B4 & B6 Supply-Chain Pinning, Git SSH P-384 Signing, CBOM Drift Gate & OPA/SARIF Governance",
         },
         epistemic_tag="OFFICIAL_POLICY",
         plan_b_workstream="B4",
@@ -739,13 +741,16 @@ STANDARD_ALGORITHM_CATALOG: Tuple[StandardAlgorithmMatch, ...] = (
         current_status="DEPRECATED_DEADLINE",
         classical_security_bits=0.0,
         quantum_resistant_or_hndl_safe=False,
-        plan_b_quick_match="Pin GitHub/GitLab signing jobs to immutable SHAs/digests, enforce Kyverno dual verifyImages (OIDC + P-384 KMS), and enable Git SSH P-384 signing",
-        long_term_pqc_target="SLSA v1.0 SHA-pinned pipelines + Sigstore OIDC + ML-DSA-87 / P-384 HSM dual signing",
+        plan_b_quick_match="Pin GitHub/GitLab signing jobs to immutable SHAs/digests, enforce Kyverno dual verifyImages (OIDC + P-384 KMS), Git SSH P-384 signing, and fail-closed CBOM drift / OPA / SARIF gates",
+        long_term_pqc_target="SLSA v1.0 SHA-pinned pipelines + Sigstore OIDC + ML-DSA-87 / P-384 HSM dual signing + automated CBOM PQC governance",
         patch_kit_artifacts=(
             "patches/industry_plan_b/b4_ssh_jwt_supplychain/cosign_dual_sign_workflow.yml",
             "patches/industry_plan_b/b4_ssh_jwt_supplychain/gitlab_ci_cosign_p384_dual_sign.yml",
             "patches/industry_plan_b/b4_ssh_jwt_supplychain/kyverno_cosign_dual_verify_policy.yaml",
             "patches/industry_plan_b/b4_ssh_jwt_supplychain/git_ssh_p384_signing.gitconfig",
+            "patches/industry_plan_b/b6_cbom_siem_governance/opa_cbom_pqc_gate.rego",
+            "patches/industry_plan_b/b6_cbom_siem_governance/github_actions_cbom_diff_sarif.yml",
+            "patches/industry_plan_b/b6_cbom_siem_governance/k8s_cronjob_cbom_fleet_audit.yaml",
         ),
         rationale="Mutable tags (@v3/@main/unpinned docker://) and keyless-only signing without secondary HSM/KMS key pinning expose release pipelines to silent supply-chain hijack.",
     ),
@@ -1403,12 +1408,14 @@ def match_cbom_to_plan_b(cbom_doc: Dict[str, Any]) -> Dict[str, Any]:
             raise ValueError(f"Malformed CBOM component at index {idx}: expected JSON object")
 
         comp_type = comp.get("type")
+        if comp_type is not None and not isinstance(comp_type, str):
+            raise ValueError(f"Malformed CBOM component type at index {idx}: expected string")
         cp = comp.get("cryptoProperties")
         if cp is not None and not isinstance(cp, dict):
             raise ValueError(f"Malformed cryptoProperties at component index {idx}: expected JSON object")
 
-        # In valid mixed SBOM+CBOM documents, skip non-crypto components (libraries/applications) cleanly
-        if comp_type is not None and comp_type != "cryptographic-asset" and cp is None:
+        # In valid mixed SBOM+CBOM documents, skip non-crypto components (libraries/applications) cleanly (case-insensitive)
+        if comp_type is not None and comp_type.strip().lower() != "cryptographic-asset" and cp is None:
             non_crypto_skipped += 1
             continue
         scanned_crypto_assets += 1
