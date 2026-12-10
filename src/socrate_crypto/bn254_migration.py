@@ -52,10 +52,10 @@ BN254_BASE_P_HEX = "30644e72e131a029b85045b68181585d97816a916871ca8d3c208c16d87c
 BN254_SCALAR_R_HEX = "30644e72e131a029b85045b68181585d2833e84879b9709143e1f593f0000001"
 
 SCANNABLE_EXTS = {
-    ".sol", ".circom", ".rs", ".go", ".py", ".js", ".ts", ".json", ".toml", ".yaml", ".yml", ".yul",
+    ".sol", ".circom", ".nr", ".vy", ".rs", ".go", ".py", ".js", ".ts", ".json", ".toml", ".yaml", ".yml", ".yul",
 }
-_HASH_COMMENT_EXTS = {".py", ".yaml", ".yml", ".toml"}
-_C_COMMENT_EXTS = {".sol", ".circom", ".rs", ".go", ".js", ".ts", ".yul"}
+_HASH_COMMENT_EXTS = {".py", ".vy", ".yaml", ".yml", ".toml"}
+_C_COMMENT_EXTS = {".sol", ".circom", ".nr", ".rs", ".go", ".js", ".ts", ".yul"}
 
 
 def _is_rust_char_literal(text: str, i: int) -> bool:
@@ -87,6 +87,7 @@ def strip_code_comments(text: str, ext: str = ".sol", blank_strings: bool = Fals
     use_backtick = ext_l in {".js", ".ts", ".go"}
     is_rust = ext_l == ".rs"
     is_python = ext_l == ".py"
+    use_triple_quotes = ext_l in {".py", ".vy"}
 
     out: List[str] = []
     i = 0
@@ -96,8 +97,8 @@ def strip_code_comments(text: str, ext: str = ".sol", blank_strings: bool = Fals
         ch = text[i]
         nxt = text[i + 1] if i + 1 < n else ""
 
-        # Python triple-quoted strings (including r"""...""" / b"""...""" / f"""...""")
-        if is_python and ch in ('"', "'") and text[i : i + 3] == ch * 3:
+        # Python / Vyper triple-quoted strings & docstrings (including r"""...""" / b"""...""" / f"""...""")
+        if use_triple_quotes and ch in ('"', "'") and text[i : i + 3] == ch * 3:
             quote3 = ch * 3
             raw_prefix = i > 0 and text[i - 1] in ("r", "R")
             if not blank_strings:
@@ -162,11 +163,11 @@ def strip_code_comments(text: str, ext: str = ".sol", blank_strings: bool = Fals
                 i += 1
             continue
 
-        # Rust raw strings: r"...", r#"..."#, br"...", br#"..."#
-        if is_rust and (ch == "r" or (ch == "b" and nxt == "r")):
+        # Rust raw strings: r"...", r#"..."#, br"...", br#"..."#, cr"...", cr#"..."#
+        if is_rust and (ch == "r" or (ch in ("b", "c") and nxt == "r")):
             prev_ok = (i == 0) or not (text[i - 1].isalnum() or text[i - 1] == "_")
             if prev_ok:
-                j = i + (2 if ch == "b" else 1)
+                j = i + (2 if ch in ("b", "c") else 1)
                 hashes = 0
                 while j < n and text[j] == "#":
                     hashes += 1
@@ -412,23 +413,54 @@ _BN254_RULES: List[Tuple[str, str, str, re.Pattern[str]]] = [
         ),
     ),
     (
+        "bn254-snark-wrapped-stark",
+        "CRITICAL",
+        "BN254 SNARK-wrapped STARK / Honk on-chain verifier or gateway detected (SP1VerifierGroth16/Plonk/Gateway, RiscZeroGroth16Verifier/Router, UltraHonkVerifier/UltraVerifier); STARK soundness is downgraded to 95.4b BN254 STNFS.",
+        re.compile(
+            r"(?<![A-Za-z0-9_])(?:"
+            r"SP1VerifierGroth16|SP1VerifierPlonk|SP1VerifierGateway"
+            r"|RiscZeroGroth16Verifier|RiscZeroVerifierRouter"
+            r"|UltraHonkVerifier|HonkVerifier|UltraVerifier|BaseUltraVerifier"
+            r")(?![A-Za-z0-9_])",
+            re.IGNORECASE,
+        ),
+    ),
+    (
         "bn254-zk-toolchain-default",
         "HIGH",
-        "ZK toolchain defaulting to BN254/alt_bn128 detected (snarkjs Groth16/Plonk/FFLONK, Circom default prime, or ZoKrates Pairing.pairingProd*).",
+        "ZK toolchain defaulting to BN254/alt_bn128 detected (snarkjs Groth16/Plonk/FFLONK, Circom, Noir/Barretenberg UltraHonk/UltraPlonk, Halo2 bn256, or ZoKrates Pairing.pairingProd*).",
         re.compile(
             r"(?:(?<![A-Za-z0-9_])snarkjs\.(?:groth16|plonk|fflonk|zKey)\b"
             r"|(?<![A-Za-z0-9_])(?:from|require\s*\()\s*['\"]snarkjs['\"]"
-            r"|(?<![A-Za-z0-9_])Pairing\.pairing(?:Prod[234])?\s*\()",
+            r"|(?<![A-Za-z0-9_])Pairing\.pairing(?:Prod[234])?\s*\("
+            r"|(?<![A-Za-z0-9_])halo2curves::bn256\b"
+            r"|['\"]@aztec/bb\.js['\"]"
+            r"|(?<![A-Za-z0-9_])(?:UltraHonkBackend|UltraPlonkBackend|BarretenbergBackend|BarretenbergSync|BarretenbergVerifier)\b"
+            r"|(?<![A-Za-z0-9_])bb\s+(?:prove|write_vk|contract|write_solidity_verifier)(?:_[a-z0-9_]+)?\b)",
             re.IGNORECASE,
         ),
     ),
 ]
 
 _FILE_MIGRATED_TO_BLS_OR_STARK_RE = re.compile(
-    r"(?:bls12[-_]?381|bls12381|BLS12_PAIRING_CHECK|Goldilocks|BabyBear|Plonky3|SP1Verifier)",
+    r"(?<![A-Za-z0-9_])(?:bls12[-_]?381|bls12381|BLS12_PAIRING_CHECK|Goldilocks|BabyBear|Plonky3|SP1VerifierHash|RiscZeroStarkVerifier|StarkVerifier|FRI_VERIFIER)(?![A-Za-z0-9_])",
     re.IGNORECASE,
 )
 _CIRCOM_PRAGMA_RE = re.compile(r"\bpragma\s+circom\b", re.IGNORECASE)
+_NOIR_CIRCUIT_RE = re.compile(
+    r"(?:\bfn\s+main\s*\(|\bdep::std\b|\buse\s+std::|#\[\s*aztec\s*\]|\bcontract\s+[A-Za-z_][A-Za-z0-9_]*\s*\{|:\s*(?:pub\s+)?Field\b)",
+    re.IGNORECASE,
+)
+_NARGO_PKG_RE = re.compile(r"^\s*\[package\]\s*$", re.IGNORECASE | re.MULTILINE)
+_VYPER_RAW_CALL_HEAD_RE = re.compile(r"(?<![A-Za-z0-9_])raw_call\s*\(", re.IGNORECASE)
+_VYPER_CONVERT_ADDR_RE = re.compile(
+    r"^(?:convert\s*\(\s*(0x0*[678]|0x0*[b-f]|0x1[01]|[678]|1[1-7])\s*,\s*address\s*\)|address\s*\(\s*(0x0*[678]|0x0*[b-f]|0x1[01]|[678]|1[1-7])\s*\)|(0x0{39}[678]|0x0{38}(?:0[b-f]|1[01])))$",
+    re.IGNORECASE,
+)
+_VYPER_CONVERT_ANY_RE = re.compile(
+    r"(?<![A-Za-z0-9_])convert\s*\(\s*(0x0*[678]|0x0*[b-f]|0x1[01]|[678]|1[1-7])\s*,\s*address\s*\)",
+    re.IGNORECASE,
+)
 
 _EIP2537_PATTERN = re.compile(
     r"(?:\baddress\s*\(\s*(?:uint160\s*\(\s*)?(?:0x0*[b-f]|0x1[01]|1[1-7])\s*\)?\s*\)"
@@ -439,7 +471,7 @@ _EIP2537_PATTERN = re.compile(
 )
 
 _STARK_PATTERN = re.compile(
-    r"(?<![A-Za-z0-9_])(?:SP1Verifier|Plonky3|RiscZeroVerifier|StarkVerifier|FRI_VERIFIER|Goldilocks|BabyBear)(?![A-Za-z0-9_])",
+    r"(?<![A-Za-z0-9_])(?:SP1VerifierHash|RiscZeroStarkVerifier|Plonky3|StarkVerifier|FRI_VERIFIER|Goldilocks|BabyBear)(?![A-Za-z0-9_])",
     re.IGNORECASE,
 )
 
@@ -531,17 +563,136 @@ def audit_bn254_directory(target_dir: Path) -> Dict[str, Any]:
                             }
                         )
 
+        # 1b. Vyper raw_call(target, ...) precompile target inspection (.vy)
+        if ext == ".vy":
+            for m_vy in _VYPER_RAW_CALL_HEAD_RE.finditer(code_no_strings):
+                # Extract first argument of raw_call(arg1, ...) respecting nested parens
+                pos = m_vy.end()
+                depth = 0
+                arg1_end = -1
+                n_code = len(code_no_strings)
+                while pos < n_code:
+                    ch = code_no_strings[pos]
+                    if ch == "(":
+                        depth += 1
+                    elif ch == ")":
+                        if depth == 0:
+                            arg1_end = pos
+                            break
+                        depth -= 1
+                    elif ch == "," and depth == 0:
+                        arg1_end = pos
+                        break
+                    pos += 1
+                if arg1_end < 0:
+                    continue
+                vy_arg1 = code_no_strings[m_vy.end() : arg1_end].strip()
+                m_va = _VYPER_CONVERT_ADDR_RE.match(vy_arg1)
+                if not m_va:
+                    continue
+                inner_addr = (m_va.group(1) or m_va.group(2) or m_va.group(3) or "").strip()
+                lineno = code_no_strings.count("\n", 0, m_vy.start()) + 1
+                snippet = " ".join(code_no_strings[m_vy.start() : arg1_end + 1].split())[:80]
+                if _EIP2537_PRECOMPILE_ARG_RE.match(inner_addr):
+                    eip2537_detected = True
+                    file_has_eip2537 = True
+                elif _BN254_PAIRING_ARG_RE.match(inner_addr):
+                    key = ("bn254-precompile-ecpairing", rel, lineno)
+                    if key not in seen_hits:
+                        seen_hits.add(key)
+                        findings.append(
+                            {
+                                "rule_id": "bn254-precompile-ecpairing",
+                                "severity": "CRITICAL",
+                                "location": f"{rel}:{lineno}",
+                                "matched_token": snippet,
+                                "summary": "Direct Vyper BN254 ecPairing precompile (0x08) raw_call detected.",
+                                "epistemic_tier": "PEER_REVIEWED",
+                                "remediation": (
+                                    "Wrap bridge/pool with BN254TimelockGuard (rolling 24h cap + 48h delay) "
+                                    "and migrate verifier to EIP-2537 BLS12-381 (0x0b-0x11) or hash-based STARK."
+                                ),
+                            }
+                        )
+                elif _BN254_ADD_MUL_ARG_RE.match(inner_addr):
+                    key = ("bn254-precompile-ecadd-ecmul", rel, lineno)
+                    if key not in seen_hits:
+                        seen_hits.add(key)
+                        findings.append(
+                            {
+                                "rule_id": "bn254-precompile-ecadd-ecmul",
+                                "severity": "HIGH",
+                                "location": f"{rel}:{lineno}",
+                                "matched_token": snippet,
+                                "summary": "Direct Vyper BN254 ecAdd (0x06) or ecMul (0x07) precompile raw_call detected.",
+                                "epistemic_tier": "PEER_REVIEWED",
+                                "remediation": (
+                                    "Wrap bridge/pool with BN254TimelockGuard (rolling 24h cap + 48h delay) "
+                                    "and migrate verifier to EIP-2537 BLS12-381 (0x0b-0x11) or hash-based STARK."
+                                ),
+                            }
+                        )
+            # Also catch Vyper constants/bindings like `PAIRING: constant(address) = convert(8, address)`
+            for m_vc in _VYPER_CONVERT_ANY_RE.finditer(code_no_strings):
+                inner_addr = m_vc.group(1).strip()
+                lineno = code_no_strings.count("\n", 0, m_vc.start()) + 1
+                snippet = " ".join(m_vc.group(0).split())[:80]
+                if _EIP2537_PRECOMPILE_ARG_RE.match(inner_addr):
+                    eip2537_detected = True
+                    file_has_eip2537 = True
+                elif _BN254_PAIRING_ARG_RE.match(inner_addr):
+                    key = ("bn254-precompile-ecpairing", rel, lineno)
+                    if key not in seen_hits:
+                        seen_hits.add(key)
+                        findings.append(
+                            {
+                                "rule_id": "bn254-precompile-ecpairing",
+                                "severity": "CRITICAL",
+                                "location": f"{rel}:{lineno}",
+                                "matched_token": snippet,
+                                "summary": "Vyper BN254 ecPairing precompile (0x08) address conversion detected.",
+                                "epistemic_tier": "PEER_REVIEWED",
+                                "remediation": (
+                                    "Wrap bridge/pool with BN254TimelockGuard (rolling 24h cap + 48h delay) "
+                                    "and migrate verifier to EIP-2537 BLS12-381 (0x0b-0x11) or hash-based STARK."
+                                ),
+                            }
+                        )
+                elif _BN254_ADD_MUL_ARG_RE.match(inner_addr):
+                    key = ("bn254-precompile-ecadd-ecmul", rel, lineno)
+                    if key not in seen_hits:
+                        seen_hits.add(key)
+                        findings.append(
+                            {
+                                "rule_id": "bn254-precompile-ecadd-ecmul",
+                                "severity": "HIGH",
+                                "location": f"{rel}:{lineno}",
+                                "matched_token": snippet,
+                                "summary": "Vyper BN254 ecAdd (0x06) or ecMul (0x07) precompile address conversion detected.",
+                                "epistemic_tier": "PEER_REVIEWED",
+                                "remediation": (
+                                    "Wrap bridge/pool with BN254TimelockGuard (rolling 24h cap + 48h delay) "
+                                    "and migrate verifier to EIP-2537 BLS12-381 (0x0b-0x11) or hash-based STARK."
+                                ),
+                            }
+                        )
+
         # 2. Address casts, bare 20-byte literals, hardcoded primes, and curve identifiers
         file_has_explicit_bls_or_stark = file_has_eip2537 or bool(
-            _FILE_MIGRATED_TO_BLS_OR_STARK_RE.search(code_no_strings if ext in {".sol", ".yul"} else code)
+            _FILE_MIGRATED_TO_BLS_OR_STARK_RE.search(code_no_strings if ext in {".sol", ".yul", ".vy", ".nr", ".rs", ".py"} else code)
         )
         file_has_hard_bn254 = any(key[1] == rel for key in seen_hits)
         for rule_id, severity, summary, pat in _BN254_RULES:
             if rule_id == "bn254-zk-toolchain-default" and file_has_explicit_bls_or_stark and not file_has_hard_bn254:
                 # Avoid false-flagging clean snarkjs/Pairing files already explicitly migrated to BLS12-381 / EIP-2537 / STARK
                 continue
-            for m in pat.finditer(code):
-                lineno = code.count("\n", 0, m.start()) + 1
+            scan_src = (
+                code_no_strings
+                if (rule_id == "bn254-snark-wrapped-stark" and ext in {".sol", ".yul", ".vy", ".rs", ".go", ".ts", ".js", ".py", ".nr"})
+                else code
+            )
+            for m in pat.finditer(scan_src):
+                lineno = scan_src.count("\n", 0, m.start()) + 1
                 key = (rule_id, rel, lineno)
                 if key in seen_hits:
                     continue
@@ -564,7 +715,7 @@ def audit_bn254_directory(target_dir: Path) -> Dict[str, Any]:
                     }
                 )
 
-        # 3. Circom circuits without explicit BLS12-381/STARK prime note default to BN254 unless `--prime bls12381` is used
+        # 3. Circom & Noir circuits / Nargo.toml defaulting to BN254 unless explicitly migrated to BLS12-381/STARK
         if ext == ".circom" and not file_has_explicit_bls_or_stark:
             cm = _CIRCOM_PRAGMA_RE.search(code)
             if cm:
@@ -581,6 +732,42 @@ def audit_bn254_directory(target_dir: Path) -> Dict[str, Any]:
                             "summary": "Circom circuit defaults to BN254 prime unless explicitly compiled with `--prime bls12381` or migrated to STARK.",
                             "epistemic_tier": "PEER_REVIEWED",
                             "remediation": "Recompile with `circom <circuit.circom> --prime bls12381` (EIP-2537) or migrate to hash-based STARK/FRI.",
+                        }
+                    )
+        if ext == ".nr" and not file_has_explicit_bls_or_stark:
+            nm = _NOIR_CIRCUIT_RE.search(code_no_strings)
+            if nm:
+                lineno = code_no_strings.count("\n", 0, nm.start()) + 1
+                key = ("bn254-zk-toolchain-default", rel, lineno)
+                if key not in seen_hits:
+                    seen_hits.add(key)
+                    findings.append(
+                        {
+                            "rule_id": "bn254-zk-toolchain-default",
+                            "severity": "HIGH",
+                            "location": f"{rel}:{lineno}",
+                            "matched_token": "noir-nargo-bn254",
+                            "summary": "Noir (`.nr`) circuit defaults to BN254 scalar field with Barretenberg UltraHonk/UltraPlonk unless migrated to a BLS12-381 or hash-based STARK backend.",
+                            "epistemic_tier": "PEER_REVIEWED",
+                            "remediation": "Migrate prover backend off BN254 Barretenberg onto a hash-based STARK/FRI backend (Plonky3/SP1/RISC0 without BN254 SNARK wrap) or EIP-2537 BLS12-381.",
+                        }
+                    )
+        if path.name.lower() == "nargo.toml" and not file_has_explicit_bls_or_stark:
+            pm = _NARGO_PKG_RE.search(code)
+            if pm:
+                lineno = code.count("\n", 0, pm.start()) + 1
+                key = ("bn254-zk-toolchain-default", rel, lineno)
+                if key not in seen_hits:
+                    seen_hits.add(key)
+                    findings.append(
+                        {
+                            "rule_id": "bn254-zk-toolchain-default",
+                            "severity": "HIGH",
+                            "location": f"{rel}:{lineno}",
+                            "matched_token": "noir-nargo-bn254",
+                            "summary": "Noir `Nargo.toml` package defaults to BN254 Barretenberg backend.",
+                            "epistemic_tier": "PEER_REVIEWED",
+                            "remediation": "Audit proving backend & on-chain verifier; avoid BN254 UltraHonk/UltraPlonk verifiers and migrate to EIP-2537 BLS12-381 or hash-based STARK.",
                         }
                     )
 

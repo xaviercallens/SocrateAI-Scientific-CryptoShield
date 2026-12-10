@@ -1,0 +1,57 @@
+# Plan B [P0.2 / Wave B2.2] — Operational ZK Bridge Circuit-Breaker & Staged Pairing Exit Policy
+# Addresses Botrel ePrint 2026/2831 (PEER_REVIEWED: BN254 STNFS 2^95.4 vs BLS12-381 2^120.4) and
+# NSA PP-26-4956 (OFFICIAL_POLICY: Dec 2, 2026 pairing-curve warning).
+# Governs live DeFi/L2 bridges transitioning off legacy 254-bit pairing verifiers without emergency TVL loss.
+
+apiVersion: zksecurity.socrateai.io/v1alpha1
+kind: ZkBridgeCircuitBreakerPolicy
+metadata:
+  name: planb-b2-staged-pairing-exit
+  labels:
+    workstream: B2
+    priority: P0
+spec:
+  epistemic_basis:
+    classical_stnfs_model: "PEER_REVIEWED (Botrel ePrint 2026/2831)"
+    evm_precompiles: "OFFICIAL_POLICY (Ethereum Pectra EIP-2537 0x0b..0x11)"
+    regulatory_guidance: "OFFICIAL_POLICY (NSA PP-26-4956 Dec 2, 2026)"
+
+  day1_circuit_breaker:
+    # Reference guard contract: patches/wave2/p0_bn254_migration/BN254TimelockGuard.sol
+    guard_pattern: "TimelockGuard25BucketRolling"
+    rolling_window_hours: 24
+    rolling_bucket_count: 25
+    max_daily_outflow_pct_tvl: 5.0
+    large_withdrawal_timelock_hours: 48
+    guardian_pause_quorum_min: "2-of-3"
+    auto_pause_triggers:
+      - "Rolling 24h outflow exceeds 5% of bridge TVL"
+      - "Duplicate nullifier or non-canonical Fp/Fr proof element submission burst"
+      - "Unexpected verifier verification-key hash mutation"
+
+  staged_migration_targets:
+    stage_1_interim_classical_bridge:
+      curve: "BLS12-381"
+      evm_standard: "EIP-2537"
+      precompiles:
+        - "0x0b (BLS12_G1ADD)"
+        - "0x0c (BLS12_G1MSM)"
+        - "0x0f (BLS12_PAIRING_CHECK)"
+      stnfs_classical_bits: 120.4
+      require_canonical_fp_fr_bounds: true
+      require_g1_g2_subgroup_checks: true
+      shadow_dual_proof_ramp_days: 14
+      # Reference verifier: patches/industry_plan_b/b2_bn254_zk/eip2537_bls12_381_groth16_verifier.sol
+      reference_verifier_contract: "EIP2537BLS12381Groth16Verifier"
+
+    stage_2_permanent_post_quantum_exit:
+      proof_system: "Hash-Based STARK / FRI"
+      allowed_fields:
+        - "Goldilocks"
+        - "BabyBear"
+      pairing_assumption: false
+      forbid_legacy_254bit_snark_wrapper_on_chain: true
+      # Reference adapters: StarkBridgeSettlementAdapter.sol & halo2_kzg_to_fri_stark_migration.rs
+      reference_adapters:
+        - "StarkBridgeSettlementAdapter"
+        - "FriStarkSettlementGate"

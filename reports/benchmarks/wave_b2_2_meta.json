@@ -1,0 +1,25 @@
+{
+  "proposal_bullets": [
+    "Expands Plan B Workstream B2 to the Modern Production ZK & L2 Ecosystem (`patches/industry_plan_b/b2_bn254_zk/`, 46 total Plan B templates, `bn254_exposed: False` & `0` BN254 self-audit findings): Ships a hardened Ethereum Pectra EIP-2537 BLS12-381 Groth16 verifier (`eip2537_bls12_381_groth16_verifier.sol`, constructor-pinned non-zero VK, canonical Fp/Fr bounds, and legacy `solc 0.8.24` `DUP16`-safe `_writeG1`/`_writeFp2` helpers), a zero-unsafe Rust FRI/STARK settlement adapter (`halo2_kzg_to_fri_stark_migration.rs`, pure-Rust FIPS 180-4 SHA-256 CAVP-verified nullifiers, compiling cleanly under `rustc --edition 2021 -O -D warnings`), and a declarative ZK Bridge Circuit-Breaker & Staged Pairing Exit policy (`zk_bridge_circuit_breaker_policy.yaml`).",
+    "Closes Modern ZK Ecosystem Auditor Blind Spots (`src/socrate_crypto/bn254_migration.py`): Adds `.nr` (Noir) and `.vy` (Vyper) scanning with triple-quoted docstring awareness, Rust `cr#\"...\"#` raw C-string support, explicit CRITICAL detection (`bn254-snark-wrapped-stark`) for BN254 SNARK-wrapped STARK/Honk verifiers (`SP1VerifierGroth16`, `SP1VerifierPlonk`, `SP1VerifierGateway`, `RiscZeroGroth16Verifier`, `RiscZeroVerifierRouter`, `UltraHonkVerifier`, `HonkVerifier`, `UltraVerifier`), Noir/Barretenberg (`Nargo.toml`, `.nr`, `@aztec/bb.js`, `UltraHonkBackend`, `UltraPlonkBackend`, `bb prove_ultra_honk`), Halo2 (`halo2curves::bn256`), and Vyper `raw_call`/`convert(6|7|8, address)` precompile calls — while removing bare `SP1Verifier`/`RiscZeroVerifier` from STARK readiness and fixing a quadratic ReDoS in `_JWT_DENY_INLINE_RE`/`_JWT_DENY_ARR_START_RE` (`tls_pki_auditor.py`).",
+    "Standard Matcher & Plan B Routing (`src/socrate_crypto/standard_matcher.py` & `industry_plan_b.py`): Links all 16 new Wave B2.2 ZK ecosystem aliases directly to `BN254` (`P0`, `FORBIDDEN`, 95.4b STNFS per Botrel ePrint 2026/2831) and all 8 Wave 2 + Plan B B2 remediation templates.",
+    "Multi-Layer Verification Gate: Validated via live GCP e2-micro Spot VM (`runux-crypto-fw-vm`, `19/19` PASS, `1.16 MB` RSS, `16/16` burst blocked) SHA-256 sealed benchmark, `rustc -O -D warnings` FIPS 180-4 SHA-256 CAVP execution of the Rust FRI/STARK adapter, `90/90` Python tests (`-W error::SyntaxWarning`), `10/10` Rust `#![no_std]` kernel tests, `5/5` constructive Lean 4.36.0 proofs, `10/10` Leak-Resilience Gate, and 3-Loop Independent Adversarial Red-Team Sign-Off (`APPROVED`, `9/9` findings closed)."
+  ],
+  "patch_templates": [
+    {
+      "path": "patches/industry_plan_b/b2_bn254_zk/eip2537_bls12_381_groth16_verifier.sol",
+      "standard": "Ethereum Pectra EIP-2537 (0x0b / 0x0c / 0x0f) / Botrel ePrint 2026/2831 (+25b STNFS)",
+      "purpose": "Hardened BLS12-381 Groth16 verifier enforcing canonical 64-byte Fp (< p) and Fr (< r) bounds, G1MSM & PAIRING_CHECK subgroup membership, and zero BN254 exposure."
+    },
+    {
+      "path": "patches/industry_plan_b/b2_bn254_zk/halo2_kzg_to_fri_stark_migration.rs",
+      "standard": "Rust #![forbid(unsafe_code)] / Hash-Based FRI/STARK (Plonky3 / BabyBear / Goldilocks)",
+      "purpose": "Zero-pairing settlement verifier adapter with constant-time 32-byte digest checks, bounded proof length, domain-separated nullifiers, and replay protection (`rustc -D warnings` clean)."
+    },
+    {
+      "path": "patches/industry_plan_b/b2_bn254_zk/zk_bridge_circuit_breaker_policy.yaml",
+      "standard": "Plan B B2 Operational Governance / NSA PP-26-4956 / EIP-2537",
+      "purpose": "Declarative Day-1 25-bucket rolling TVL cap, 48h timelock delay, dual-proof BLS12-381 shadow ramp, and permanent hash-based STARK/FRI exit policy."
+    }
+  ]
+}

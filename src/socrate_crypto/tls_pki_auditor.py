@@ -1767,15 +1767,15 @@ def audit_config_directory(target_dir: Path, ignore_dirs: Optional[Sequence[str]
             word_arr_ctx = ""
 
         _JWT_DENY_INLINE_RE = re.compile(
-            r"['\"]?(?:(?:blocked|forbidden|denied|disallowed|rejected)_[a-z0-9_]*(?:alg|algs|algorithm|algorithms)|[a-z0-9_]*(?:alg|algs|algorithm|algorithms)_(?:blocked|forbidden|denied|disallowed|rejected))['\"]?\s*[:=]\s*[\[\(][^\]\)]*[\]\)]",
+            r"['\"]?(?<![A-Za-z0-9_])(?:(?:blocked|forbidden|denied|disallowed|rejected)_[a-z0-9_]{0,64}(?:alg|algs|algorithm|algorithms)|[a-z0-9_]{0,64}(?:alg|algs|algorithm|algorithms)_(?:blocked|forbidden|denied|disallowed|rejected))['\"]?\s*[:=]\s*[\[\(][^\]\)]*[\]\)]",
             re.IGNORECASE,
         )
         _JWT_DENY_YAML_START_RE = re.compile(
-            r"^(\s*)['\"]?(?:(?:blocked|forbidden|denied|disallowed|rejected)_[a-z0-9_]*(?:alg|algs|algorithm|algorithms)|[a-z0-9_]*(?:alg|algs|algorithm|algorithms)_(?:blocked|forbidden|denied|disallowed|rejected))['\"]?\s*:\s*$",
+            r"^(\s*)['\"]?(?:(?:blocked|forbidden|denied|disallowed|rejected)_[a-z0-9_]{0,64}(?:alg|algs|algorithm|algorithms)|[a-z0-9_]{0,64}(?:alg|algs|algorithm|algorithms)_(?:blocked|forbidden|denied|disallowed|rejected))['\"]?\s*:\s*$",
             re.IGNORECASE,
         )
         _JWT_DENY_ARR_START_RE = re.compile(
-            r"['\"]?(?:(?:blocked|forbidden|denied|disallowed|rejected)_[a-z0-9_]*(?:alg|algs|algorithm|algorithms)|[a-z0-9_]*(?:alg|algs|algorithm|algorithms)_(?:blocked|forbidden|denied|disallowed|rejected))['\"]?\s*[:=]\s*\[\s*$",
+            r"['\"]?(?<![A-Za-z0-9_])(?:(?:blocked|forbidden|denied|disallowed|rejected)_[a-z0-9_]{0,64}(?:alg|algs|algorithm|algorithms)|[a-z0-9_]{0,64}(?:alg|algs|algorithm|algorithms)_(?:blocked|forbidden|denied|disallowed|rejected))['\"]?\s*[:=]\s*\[\s*$",
             re.IGNORECASE,
         )
         _SSH_MAC_NEGATION_RE = re.compile(r"^\s*MACs(?:\s*=\s*|\s+)['\"]?-", re.IGNORECASE)
@@ -1845,7 +1845,7 @@ def audit_config_directory(target_dir: Path, ignore_dirs: Optional[Sequence[str]
                     ym = _JWT_DENY_YAML_START_RE.match(active)
                     if ym:
                         yaml_deny_indent = len(ym.group(1))
-                    elif _JWT_DENY_ARR_START_RE.search(active):
+                    elif active.rstrip().endswith("[") and _JWT_DENY_ARR_START_RE.search(active):
                         in_json_deny_arr = True
 
             # Scan line in bounded overlapping chunks so >65 KiB minified lines CANNOT evade detection
