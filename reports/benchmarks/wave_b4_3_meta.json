@@ -1,0 +1,30 @@
+{
+  "proposal_bullets": [
+    "Advances Plan B Round 3 (Workstream B4.3 — 76 Total Plan B Templates, 14 B4 Templates, `0` B4 self-audit findings): Ships 4 schema-verified CI/CD OIDC, workload-identity PKI, and container-signing templates covering GitHub Actions SLSA Level 3 & dual-signed release provenance (`github_actions_slsa_pqc_provenance.yml` with top-level `permissions: {}`, tag-only trigger, 40-char SHA-pinned `actions/checkout`/`sigstore/cosign-installer`/`actions/attest-build-provenance`, `persist-credentials: false`, Rekor + mandatory P-384 KMS dual sign), CNCF SPIFFE/SPIRE Server (`spiffe_spire_server_p384.conf` with `ca_key_type = \"ec-p384\"`, `24h` CA / `1h` X.509 SVID / `5m` JWT-SVID rotation, nested `UpstreamAuthority \"vault\"` `k8s_auth { ... }`), HashiCorp Vault PKI P-384 & OIDC/JWT Terraform (`hashicorp_vault_pki_p384_oidc.tf` with `key_type = \"ec\"`, `key_bits = 384`, `signature_bits = 384`, `allow_any_name = false`, `allow_glob_domains = false`, `allow_wildcard_certificates = false`, ES384/PS384 SPIRE/enterprise OIDC issuer + pinned `bound_audiences`/`bound_claims`), and CNCF Sigstore Policy Controller (`sigstore_policy_controller_p384.yaml` `ClusterImagePolicy` `mode: enforce` with dual Fulcio/Rekor + P-384 KMS authorities and CUE `authorityMatches:` enforcement).",
+    "Deep CI/OIDC, SPIFFE/SPIRE, Vault PKI/JWT & Sigstore Static Auditors (`tls_pki_auditor.py`): Per-document column-0 GitHub Actions auditor (handling quoted `\"on\":`/`'on':`, excluding K8s manifests) catching `permissions: write-all`, `pull_request_target` pwn-request checkouts (`head.sha`/`head_ref`/`refs/pull/.../merge|head`/`gh pr checkout`/`git fetch|checkout`), unsafe `cosign` tlog/SCT/wildcard flags (incl. folded `run: >`/`>2`/`>-2`, quoted/`0` flags, shell terminators, `0` FPs on `=false`), and unpinned cloud-OIDC actions; SPIRE Server/Agent HCL auditor (comment/heredoc-stripped, full Go duration parser `ns..w` + leading `+` + `default_svid_ttl`, `ca_key_type`, `insecure_bootstrap`); per-resource HashiCorp Vault Terraform auditor supporting multiline `[ ... ]` lists and brace-depth-scoped `=`/`:` `bound_claims` maps (`0` FPs on trailing attributes or colon syntax) plus `allow_any_name`/`allow_wildcard_certificates`/`allow_glob_domains`; and Sigstore `ClusterImagePolicy` `insecureIgnoreTlog`/`insecureIgnoreSCT` checks.",
+    "Rule 19 Atomic Dry-Run Unified Diffs & Standard Matcher (`industry_plan_b.py` & `standard_matcher.py`): Rewrites GHA `permissions: write-all` -> `read-all` (column-0 per-doc gated), Sigstore `ClusterImagePolicy` `mode: warn` -> `enforce` & `insecureIgnoreTlog`/`insecureIgnoreSCT` -> `false`, SPIRE `.conf`/`.hcl` `ca_key_type` -> `ec-p384` & `insecure_bootstrap` -> `false` (HCL comment/heredoc-stripped), and per-resource standalone-atomic Vault PKI upgrades (`ec_384` only when both `key_type` & `key_bits` are standalone-rewritable, `rsa_3072` when `key_type` omitted, preserving RSA-4096 & `locals` untouched) plus `allow_any_name`/`allow_wildcard_certificates`/`allow_glob_domains` -> `false`, mapped with `0` collisions into `standard_matcher.py`.",
+    "Multi-Layer Verification Gate: Validated via live GCP e2-micro Spot VM (`runux-crypto-fw-vm`, `--burst-size 16`) SHA-256 sealed benchmark, `122/122` Python tests (`-W error::SyntaxWarning`), `10/10` Rust `#![no_std]` kernel tests, `5/5` constructive Lean 4.36.0 proofs (`0 sorryAx`, `0 Classical.choice`), `10/10` Leak-Resilience Gate, signed Threat-Feed verification, and 3-Loop Independent Adversarial Red-Team Sign-Off (`APPROVED`, `15/15` findings closed)."
+  ],
+  "patch_templates": [
+    {
+      "path": "patches/industry_plan_b/b4_ssh_jwt_supplychain/github_actions_slsa_pqc_provenance.yml",
+      "standard": "SLSA v1.0 / NSA PP-26-4956 / Sigstore Dual-Signed Release Provenance",
+      "purpose": "Least-privilege (`permissions: {}`) tag-only GitHub Actions workflow with 40-char SHA-pinned checkout/Cosign/SLSA-attest actions, `persist-credentials: false`, Rekor tlog enabled, and mandatory secondary P-384 KMS signature."
+    },
+    {
+      "path": "patches/industry_plan_b/b4_ssh_jwt_supplychain/spiffe_spire_server_p384.conf",
+      "standard": "NSA PP-26-4956 Action 3 / Chrome 164 / CNCF SPIFFE/SPIRE 1.10+ P-384",
+      "purpose": "Hardened SPIRE Server HCL config enforcing `ca_key_type = \"ec-p384\"`, short-lived `24h` CA / `1h` X.509 SVID / `5m` JWT-SVID rotation, and schema-valid nested `UpstreamAuthority \"vault\"` `k8s_auth { ... }`."
+    },
+    {
+      "path": "patches/industry_plan_b/b4_ssh_jwt_supplychain/hashicorp_vault_pki_p384_oidc.tf",
+      "standard": "NSA PP-26-4956 / Chrome 164 / RFC 8725 / HashiCorp Vault PKI & OIDC",
+      "purpose": "Terraform Vault P-384 Root/Intermediate/Leaf PKI (`key_type = \"ec\"`, `key_bits = 384`, `signature_bits = 384`, `allow_any_name = false`, `allow_glob_domains = false`, `allow_wildcard_certificates = false`) and pinned ES384/PS384 OIDC auth roles."
+    },
+    {
+      "path": "patches/industry_plan_b/b4_ssh_jwt_supplychain/sigstore_policy_controller_p384.yaml",
+      "standard": "SLSA v1.0 / CNCF Sigstore `policy.sigstore.dev/v1beta1` ClusterImagePolicy",
+      "purpose": "Fail-closed `mode: enforce` admission policy enforcing Rekor `ctlog`, pinned GitHub OIDC `subjectRegExp`, secondary P-384 KMS SHA-384 key authority, and CUE `authorityMatches:` requiring both signatures."
+    }
+  ]
+}

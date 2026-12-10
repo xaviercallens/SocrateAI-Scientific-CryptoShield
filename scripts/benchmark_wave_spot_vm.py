@@ -992,6 +992,93 @@ def run_local_benchmarks(iterations: int = 200) -> Dict[str, Any]:
         **_summarize_ms(b33_times_ms),
     }
 
+    # 3S. Plan B Wave B4.3 CI/CD SLSA/OIDC, SPIFFE/SPIRE P-384, Vault PKI/OIDC & Sigstore ClusterImagePolicy Benchmark
+    b43_times_ms: List[float] = []
+    last_b43_summary: Dict[str, Any] = {}
+    with tempfile.TemporaryDirectory() as td_b43:
+        root_b43 = Path(td_b43)
+        (root_b43 / "gha_release.yml").write_text(
+            "name: Unsafe Release\n"
+            "on:\n"
+            "  pull_request_target:\n"
+            "permissions: write-all\n"
+            "jobs:\n"
+            "  release:\n"
+            "    runs-on: ubuntu-latest\n"
+            "    steps:\n"
+            "      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683\n"
+            "        with:\n"
+            "          ref: ${{ github.event.pull_request.head.sha }}\n"
+            "      - run: cosign verify --insecure-ignore-tlog --certificate-identity-regexp '.*' ghcr.io/org/app:v1\n",
+            encoding="utf-8",
+        )
+        (root_b43 / "spire_server.conf").write_text(
+            "server {\n"
+            '    trust_domain = "bad.internal"\n'
+            '    ca_key_type = "ec-p256"\n'
+            '    default_x509_svid_ttl = "168h"\n'
+            "}\n"
+            "agent {\n"
+            '    trust_domain = "bad.internal"\n'
+            "    insecure_bootstrap = true\n"
+            "}\n",
+            encoding="utf-8",
+        )
+        (root_b43 / "vault_pki.tf").write_text(
+            'resource "vault_pki_secret_backend_root_cert" "root" {\n'
+            '  backend        = "pki"\n'
+            '  type           = "internal"\n'
+            '  common_name    = "Weak Root"\n'
+            '  key_type       = "rsa"\n'
+            "  key_bits       = 2048\n"
+            "  signature_bits = 256\n"
+            "}\n"
+            'resource "vault_pki_secret_backend_role" "wide" {\n'
+            '  backend                     = "pki"\n'
+            '  name                        = "wide"\n'
+            '  key_type                    = "ec"\n'
+            "  allow_any_name              = true\n"
+            "  allow_wildcard_certificates = true\n"
+            "}\n"
+            'resource "vault_jwt_auth_backend" "jwt" {\n'
+            '  path               = "jwt"\n'
+            '  jwt_supported_algs = ["RS256"]\n'
+            "}\n"
+            'resource "vault_jwt_auth_backend_role" "open" {\n'
+            '  backend    = "jwt"\n'
+            '  role_name  = "open"\n'
+            '  user_claim = "sub"\n'
+            "}\n",
+            encoding="utf-8",
+        )
+        (root_b43 / "sigstore_cip.yaml").write_text(
+            "apiVersion: policy.sigstore.dev/v1beta1\n"
+            "kind: ClusterImagePolicy\n"
+            "metadata:\n"
+            "  name: bad-cip\n"
+            "spec:\n"
+            "  mode: warn\n"
+            "  authorities:\n"
+            "    - key:\n"
+            '        kms: "gcpkms://projects/p/locations/global/keyRings/r/cryptoKeys/k/cryptoKeyVersions/1"\n'
+            "      ctlog:\n"
+            "        insecureIgnoreTlog: true\n",
+            encoding="utf-8",
+        )
+        for _ in range(15):
+            t0 = time.perf_counter_ns()
+            b43_plan = generate_industry_remediation_plan(root_b43)
+            b43_times_ms.append((time.perf_counter_ns() - t0) / 1_000_000.0)
+            last_b43_summary = {
+                "total_findings": b43_plan["total_findings"],
+                "dry_run_patch_diffs_count": b43_plan["dry_run_patch_diffs_count"],
+                "matched_standards": [m["canonical_name"] for m in b43_plan["standard_algorithm_matches"]],
+            }
+    results["plan_b_wave_b4_3_ci_oidc_supplychain_audit"] = {
+        **last_b43_summary,
+        **_summarize_ms(b43_times_ms),
+    }
+
     # 4. Rust `#![no_std]` `runux-crypto-fw` cargo test timing & exact count
     cargo_toml = ROOT / "patches" / "wave3" / "runux_kernel" / "Cargo.toml"
     cargo_bin = shutil.which("cargo") or (
@@ -1506,6 +1593,10 @@ def main(argv: Optional[List[str]] = None) -> int:
     b33_res = lb.get("plan_b_wave_b3_3_multi_cloud_vpn_mesh_ztna_audit")
     if not isinstance(b33_res, dict) or int(b33_res.get("total_findings", 0)) < 11 or int(b33_res.get("dry_run_patch_diffs_count", 0)) < 3:
         print("ERROR: Wave B3.3 Multi-Cloud VPN, Linkerd & Tailscale ZTNA local benchmark gate failed!", file=sys.stderr)
+        return 1
+    b43_res = lb.get("plan_b_wave_b4_3_ci_oidc_supplychain_audit")
+    if not isinstance(b43_res, dict) or int(b43_res.get("total_findings", 0)) < 12 or int(b43_res.get("dry_run_patch_diffs_count", 0)) < 4:
+        print("ERROR: Wave B4.3 CI/OIDC, SPIRE, Vault PKI & Sigstore local benchmark gate failed!", file=sys.stderr)
         return 1
     rust_res = lb.get("rust_runux_crypto_fw_tests")
     if rust_res is not None and rust_res.get("passed") is False:

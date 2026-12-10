@@ -4694,8 +4694,20 @@ def audit_config_directory(target_dir: Path, ignore_dirs: Optional[Sequence[str]
                                         standard="SLSA v1.0 / Sigstore Policy Controller / Plan B Wave B4.2",
                                         location=f"{rel}:{lineno}",
                                         summary="Sigstore ClusterImagePolicy runs in non-blocking `spec.mode: warn`.",
-                                        remediation="Enforce `spec.mode: enforce` with dual keyless + P-384 KMS authorities (`kyverno_cosign_dual_verify_policy.yaml`).",
+                                        remediation="Enforce `spec.mode: enforce` with dual keyless + P-384 KMS authorities (`sigstore_policy_controller_p384.yaml`, `kyverno_cosign_dual_verify_policy.yaml`).",
                                         matched_token="sigstore-policy-warn-only",
+                                    )
+                                )
+                            elif len(ypath) >= 1 and ypath[-1] in ("insecureignoretlog", "insecureignoresct") and yv_l in ("true", "yes", "1"):
+                                findings.append(
+                                    AuditFinding(
+                                        rule_id="supplychain-container-policy-weak",
+                                        severity="CRITICAL",
+                                        standard="SLSA v1.0 / Sigstore Policy Controller / Plan B Wave B4.3",
+                                        location=f"{rel}:{lineno}",
+                                        summary=f"Sigstore ClusterImagePolicy disables transparency log / SCT verification via `{ypath[-1]}: {yv_raw}`.",
+                                        remediation="Remove `insecureIgnoreTlog`/`insecureIgnoreSCT` (or set `false`) and enforce Rekor `ctlog` verification (`sigstore_policy_controller_p384.yaml`).",
+                                        matched_token="sigstore-insecure-ignore-tlog",
                                     )
                                 )
                             elif len(ypath) >= 2 and ypath[-2:] == ("static", "action") and yv_l == "pass":
@@ -6512,6 +6524,663 @@ def audit_config_directory(target_dir: Path, ignore_dirs: Optional[Sequence[str]
                                             matched_token="tailscale-disable-key-expiry",
                                         )
                                     )
+
+            # ------------------------------------------------------------------
+            # Plan B Wave B4.3: GitHub Actions SLSA/OIDC Hardening, CNCF SPIFFE/SPIRE
+            # Server/Agent HCL & HashiCorp Vault PKI P-384 + OIDC/JWT Terraform Auditor
+            # ------------------------------------------------------------------
+            # 1. GitHub Actions SLSA/OIDC & Cosign Hardening (per-document YAML, H1/H2/H3)
+            if path.suffix.lower() in {".yml", ".yaml"} and "gitlab" not in path.name.lower():
+                gha_docs_b43: List[List[Tuple[int, str]]] = []
+                cur_gd: List[Tuple[int, str]] = []
+                for gln, gact in active_lines:
+                    if gact.strip() in ("---", "..."):
+                        if cur_gd:
+                            gha_docs_b43.append(cur_gd)
+                            cur_gd = []
+                        continue
+                    cur_gd.append((gln, gact))
+                if cur_gd:
+                    gha_docs_b43.append(cur_gd)
+
+                for gdoc_lines in gha_docs_b43:
+                    gdoc_joined = "\n".join(a for _, a in gdoc_lines)
+                    # H1: Require column-0 top-level `on:` (incl. quoted `"on":`/`'on':`) and `jobs:`, and exclude K8s manifests!
+                    is_k8s_doc_b43 = bool(re.search(r"^(?:apiVersion|kind)\s*:", gdoc_joined, re.IGNORECASE | re.MULTILINE))
+                    is_gha_wf_b43 = (
+                        not is_k8s_doc_b43
+                        and bool(re.search(r"^['\"]?on['\"]?\s*:", gdoc_joined, re.IGNORECASE | re.MULTILINE))
+                        and bool(re.search(r"^['\"]?jobs['\"]?\s*:", gdoc_joined, re.IGNORECASE | re.MULTILINE))
+                    )
+                    if not is_gha_wf_b43:
+                        continue
+
+                    gha_evs = iter_yaml_key_path_events(gdoc_lines)
+                    gha_b43_seen: set = set()
+                    has_pr_target = False
+                    pr_target_ln = 0
+                    for gln, gpath, gval, _g_is_item in gha_evs:
+                        gv_raw = gval.strip().strip("\"'").strip()
+                        gv_l = gv_raw.lower()
+                        if len(gpath) >= 1 and gpath[-1] == "permissions" and gv_l == "write-all":
+                            if ("write-all", gln) not in gha_b43_seen:
+                                gha_b43_seen.add(("write-all", gln))
+                                findings.append(
+                                    AuditFinding(
+                                        rule_id="ci-oidc-supplychain-policy-weak",
+                                        severity="CRITICAL",
+                                        standard="SLSA v1.0 / GitHub Actions Least Privilege / Plan B Wave B4.3",
+                                        location=f"{rel}:{gln}",
+                                        summary="GitHub Actions workflow grants `permissions: write-all`, exposing OIDC `id-token`, packages, and release contents globally.",
+                                        remediation="Set top-level `permissions: {}` and grant minimal job-scoped permissions (`github_actions_slsa_pqc_provenance.yml`).",
+                                        matched_token="gha-permissions-write-all",
+                                    )
+                                )
+                        g0 = gpath[0].strip("\"'") if gpath else ""
+                        g1 = gpath[1].strip("\"'") if len(gpath) >= 2 else ""
+                        if (
+                            (len(gpath) == 1 and g0 == "on" and ("pull_request_target" in gv_l))
+                            or (len(gpath) >= 2 and g0 == "on" and g1 == "pull_request_target")
+                        ):
+                            has_pr_target = True
+                            if not pr_target_ln:
+                                pr_target_ln = gln
+                    # Also handle bare `on:\n  pull_request_target:` (or quoted `"on":`) with no subkeys
+                    if not has_pr_target:
+                        in_on_block = False
+                        on_indent = -1
+                        for gln, gact in gdoc_lines:
+                            g_strip = gact.strip()
+                            if not g_strip:
+                                continue
+                            g_ind = len(gact) - len(gact.lstrip(" "))
+                            m_on = re.match(r"^['\"]?on['\"]?\s*:(.*)$", gact, re.IGNORECASE)
+                            if m_on and g_ind == 0:
+                                in_on_block = True
+                                on_indent = g_ind
+                                if re.search(r"\bpull_request_target\b", m_on.group(1), re.IGNORECASE):
+                                    has_pr_target = True
+                                    pr_target_ln = gln
+                                    break
+                                continue
+                            if in_on_block:
+                                if g_ind <= on_indent and not g_strip.startswith("-"):
+                                    in_on_block = False
+                                elif re.match(r"^(?:-\s*)?['\"]?pull_request_target['\"]?(?:\s*:|$)", g_strip, re.IGNORECASE):
+                                    has_pr_target = True
+                                    pr_target_ln = gln
+                                    break
+                    if has_pr_target:
+                        # H2: Catch checkout `ref:` (head.sha/ref, head_ref, refs/pull/<number>/merge|head), `gh pr checkout`, and `git fetch/checkout` of PR head
+                        _PR_PWN_RE = re.compile(
+                            r"(?:"
+                            r"\bref\s*:.*\$\{\{\s*github\.(?:event\.pull_request\.head\.(?:sha|ref)|head_ref)\s*\}\}"
+                            r"|\bref\s*:.*refs/pull/\$\{\{[^}]*\bnumber\b[^}]*\}\}/(?:merge|head)\b"
+                            r"|\bgh\s+pr\s+checkout\b"
+                            r"|\bgit\s+fetch\b[^\n]*\bpull/\$\{\{[^}]*\bnumber\b[^}]*\}\}/(?:head|merge)\b"
+                            r"|\bgit\s+checkout\b[^\n]*\$\{\{\s*github\.(?:event\.pull_request\.head\.(?:sha|ref)|head_ref)\s*\}\}"
+                            r")",
+                            re.IGNORECASE,
+                        )
+                        for gln, gact in gdoc_lines:
+                            if _PR_PWN_RE.search(gact):
+                                if ("pr_target_head", gln) not in gha_b43_seen:
+                                    gha_b43_seen.add(("pr_target_head", gln))
+                                    findings.append(
+                                        AuditFinding(
+                                            rule_id="ci-oidc-supplychain-policy-weak",
+                                            severity="CRITICAL",
+                                            standard="SLSA v1.0 / GitHub Actions Pwn-Request Prevention / Plan B Wave B4.3",
+                                            location=f"{rel}:{gln}",
+                                            summary="GitHub Actions `pull_request_target` workflow checks out untrusted PR head code with privileged base-branch OIDC/signing secrets.",
+                                            remediation="Use `pull_request` for untrusted builds or isolate release signing strictly to tagged `push` events (`github_actions_slsa_pqc_provenance.yml`).",
+                                            matched_token="gha-pull-request-target-pwn-request",
+                                        )
+                                    )
+
+                    # H3: Join BOTH backslash-continued shell lines AND YAML folded `run: >` / `>-` / `>+` block scalars
+                    gha_joined_b43: List[Tuple[int, str]] = []
+                    _g_buf = ""
+                    _g_start = 0
+                    in_folded_run = False
+                    folded_run_indent = -1
+                    for gln, gact in gdoc_lines:
+                        gs = gact.rstrip()
+                        g_ind = len(gact) - len(gact.lstrip(" "))
+                        if in_folded_run:
+                            if gs.strip() == "":
+                                continue
+                            if g_ind > folded_run_indent:
+                                if _g_buf:
+                                    _g_buf += " " + gs.lstrip()
+                                else:
+                                    _g_start = gln
+                                    _g_buf = gs.lstrip()
+                                continue
+                            else:
+                                if _g_buf:
+                                    gha_joined_b43.append((_g_start, _g_buf))
+                                    _g_buf = ""
+                                in_folded_run = False
+                                folded_run_indent = -1
+                        if re.match(r"^\s*(?:-\s+)?run\s*:\s*>(?:[+-][1-9]|[1-9][+-]|[+-]|[1-9])?\s*$", gs, re.IGNORECASE):
+                            if _g_buf:
+                                gha_joined_b43.append((_g_start, _g_buf))
+                                _g_buf = ""
+                            in_folded_run = True
+                            folded_run_indent = g_ind
+                            continue
+                        if _g_buf:
+                            _g_buf += " " + gs.lstrip()
+                        else:
+                            _g_start = gln
+                            _g_buf = gs
+                        if _g_buf.endswith("\\"):
+                            _g_buf = _g_buf[:-1].rstrip()
+                        else:
+                            gha_joined_b43.append((_g_start, _g_buf))
+                            _g_buf = ""
+                    if _g_buf:
+                        gha_joined_b43.append((_g_start, _g_buf))
+
+                    _COSIGN_UNSAFE_B43_RE = re.compile(
+                        r"(?:"
+                        r"--tlog-upload(?:=|\s+)['\"]?(?:false|0)['\"]?(?:\s|[;&|)]|$)"
+                        r"|--insecure-ignore-(?:tlog|sct)(?!\s*=\s*['\"]?(?:false|0)['\"]?\b)(?:=\s*['\"]?(?:true|1)['\"]?)?(?:\s|[;&|)]|$)"
+                        r"|--certificate-(?:identity|oidc-issuer)-regexp(?:=|\s+)['\"]?(?:\^?\.\*\$?|\^?\.\+\$?)['\"]?(?:\s|[;&|)]|$)"
+                        r")",
+                        re.IGNORECASE,
+                    )
+                    for cln, cmd_line in gha_joined_b43:
+                        if re.search(r"\bcosign\b", cmd_line, re.IGNORECASE) and _COSIGN_UNSAFE_B43_RE.search(cmd_line):
+                            if ("cosign_unsafe", cln) not in gha_b43_seen:
+                                gha_b43_seen.add(("cosign_unsafe", cln))
+                                findings.append(
+                                    AuditFinding(
+                                        rule_id="ci-oidc-supplychain-policy-weak",
+                                        severity="CRITICAL",
+                                        standard="SLSA v1.0 / Sigstore Cosign Verification / Plan B Wave B4.3",
+                                        location=f"{rel}:{cln}",
+                                        summary="GitHub Actions `cosign` invocation disables Rekor/SCT verification (`--tlog-upload=false`/`--insecure-ignore-tlog`/`--insecure-ignore-sct`) or accepts wildcard OIDC identity regexp.",
+                                        remediation="Keep Rekor transparency log & SCT verification enabled and pin exact OIDC issuer/identity regexes (`github_actions_slsa_pqc_provenance.yml`).",
+                                        matched_token="gha-cosign-unsafe-tlog-or-wildcard",
+                                    )
+                                )
+
+                    # Catch unpinned high-privilege cloud-OIDC / attestation / publish actions even outside `is_gha_signing_ctx`
+                    if not is_gha_signing_ctx:
+                        _OIDC_SENSITIVE_ACTION_RE = re.compile(
+                            r"\buses\s*:\s*['\"]?((?:actions/attest-build-provenance|slsa-framework/[A-Za-z0-9_.-]+|hashicorp/vault-action|aws-actions/configure-aws-credentials|google-github-actions/auth|azure/login|pypa/gh-action-pypi-publish)(?:/[A-Za-z0-9_.-]+)*)@([^\s'\"#]+)['\"]?",
+                            re.IGNORECASE,
+                        )
+                        _SHA40_B43_RE = re.compile(r"^[0-9a-fA-F]{40}$")
+                        for gln, gact in gdoc_lines:
+                            m_oa = _OIDC_SENSITIVE_ACTION_RE.search(gact)
+                            if m_oa and not _SHA40_B43_RE.match(m_oa.group(2)):
+                                findings.append(
+                                    AuditFinding(
+                                        rule_id="ci-oidc-supplychain-policy-weak",
+                                        severity="HIGH",
+                                        standard="SLSA v1.0 / Cloud-OIDC Action Pinning / Plan B Wave B4.3",
+                                        location=f"{rel}:{gln}",
+                                        summary=f"High-privilege cloud-OIDC / provenance GitHub Action `{m_oa.group(1)}@{m_oa.group(2)}` is not pinned to an immutable 40-char commit SHA.",
+                                        remediation="Pin all OIDC auth, SLSA provenance, and artifact-publishing actions to full 40-character commit SHAs (`github_actions_slsa_pqc_provenance.yml`).",
+                                        matched_token="gha-unpinned-cloud-oidc-action",
+                                    )
+                                )
+
+            # 2. CNCF SPIFFE/SPIRE Server & Agent HCL Auditor (.conf, .hcl)
+            if path.suffix.lower() in {".conf", ".hcl"}:
+                spire_hcl_parsed = strip_hcl_comments_and_heredocs(all_lines)
+                spire_active_text = "\n".join(c for _, c, sk in spire_hcl_parsed if not sk and c)
+                is_spire_ctx = (
+                    (
+                        bool(re.search(r"\b(?:server|agent)\s*\{", spire_active_text, re.IGNORECASE))
+                        and bool(
+                            re.search(
+                                r"\b(?:trust_domain|ca_key_type|default_x509_svid_ttl|default_jwt_svid_ttl|default_svid_ttl|NodeAttestor|WorkloadAttestor)\b",
+                                spire_active_text,
+                            )
+                        )
+                    )
+                    or (
+                        bool(re.search(r"\bagent\s*\{", spire_active_text, re.IGNORECASE))
+                        and bool(re.search(r"\binsecure_bootstrap\s*=", spire_active_text, re.IGNORECASE))
+                    )
+                )
+                if is_spire_ctx:
+                    def _parse_go_duration_secs(raw_dur: str) -> Optional[float]:
+                        # M1: Support leading `+`, full Go units `ns/us/µs/ms/s/m/h` + `d`/`w`, and integer seconds
+                        s = raw_dur.strip().strip("\"'").strip().lower()
+                        if s.startswith("+"):
+                            s = s[1:].strip()
+                        if not s:
+                            return None
+                        if re.fullmatch(r"\d+", s):
+                            return float(int(s))
+                        pos = 0
+                        total = 0.0
+                        mult = {
+                            "ns": 1e-9,
+                            "us": 1e-6,
+                            "µs": 1e-6,
+                            "μs": 1e-6,
+                            "ms": 1e-3,
+                            "s": 1.0,
+                            "m": 60.0,
+                            "h": 3600.0,
+                            "d": 86400.0,
+                            "w": 604800.0,
+                        }
+                        for dm in re.finditer(r"(\d+(?:\.\d+)?)(ns|us|µs|μs|ms|[wdhms])", s):
+                            if dm.start() != pos:
+                                return None
+                            total += float(dm.group(1)) * mult[dm.group(2)]
+                            pos = dm.end()
+                        return total if pos == len(s) and pos > 0 else None
+
+                    for sln, scode, sskip in spire_hcl_parsed:
+                        if sskip or not scode:
+                            continue
+                        m_sk = re.search(r'\bca_key_type\s*=\s*"([^"]+)"', scode, re.IGNORECASE)
+                        if m_sk and m_sk.group(1).strip().lower() in ("rsa-2048", "ec-p256"):
+                            findings.append(
+                                AuditFinding(
+                                    rule_id="workload-identity-pki-weak",
+                                    severity="HIGH",
+                                    standard="NSA PP-26-4956 Action 3 / Chrome 164 / Plan B Wave B4.3 (SPIRE)",
+                                    location=f"{rel}:{sln}",
+                                    summary=f"SPIRE Server configures weak CA key type `ca_key_type = \"{m_sk.group(1)}\"` (below P-384 / RSA-3072 interim floor).",
+                                    remediation='Upgrade SPIRE Server to `ca_key_type = "ec-p384"` (`spiffe_spire_server_p384.conf`).',
+                                    matched_token="spire-weak-ca-key-type",
+                                )
+                            )
+                        if re.search(r"\binsecure_bootstrap\s*=\s*true\b", scode, re.IGNORECASE):
+                            findings.append(
+                                AuditFinding(
+                                    rule_id="workload-identity-pki-weak",
+                                    severity="CRITICAL",
+                                    standard="NIST SP 800-207 Zero Trust / Plan B Wave B4.3 (SPIRE Agent)",
+                                    location=f"{rel}:{sln}",
+                                    summary="SPIRE Agent enables `insecure_bootstrap = true`, disabling trust-bundle verification during node attestation.",
+                                    remediation="Set `insecure_bootstrap = false` and distribute the pinned SPIRE trust bundle out-of-band (`spiffe_spire_server_p384.conf`).",
+                                    matched_token="spire-insecure-bootstrap",
+                                )
+                            )
+                        for ttl_key, max_secs, label_lim in (
+                            ("default_x509_svid_ttl", 72 * 3600, "72h"),
+                            ("default_svid_ttl", 72 * 3600, "72h"),
+                            ("default_jwt_svid_ttl", 3600, "1h"),
+                            ("ca_ttl", 168 * 3600, "168h (7d)"),
+                        ):
+                            m_ttl = re.search(rf'\b{ttl_key}\s*=\s*(?:"([^"]+)"|(\+?\d+))', scode, re.IGNORECASE)
+                            if m_ttl:
+                                raw_v = m_ttl.group(1) if m_ttl.group(1) is not None else m_ttl.group(2)
+                                secs = _parse_go_duration_secs(raw_v)
+                                if secs is not None and secs > max_secs:
+                                    findings.append(
+                                        AuditFinding(
+                                            rule_id="workload-identity-pki-weak",
+                                            severity="HIGH",
+                                            standard="NSA PP-26-4956 / Short-Lived Workload Identity / Plan B Wave B4.3 (SPIRE)",
+                                            location=f"{rel}:{sln}",
+                                            summary=f"SPIRE configures excessive `{ttl_key} = {raw_v}` (exceeds short-lived {label_lim} ceiling).",
+                                            remediation="Enforce short-lived SPIRE rotation (`ca_ttl = \"24h\"`, `default_x509_svid_ttl = \"1h\"`, `default_jwt_svid_ttl = \"5m\"`; `spiffe_spire_server_p384.conf`).",
+                                            matched_token="spire-excessive-svid-ttl",
+                                        )
+                                    )
+
+            # 3. HashiCorp Vault PKI P-384 & OIDC/JWT Terraform Auditor (.tf, .hcl — per-resource scoped, C2 + M2)
+            if path.suffix.lower() in {".tf", ".hcl"}:
+                vault_hcl_parsed = strip_hcl_comments_and_heredocs(all_lines)
+                vault_active_text = "\n".join(c for _, c, sk in vault_hcl_parsed if not sk and c)
+                _VAULT_PKI_AUD_TYPES = {
+                    "vault_pki_secret_backend_root_cert",
+                    "vault_pki_secret_backend_intermediate_cert_request",
+                    "vault_pki_secret_backend_root_sign_intermediate",
+                    "vault_pki_secret_backend_role",
+                }
+                _VAULT_ALL_AUD_TYPES = _VAULT_PKI_AUD_TYPES | {"vault_jwt_auth_backend", "vault_jwt_auth_backend_role"}
+                if any(rt in vault_active_text for rt in _VAULT_ALL_AUD_TYPES):
+                    cur_vr_type = ""
+                    cur_vr_name = ""
+                    cur_vr_start = 0
+                    cur_vr_depth = 0
+                    cur_vr_seen_open = False
+                    vr_attrs: Dict[str, Tuple[int, str]] = {}
+                    vr_body_lines: List[Tuple[int, str]] = []
+
+                    def _collect_hcl_list_items(body_lines: List[Tuple[int, str]], attr_name: str) -> List[Tuple[int, str]]:
+                        """Extract `(lineno, string_value)` items from single-line or multiline `attr = [ ... ]`."""
+                        items: List[Tuple[int, str]] = []
+                        in_list = False
+                        bracket_d = 0
+                        pat = re.compile(rf"\b{attr_name}\s*=\s*(\[.*)$", re.IGNORECASE)
+                        for bln, bcode in body_lines:
+                            seg = ""
+                            if not in_list:
+                                ml = pat.search(bcode)
+                                if not ml:
+                                    continue
+                                seg = ml.group(1)
+                                in_list = True
+                                bracket_d = 0
+                            else:
+                                seg = bcode
+                            # Walk segment honoring double quotes to stop cleanly at matching `]`
+                            in_q = False
+                            esc = False
+                            buf_start = -1
+                            for idx_c, ch in enumerate(seg):
+                                if esc:
+                                    esc = False
+                                    continue
+                                if ch == "\\" and in_q:
+                                    esc = True
+                                    continue
+                                if ch == '"':
+                                    if not in_q:
+                                        in_q = True
+                                        buf_start = idx_c + 1
+                                    else:
+                                        in_q = False
+                                        if bracket_d >= 1 and buf_start >= 0:
+                                            items.append((bln, seg[buf_start:idx_c]))
+                                        buf_start = -1
+                                elif not in_q:
+                                    if ch == "[":
+                                        bracket_d += 1
+                                    elif ch == "]":
+                                        bracket_d -= 1
+                                        if bracket_d <= 0:
+                                            in_list = False
+                                            break
+                        return items
+
+                    def _collect_hcl_map_entries(body_lines: List[Tuple[int, str]], attr_name: str) -> List[Tuple[int, str, str]]:
+                        """Extract `(lineno, key, val)` entries strictly inside `attr = { ... }` (single-line or multiline)."""
+                        entries: List[Tuple[int, str, str]] = []
+                        in_map = False
+                        brace_d = 0
+                        pat = re.compile(rf"\b{attr_name}\s*=\s*(\{{.*)$", re.IGNORECASE)
+                        for bln, bcode in body_lines:
+                            if not in_map:
+                                mm = pat.search(bcode)
+                                if not mm:
+                                    continue
+                                seg = mm.group(1)
+                                in_map = True
+                                brace_d = 0
+                            else:
+                                seg = bcode
+                            # Trim segment at matching closing `}` of the map so trailing attributes are NEVER included!
+                            in_q = False
+                            esc = False
+                            end_pos = len(seg)
+                            for idx_c, ch in enumerate(seg):
+                                if esc:
+                                    esc = False
+                                    continue
+                                if ch == "\\" and in_q:
+                                    esc = True
+                                    continue
+                                if ch == '"':
+                                    in_q = not in_q
+                                elif not in_q:
+                                    if ch == "{":
+                                        brace_d += 1
+                                    elif ch == "}":
+                                        brace_d -= 1
+                                        if brace_d <= 0:
+                                            end_pos = idx_c
+                                            in_map = False
+                                            break
+                            map_chunk = seg[:end_pos]
+                            # Strip leading `{` when opening on same line
+                            if map_chunk.lstrip().startswith("{"):
+                                map_chunk = map_chunk.lstrip()[1:]
+                            for mkv in re.finditer(
+                                r'(?:"([^"]+)"|\'([^\']+)\'|([A-Za-z0-9_.-]+))\s*[:=]\s*(?:"([^"]*)"|\[([^\]]*)\]|([A-Za-z0-9_.*-]+))',
+                                map_chunk,
+                            ):
+                                k_clean = (mkv.group(1) or mkv.group(2) or mkv.group(3) or "").strip()
+                                if mkv.group(4) is not None:
+                                    entries.append((bln, k_clean, mkv.group(4).strip()))
+                                elif mkv.group(5) is not None:
+                                    for lv in re.findall(r'"([^"]*)"', mkv.group(5)):
+                                        entries.append((bln, k_clean, lv.strip()))
+                                elif mkv.group(6) is not None:
+                                    entries.append((bln, k_clean, mkv.group(6).strip()))
+                        return entries
+
+                    def _flush_vault_res() -> None:
+                        nonlocal cur_vr_type, cur_vr_name, cur_vr_start, cur_vr_depth, cur_vr_seen_open, vr_attrs, vr_body_lines
+                        if cur_vr_type in _VAULT_PKI_AUD_TYPES:
+                            kt_info = vr_attrs.get("key_type")
+                            kb_info = vr_attrs.get("key_bits")
+                            sb_info = vr_attrs.get("signature_bits")
+                            kt_val = kt_info[1].lower() if kt_info else ""
+                            kb_int: Optional[int] = int(kb_info[1]) if (kb_info and kb_info[1].isdigit()) else None
+                            sb_int: Optional[int] = int(sb_info[1]) if (sb_info and sb_info[1].isdigit()) else None
+                            if cur_vr_type != "vault_pki_secret_backend_root_sign_intermediate":
+                                if kt_val == "any":
+                                    findings.append(
+                                        AuditFinding(
+                                            rule_id="workload-identity-pki-weak",
+                                            severity="HIGH",
+                                            standard="NSA PP-26-4956 Action 3 / Chrome 164 / Plan B Wave B4.3 (Vault PKI)",
+                                            location=f"{rel}:{kt_info[0]}",
+                                            summary=f"HashiCorp Vault `{cur_vr_type}.{cur_vr_name}` permits `key_type = \"any\"`, allowing legacy P-256 or RSA-2048 keys.",
+                                            remediation='Pin `key_type = "ec"`, `key_bits = 384`, and `signature_bits = 384` (`hashicorp_vault_pki_p384_oidc.tf`).',
+                                            matched_token="vault-pki-weak-key",
+                                        )
+                                    )
+                                elif kt_val == "rsa" and (kb_int is None or kb_int <= 2048):
+                                    hit_ln = kb_info[0] if kb_info else kt_info[0]
+                                    bits_lbl = str(kb_int) if kb_int is not None else "2048 (default)"
+                                    findings.append(
+                                        AuditFinding(
+                                            rule_id="workload-identity-pki-weak",
+                                            severity="HIGH",
+                                            standard="NSA PP-26-4956 Action 3 / Chrome 164 / Plan B Wave B4.3 (Vault PKI)",
+                                            location=f"{rel}:{hit_ln}",
+                                            summary=f"HashiCorp Vault `{cur_vr_type}.{cur_vr_name}` configures weak RSA-{bits_lbl} PKI key.",
+                                            remediation='Upgrade Vault PKI to `key_type = "ec"`, `key_bits = 384`, and `signature_bits = 384` (`hashicorp_vault_pki_p384_oidc.tf`).',
+                                            matched_token="vault-pki-weak-key",
+                                        )
+                                    )
+                                elif kt_val == "ec" and (kb_int is None or kb_int <= 256):
+                                    hit_ln = kb_info[0] if kb_info else kt_info[0]
+                                    bits_lbl = str(kb_int) if kb_int is not None else "256 (default)"
+                                    findings.append(
+                                        AuditFinding(
+                                            rule_id="workload-identity-pki-weak",
+                                            severity="HIGH",
+                                            standard="NSA PP-26-4956 Action 3 / Chrome 164 / Plan B Wave B4.3 (Vault PKI)",
+                                            location=f"{rel}:{hit_ln}",
+                                            summary=f"HashiCorp Vault `{cur_vr_type}.{cur_vr_name}` configures deprecated EC P-{bits_lbl} PKI key.",
+                                            remediation='Upgrade Vault PKI to `key_type = "ec"`, `key_bits = 384`, and `signature_bits = 384` (`hashicorp_vault_pki_p384_oidc.tf`).',
+                                            matched_token="vault-pki-weak-key",
+                                        )
+                                    )
+                                elif kt_val == "" and (kb_int is None or kb_int <= 2048):
+                                    hit_ln = kb_info[0] if kb_info else cur_vr_start
+                                    bits_lbl = str(kb_int) if kb_int is not None else "rsa-2048 (Vault default)"
+                                    findings.append(
+                                        AuditFinding(
+                                            rule_id="workload-identity-pki-weak",
+                                            severity="HIGH",
+                                            standard="NSA PP-26-4956 Action 3 / Chrome 164 / Plan B Wave B4.3 (Vault PKI)",
+                                            location=f"{rel}:{hit_ln}",
+                                            summary=f"HashiCorp Vault `{cur_vr_type}.{cur_vr_name}` omits P-384 key settings (defaults to `{bits_lbl}`).",
+                                            remediation='Explicitly set `key_type = "ec"`, `key_bits = 384`, and `signature_bits = 384` (`hashicorp_vault_pki_p384_oidc.tf`).',
+                                            matched_token="vault-pki-weak-key",
+                                        )
+                                    )
+                            if sb_int is not None and sb_int <= 256:
+                                findings.append(
+                                    AuditFinding(
+                                        rule_id="workload-identity-pki-weak",
+                                        severity="HIGH",
+                                        standard="CNSA 2.0 / NSA PP-26-4956 / Plan B Wave B4.3 (Vault PKI)",
+                                        location=f"{rel}:{sb_info[0]}",
+                                        summary=f"HashiCorp Vault `{cur_vr_type}.{cur_vr_name}` sets `signature_bits = {sb_int}` (SHA-256 instead of SHA-384).",
+                                        remediation="Set `signature_bits = 384` for CNSA 2.0 / P-384 signing (`hashicorp_vault_pki_p384_oidc.tf`).",
+                                        matched_token="vault-pki-weak-key",
+                                    )
+                                )
+                            if cur_vr_type == "vault_pki_secret_backend_role":
+                                any_info = vr_attrs.get("allow_any_name")
+                                if any_info and any_info[1].lower() == "true":
+                                    findings.append(
+                                        AuditFinding(
+                                            rule_id="workload-identity-pki-weak",
+                                            severity="CRITICAL",
+                                            standard="Zero Trust PKI Least Privilege / Plan B Wave B4.3 (Vault PKI Role)",
+                                            location=f"{rel}:{any_info[0]}",
+                                            summary=f"HashiCorp Vault PKI role `{cur_vr_name}` enables `allow_any_name = true`, allowing arbitrary SAN/domain certificate issuance.",
+                                            remediation="Set `allow_any_name = false` and restrict `allowed_domains` (`hashicorp_vault_pki_p384_oidc.tf`).",
+                                            matched_token="vault-pki-overpermissive-role",
+                                        )
+                                    )
+                                wc_info = vr_attrs.get("allow_wildcard_certificates")
+                                if wc_info and wc_info[1].lower() == "true":
+                                    findings.append(
+                                        AuditFinding(
+                                            rule_id="workload-identity-pki-weak",
+                                            severity="HIGH",
+                                            standard="Zero Trust PKI Least Privilege / Plan B Wave B4.3 (Vault PKI Role)",
+                                            location=f"{rel}:{wc_info[0]}",
+                                            summary=f"HashiCorp Vault PKI role `{cur_vr_name}` enables `allow_wildcard_certificates = true`.",
+                                            remediation="Set `allow_wildcard_certificates = false` and issue scoped workload SANs (`hashicorp_vault_pki_p384_oidc.tf`).",
+                                            matched_token="vault-pki-overpermissive-role",
+                                        )
+                                    )
+                                gd_info = vr_attrs.get("allow_glob_domains")
+                                if gd_info and gd_info[1].lower() == "true":
+                                    findings.append(
+                                        AuditFinding(
+                                            rule_id="workload-identity-pki-weak",
+                                            severity="HIGH",
+                                            standard="Zero Trust PKI Least Privilege / Plan B Wave B4.3 (Vault PKI Role)",
+                                            location=f"{rel}:{gd_info[0]}",
+                                            summary=f"HashiCorp Vault PKI role `{cur_vr_name}` enables `allow_glob_domains = true`, permitting broad glob-pattern SAN issuance.",
+                                            remediation="Set `allow_glob_domains = false` and restrict explicit `allowed_domains` (`hashicorp_vault_pki_p384_oidc.tf`).",
+                                            matched_token="vault-pki-overpermissive-role",
+                                        )
+                                    )
+                        elif cur_vr_type == "vault_jwt_auth_backend":
+                            alg_items = _collect_hcl_list_items(vr_body_lines, "jwt_supported_algs")
+                            for a_ln, a_val in alg_items:
+                                if a_val.strip().lower() in ("none", "rs256", "es256", "hs256", "ps256"):
+                                    findings.append(
+                                        AuditFinding(
+                                            rule_id="workload-identity-pki-weak",
+                                            severity="CRITICAL" if a_val.strip().lower() == "none" else "HIGH",
+                                            standard="RFC 8725 / NSA PP-26-4956 / Plan B Wave B4.3 (Vault JWT Auth)",
+                                            location=f"{rel}:{a_ln}",
+                                            summary=f"HashiCorp Vault `vault_jwt_auth_backend.{cur_vr_name}` permits weak JWS algorithm `{a_val}` in `jwt_supported_algs`.",
+                                            remediation='Restrict `jwt_supported_algs = ["ES384", "PS384"]` (`hashicorp_vault_pki_p384_oidc.tf`).',
+                                            matched_token="vault-jwt-weak-alg",
+                                        )
+                                    )
+                        elif cur_vr_type == "vault_jwt_auth_backend_role":
+                            aud_items = _collect_hcl_list_items(vr_body_lines, "bound_audiences")
+                            claim_entries = _collect_hcl_map_entries(vr_body_lines, "bound_claims")
+                            sub_info = vr_attrs.get("bound_subject")
+                            sub_val = sub_info[1].strip() if sub_info else ""
+                            wildcard_ln = 0
+                            if sub_info and sub_val in ("*", ".*"):
+                                wildcard_ln = sub_info[0]
+                            if not wildcard_ln:
+                                for a_ln, a_val in aud_items:
+                                    if a_val.strip() in ("*", ".*"):
+                                        wildcard_ln = a_ln
+                                        break
+                            if not wildcard_ln:
+                                for c_ln, _ck, c_val in claim_entries:
+                                    if c_val.strip() in ("*", ".*"):
+                                        wildcard_ln = c_ln
+                                        break
+                            has_bound_aud = any(v.strip() for _, v in aud_items)
+                            has_bound_claims = any(v.strip() for _, _, v in claim_entries)
+                            has_bound_sub = bool(sub_val and sub_val not in ("*", ".*"))
+                            if wildcard_ln:
+                                findings.append(
+                                    AuditFinding(
+                                        rule_id="workload-identity-pki-weak",
+                                        severity="CRITICAL",
+                                        standard="RFC 8725 / OIDC Workload Federation / Plan B Wave B4.3 (Vault JWT Role)",
+                                        location=f"{rel}:{wildcard_ln}",
+                                        summary=f"HashiCorp Vault `vault_jwt_auth_backend_role.{cur_vr_name}` uses a wildcard `*` / `.*` in OIDC bound claims/subject/audience.",
+                                        remediation="Pin exact `bound_audiences` and org/repo-scoped `bound_claims` (`hashicorp_vault_pki_p384_oidc.tf`).",
+                                        matched_token="vault-jwt-oidc-unbounded-role",
+                                    )
+                                )
+                            elif not (has_bound_aud or has_bound_sub or has_bound_claims):
+                                findings.append(
+                                    AuditFinding(
+                                        rule_id="workload-identity-pki-weak",
+                                        severity="CRITICAL",
+                                        standard="RFC 8725 / OIDC Workload Federation / Plan B Wave B4.3 (Vault JWT Role)",
+                                        location=f"{rel}:{cur_vr_start}",
+                                        summary=f"HashiCorp Vault `vault_jwt_auth_backend_role.{cur_vr_name}` defines no `bound_audiences`, `bound_claims`, or `bound_subject`, permitting any token from the OIDC issuer.",
+                                        remediation="Configure explicit `bound_audiences` and `bound_claims` (`hashicorp_vault_pki_p384_oidc.tf`).",
+                                        matched_token="vault-jwt-oidc-unbounded-role",
+                                    )
+                                )
+                        cur_vr_type = ""
+                        cur_vr_name = ""
+                        cur_vr_start = 0
+                        cur_vr_depth = 0
+                        cur_vr_seen_open = False
+                        vr_attrs = {}
+                        vr_body_lines = []
+
+                    def _capture_vault_attrs(vln: int, vcode: str, at_top: bool) -> None:
+                        if not at_top:
+                            return
+                        for ak in ("key_type", "bound_subject"):
+                            ma = re.search(rf'\b{ak}\s*=\s*"([^"]*)"', vcode, re.IGNORECASE)
+                            if ma:
+                                vr_attrs[ak] = (vln, ma.group(1).strip())
+                        for ak in ("key_bits", "signature_bits"):
+                            ma = re.search(rf"\b{ak}\s*=\s*(\d+)\b", vcode, re.IGNORECASE)
+                            if ma:
+                                vr_attrs[ak] = (vln, ma.group(1).strip())
+                        for ak in ("allow_any_name", "allow_wildcard_certificates", "allow_glob_domains"):
+                            ma = re.search(rf"\b{ak}\s*=\s*(true|false)\b", vcode, re.IGNORECASE)
+                            if ma:
+                                vr_attrs[ak] = (vln, ma.group(1).strip().lower())
+
+                    for vln, vcode, vskip in vault_hcl_parsed:
+                        if vskip or not vcode:
+                            continue
+                        if not cur_vr_type:
+                            m_vr = re.search(
+                                r'\bresource\s+"(vault_pki_secret_backend_(?:root_cert|intermediate_cert_request|root_sign_intermediate|role)|vault_jwt_auth_backend(?:_role)?)"\s+"([^"]+)"',
+                                vcode,
+                            )
+                            if m_vr:
+                                cur_vr_type = m_vr.group(1)
+                                cur_vr_name = m_vr.group(2)
+                                cur_vr_start = vln
+                                cur_vr_depth = hcl_brace_delta(vcode)
+                                cur_vr_seen_open = hcl_has_unquoted_open_brace(vcode)
+                                vr_body_lines.append((vln, vcode))
+                                _capture_vault_attrs(vln, vcode, True)
+                                if cur_vr_seen_open and cur_vr_depth <= 0:
+                                    _flush_vault_res()
+                        else:
+                            vr_body_lines.append((vln, vcode))
+                            _capture_vault_attrs(vln, vcode, cur_vr_depth == 1)
+                            if hcl_has_unquoted_open_brace(vcode):
+                                cur_vr_seen_open = True
+                            cur_vr_depth += hcl_brace_delta(vcode)
+                            if cur_vr_seen_open and cur_vr_depth <= 0:
+                                _flush_vault_res()
+                    if cur_vr_type:
+                        _flush_vault_res()
 
     # REX-002 & RT-B33-08: Apply audited `.cryptoshieldignore` & inline suppressions (NEVER suppressing secret/key-leak rules or hardcoded VPN PSKs!)
     _NON_SUPPRESSIBLE_TOKENS = frozenset({"azure-vpn-hardcoded-shared-key", "gcp-vpn-hardcoded-shared-secret"})

@@ -1,0 +1,40 @@
+# Plan B [P1.2 / Wave B4.3] — Hardened CNCF Sigstore Policy Controller ClusterImagePolicy
+# Epistemic basis: OFFICIAL_POLICY (SLSA v1.0, NSA PP-26-4956, Sigstore policy.sigstore.dev/v1beta1).
+# Enforces fail-closed `mode: enforce`, Rekor transparency log verification (zero `insecureIgnoreTlog`),
+# and CUE policy requiring BOTH pinned GitHub OIDC keyless attestation AND secondary P-384 KMS signature.
+apiVersion: policy.sigstore.dev/v1beta1
+kind: ClusterImagePolicy
+metadata:
+  name: planb-dual-signed-p384-enforce
+spec:
+  mode: enforce
+  images:
+    - glob: "ghcr.io/example-org/**"
+  authorities:
+    - name: keyless-github-oidc
+      keyless:
+        url: https://fulcio.sigstore.dev
+        identities:
+          - issuer: https://token.actions.githubusercontent.com
+            subjectRegExp: "^https://github\\.com/example-org/[^/]+/\\.github/workflows/release\\.yml@refs/tags/v[0-9]+\\.[0-9]+\\.[0-9]+$"
+      ctlog:
+        url: https://rekor.sigstore.dev
+    - name: kms-p384-release-anchor
+      key:
+        kms: "gcpkms://projects/example-prod/locations/global/keyRings/release-p384/cryptoKeys/cosign-p384/cryptoKeyVersions/1"
+        hashAlgorithm: sha384
+      ctlog:
+        url: https://rekor.sigstore.dev
+  policy:
+    type: cue
+    includeSpec: false
+    data: |
+      package sigstore
+      authorityMatches: {
+        "keyless-github-oidc": {
+          signatures: [_, ...]
+        }
+        "kms-p384-release-anchor": {
+          signatures: [_, ...]
+        }
+      }
