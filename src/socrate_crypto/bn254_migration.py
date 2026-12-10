@@ -18,9 +18,10 @@ Provides:
 from __future__ import annotations
 
 import json
+import math
 import re
 from pathlib import Path
-from typing import Any, Dict, List, Tuple
+from typing import Any, Dict, List, Optional, Tuple
 
 # Official EIP-2537 precompile addresses (Pectra, Final)
 EIP2537_PRECOMPILES: Dict[str, Dict[str, Any]] = {
@@ -52,10 +53,12 @@ BN254_BASE_P_HEX = "30644e72e131a029b85045b68181585d97816a916871ca8d3c208c16d87c
 BN254_SCALAR_R_HEX = "30644e72e131a029b85045b68181585d2833e84879b9709143e1f593f0000001"
 
 SCANNABLE_EXTS = {
-    ".sol", ".circom", ".nr", ".vy", ".rs", ".go", ".py", ".js", ".ts", ".json", ".toml", ".yaml", ".yml", ".yul",
+    ".sol", ".circom", ".nr", ".vy", ".cairo", ".rs", ".go", ".py",
+    ".js", ".jsx", ".mjs", ".cjs", ".ts", ".tsx",
+    ".json", ".toml", ".yaml", ".yml", ".yul", ".env", ".sh",
 }
-_HASH_COMMENT_EXTS = {".py", ".vy", ".yaml", ".yml", ".toml"}
-_C_COMMENT_EXTS = {".sol", ".circom", ".nr", ".rs", ".go", ".js", ".ts", ".yul"}
+_HASH_COMMENT_EXTS = {".py", ".vy", ".yaml", ".yml", ".toml", ".env", ".sh", ".dockerfile"}
+_C_COMMENT_EXTS = {".sol", ".circom", ".nr", ".cairo", ".rs", ".go", ".js", ".jsx", ".mjs", ".cjs", ".ts", ".tsx", ".yul"}
 
 
 def _is_rust_char_literal(text: str, i: int) -> bool:
@@ -84,7 +87,7 @@ def strip_code_comments(text: str, ext: str = ".sol", blank_strings: bool = Fals
     ext_l = ext.lower()
     use_hash = ext_l in _HASH_COMMENT_EXTS
     use_c = ext_l in _C_COMMENT_EXTS or ext_l == ""
-    use_backtick = ext_l in {".js", ".ts", ".go"}
+    use_backtick = ext_l in {".js", ".jsx", ".mjs", ".cjs", ".ts", ".tsx", ".go"}
     is_rust = ext_l == ".rs"
     is_python = ext_l == ".py"
     use_triple_quotes = ext_l in {".py", ".vy"}
@@ -443,7 +446,9 @@ _BN254_RULES: List[Tuple[str, str, str, re.Pattern[str]]] = [
 ]
 
 _FILE_MIGRATED_TO_BLS_OR_STARK_RE = re.compile(
-    r"(?<![A-Za-z0-9_])(?:bls12[-_]?381|bls12381|BLS12_PAIRING_CHECK|Goldilocks|BabyBear|Plonky3|SP1VerifierHash|RiscZeroStarkVerifier|StarkVerifier|FRI_VERIFIER)(?![A-Za-z0-9_])",
+    r"(?<![A-Za-z0-9_])(?:bls12[-_]?381|bls12381|BLS12_PAIRING_CHECK|Goldilocks|BabyBear|KoalaBear|Mersenne31"
+    r"|Plonky3|Stwo|SP1VerifierHash|RiscZeroStarkVerifier|CairoStarkVerifier|StarkVerifier|FRI_VERIFIER"
+    r"|SP1ProofMode::Compressed|SuccinctReceipt|Sp1StarkSettlementGate|Risc0StarkGate|IHashStarkVerifier)(?![A-Za-z0-9_])",
     re.IGNORECASE,
 )
 _CIRCOM_PRAGMA_RE = re.compile(r"\bpragma\s+circom\b", re.IGNORECASE)
@@ -471,9 +476,454 @@ _EIP2537_PATTERN = re.compile(
 )
 
 _STARK_PATTERN = re.compile(
-    r"(?<![A-Za-z0-9_])(?:SP1VerifierHash|RiscZeroStarkVerifier|Plonky3|StarkVerifier|FRI_VERIFIER|Goldilocks|BabyBear)(?![A-Za-z0-9_])",
+    r"(?<![A-Za-z0-9_])(?:SP1VerifierHash|RiscZeroStarkVerifier|CairoStarkVerifier|Plonky3|Stwo"
+    r"|StarkVerifier|IHashStarkVerifier|FRI_VERIFIER|Goldilocks|BabyBear|KoalaBear|Mersenne31"
+    r"|SP1ProofMode::Compressed|SuccinctReceipt|Sp1StarkSettlementGate|Risc0StarkGate)(?![A-Za-z0-9_])",
     re.IGNORECASE,
 )
+
+# Plan B Wave B2.3: zkVM BN254 SNARK-wrapper downgrades, dev/mock prover bypasses, and weak FRI floors
+_ZKVM_CODE_EXTS = {
+    ".sol", ".yul", ".vy", ".cairo", ".rs", ".go", ".py", ".nr",
+    ".js", ".jsx", ".mjs", ".cjs", ".ts", ".tsx",
+}
+_ZKVM_CONFIG_EXTS = {".env", ".yaml", ".yml", ".toml", ".json", ".sh", ".dockerfile"}
+# Match real risc0-zkvm `is_dev_mode()`: ONLY empty, "0", "false", "no" disable dev mode ("off" ENABLES dev mode!).
+_DISABLED_ENV_VALUES = frozenset({"", "0", "false", "no"})
+
+_ZKVM_WRAPPER_DIRECT_RE = re.compile(
+    r"(?<![A-Za-z0-9_])(?:"
+    r"SP1ProofMode\s*::\s*(?:Groth16|Plonk)"
+    r"|SP1Proof\s*::\s*(?:Groth16|Plonk)"
+    r"|sp1_verifier\s*::\s*(?:Groth16Verifier|PlonkVerifier)"
+    r"|ProverOpts\s*::\s*groth16\s*\("
+    r"|InnerReceipt\s*::\s*Groth16"
+    r"|ReceiptKind\s*::\s*Groth16"
+    r"|Groth16Receipt(?:VerifierParameters)?"
+    r"|risc0_groth16\s*::\s*(?:verify_groth16_seal|verify)"
+    r"|stark_to_snark"
+    r"|verify_groth16_proof_bn254"
+    r"|verify_ultra_(?:keccak|starknet)(?:_zk)?_honk_proof"
+    r"|multi_pairing_check_bn254(?:_[a-z0-9_]+)?"
+    r"|IGroth16VerifierBN254"
+    r"|bn254_pairing"
+    r")(?![A-Za-z0-9_])",
+    re.IGNORECASE,
+)
+_SP1_RUST_CTX_RE = re.compile(
+    r"(?<![A-Za-z0-9_])(?:"
+    r"sp1_sdk|sp1_prover|ProverClient|CpuProver|NetworkProver|EnvProver"
+    r"|SP1Stdin|SP1ProofWithPublicValues|SP1ProvingKey|SP1VerifyingKey"
+    r")(?![A-Za-z0-9_])"
+)
+_SP1_METHOD_WRAP_RE = re.compile(r"\.\s*(?:groth16|plonk)\s*\(\s*\)")
+
+# Config/env/shell/Compose env assignments (strict horizontal `[ \t]`, explicit `=`/`:` -> zero cross-line/shell FPs!)
+_ZKVM_DEV_ENV_RISC0_RE = re.compile(
+    r"(?:^|(?<=[ \t,{;\"'-]))(?:(?:export|ENV)[ \t]+)?['\"]?RISC0_DEV_MODE['\"]?[ \t]*[=:][ \t]*(?P<q>['\"]?)(?P<val>[^\s#;,}\"']+)(?P=q)",
+    re.IGNORECASE | re.MULTILINE,
+)
+_ZKVM_DEV_ENV_SP1_RE = re.compile(
+    r"(?:^|(?<=[ \t,{;\"'-]))(?:(?:export|ENV)[ \t]+)?['\"]?SP1_PROVER['\"]?[ \t]*[=:][ \t]*(?P<q>['\"]?)mock(?P=q)(?![A-Za-z0-9_-])",
+    re.IGNORECASE | re.MULTILINE,
+)
+# Dockerfile space-separated `ENV KEY VALUE` form (ONLY evaluated when ext == ".dockerfile"!)
+_DOCKERFILE_ENV_RISC0_RE = re.compile(
+    r"^[ \t]*ENV[ \t]+RISC0_DEV_MODE[ \t]+(?P<q>['\"]?)(?P<val>[^\s#;,}\"']+)(?P=q)",
+    re.IGNORECASE | re.MULTILINE,
+)
+_DOCKERFILE_ENV_SP1_RE = re.compile(
+    r"^[ \t]*ENV[ \t]+SP1_PROVER[ \t]+(?P<q>['\"]?)mock(?P=q)(?![A-Za-z0-9_-])",
+    re.IGNORECASE | re.MULTILINE,
+)
+# Kubernetes YAML/JSON env list items (`name: RISC0_DEV_MODE` paired with `value: ...`)
+_K8S_ENV_NAME_VAL_RE = re.compile(
+    r"(?:^|[\s{,-])['\"]?name['\"]?[ \t]*:[ \t]*['\"]?(?P<ename>RISC0_DEV_MODE|SP1_PROVER)['\"]?[^\n}]*?\n?[ \t]*,?['\"]?value['\"]?[ \t]*:[ \t]*(?P<q>['\"]?)(?P<eval>[^\s#;,}\"']+)(?P=q)",
+    re.IGNORECASE,
+)
+_K8S_ENV_VAL_NAME_RE = re.compile(
+    r"(?:^|[\s{,-])['\"]?value['\"]?[ \t]*:[ \t]*(?P<q>['\"]?)(?P<eval>[^\s#;,}\"']+)(?P=q)[^\n}]*?\n?[ \t]*,?['\"]?name['\"]?[ \t]*:[ \t]*['\"]?(?P<ename>RISC0_DEV_MODE|SP1_PROVER)['\"]?",
+    re.IGNORECASE,
+)
+
+# Explicit programmatic env setters in code files (Rust, Python incl. `from os import ...`, Go, TS/JS)
+_ZKVM_DEV_SETVAR_RISC0_RE = re.compile(
+    r"(?:"
+    r"(?:\b(?:std::env::|env::)?set_var|\.\s*env|\b(?:os\.)?putenv|\bos\.Setenv|\b(?:os\.)?environ\.setdefault)\s*\(\s*['\"`]RISC0_DEV_MODE['\"`]\s*,\s*['\"`](?P<v1>[^'\"`]+)['\"`]\s*\)"
+    r"|\b(?:os\.)?environ\s*\[\s*['\"]RISC0_DEV_MODE['\"]\s*\]\s*=\s*['\"](?P<v2>[^'\"]+)['\"]"
+    r"|\bprocess\.env(?:\.RISC0_DEV_MODE|\[\s*['\"]RISC0_DEV_MODE['\"]\s*\])\s*=\s*(?:['\"](?P<v3>[^'\"]+)['\"]|(?P<v4>true|[1-9]\d*)(?![A-Za-z0-9_]))"
+    r")",
+    re.IGNORECASE,
+)
+_ZKVM_DEV_SETVAR_SP1_RE = re.compile(
+    r"(?:"
+    r"(?:\b(?:std::env::|env::)?set_var|\.\s*env|\b(?:os\.)?putenv|\bos\.Setenv|\b(?:os\.)?environ\.setdefault)\s*\(\s*['\"`]SP1_PROVER['\"`]\s*,\s*['\"`]mock['\"`]\s*\)"
+    r"|\b(?:os\.)?environ\s*\[\s*['\"]SP1_PROVER['\"]\s*\]\s*=\s*['\"]mock['\"]"
+    r"|\bprocess\.env(?:\.SP1_PROVER|\[\s*['\"]SP1_PROVER['\"]\s*\])\s*=\s*['\"]mock['\"]"
+    r")",
+    re.IGNORECASE,
+)
+_ZKVM_DEV_CODE_RE = re.compile(
+    r"(?:(?<![A-Za-z0-9_])(?:"
+    r"ProverClient\s*::\s*mock\s*\("
+    r"|ProverClient\s*::\s*builder\s*\(\s*\)\s*\.\s*mock\s*\("
+    r"|InnerReceipt\s*::\s*Fake\b"
+    r"|FakeReceipt\b"
+    r"|MockProver\s*::\s*(?:run|new)\s*\("
+    r"|DevModeProver\b"
+    r")"
+    r"|\.\s*with_dev_mode\s*\(\s*true\s*\))"
+)
+_STARK_FRI_CTX_RE = re.compile(
+    r"\b(?:fri|stark|plonky[23]?|stwo|sp1|risc0|babybear|koalabear|goldilocks|mersenne31|poseidon2|zkvm|blowup|air|prover|verifier)\b",
+    re.IGNORECASE,
+)
+_FRI_PARAM_RE = re.compile(
+    r"(?<![A-Za-z0-9_])['\"]?(?P<key>"
+    r"fri_security_bits|min_fri_security_bits|min_fri_conjectured_bits|min_fri_provable_bits"
+    r"|min_conjectured_bits|min_provable_bits|conjectured_security_bits|provable_security_bits"
+    r"|fri_blowup_factor|min_fri_blowup_factor|blowup_factor|min_blowup_factor"
+    r"|fri_log_blowup|min_log_blowup|log_blowup"
+    r"|fri_queries|min_fri_queries|num_queries|min_queries"
+    r")['\"]?\s*(?::\s*[A-Za-z_][A-Za-z0-9_<>]*\s*(?==))?(?:=|:)\s*['\"]?(?P<val>-?(?:0[xX][0-9A-Fa-f_]+|\d[\d_]*(?:\.[\d_]+)?(?:[eE][+-]?\d+)?))(?:_?(?:u8|u16|u32|u64|u128|usize|i8|i16|i32|i64|isize|f32|f64))?['\"]?(?![A-Za-z0-9_])",
+    re.IGNORECASE,
+)
+_FRI_EXPLICIT_KEYS = frozenset({
+    "fri_security_bits", "min_fri_security_bits", "min_fri_conjectured_bits", "min_fri_provable_bits",
+    "fri_blowup_factor", "min_fri_blowup_factor", "fri_log_blowup", "fri_queries", "min_fri_queries",
+})
+_FRI_PARAM_FLOORS: Dict[str, Tuple[int, str, str]] = {
+    "fri_security_bits": (100, "bits", "FRI security bits below 100-bit minimum floor"),
+    "min_fri_security_bits": (100, "bits", "FRI security bits below 100-bit minimum floor"),
+    "min_fri_conjectured_bits": (100, "bits", "FRI conjectured security bits below 100-bit minimum floor"),
+    "min_fri_provable_bits": (100, "bits", "FRI provable security bits below 100-bit minimum floor"),
+    "min_conjectured_bits": (100, "bits", "FRI conjectured security bits below 100-bit minimum floor"),
+    "min_provable_bits": (100, "bits", "FRI provable security bits below 100-bit minimum floor"),
+    "conjectured_security_bits": (100, "bits", "FRI conjectured security bits below 100-bit minimum floor"),
+    "provable_security_bits": (100, "bits", "FRI provable security bits below 100-bit minimum floor"),
+    "fri_blowup_factor": (4, "blowup", "FRI blowup factor below 4x minimum (or non-power-of-two)"),
+    "min_fri_blowup_factor": (4, "blowup", "FRI blowup factor below 4x minimum (or non-power-of-two)"),
+    "blowup_factor": (4, "blowup", "FRI blowup factor below 4x minimum (or non-power-of-two)"),
+    "min_blowup_factor": (4, "blowup", "FRI blowup factor below 4x minimum (or non-power-of-two)"),
+    "fri_log_blowup": (2, "log_blowup", "FRI log_blowup below 2 (4x blowup minimum)"),
+    "min_log_blowup": (2, "log_blowup", "FRI log_blowup below 2 (4x blowup minimum)"),
+    "log_blowup": (2, "log_blowup", "FRI log_blowup below 2 (4x blowup minimum)"),
+    "fri_queries": (28, "queries", "FRI query count below 28 minimum"),
+    "min_fri_queries": (28, "queries", "FRI query count below 28 minimum"),
+    "num_queries": (28, "queries", "FRI query count below 28 minimum"),
+    "min_queries": (28, "queries", "FRI query count below 28 minimum"),
+}
+
+
+def _parse_fri_numeric(raw_val: str) -> Optional[float]:
+    """Parse finite integer, negative, hex (`0x..`), scientific (`1e1`), or underscored numeric literals."""
+    cleaned = raw_val.strip().replace("_", "")
+    if not cleaned:
+        return None
+    try:
+        if cleaned.lower().startswith(("0x", "-0x")):
+            val = float(int(cleaned, 16))
+        else:
+            val = float(cleaned)
+    except (ValueError, OverflowError):
+        return None
+    if not math.isfinite(val):
+        return None
+    return val
+
+
+def scan_zkvm_stark_findings(
+    *,
+    rel: str,
+    ext: str,
+    code: str,
+    code_no_strings: str,
+    seen_hits: Optional[set] = None,
+) -> List[Dict[str, Any]]:
+    """Unified Wave B2.3 detector for zkVM BN254 wrappers, dev/mock prover bypasses, and weak FRI floors.
+
+    Shared by both `bn254_migration.audit_bn254_directory` and `tls_pki_auditor.audit_config_directory`
+    to guarantee 100% parity, zero string/docstring false positives, and zero bypass drift.
+    """
+    out: List[Dict[str, Any]] = []
+    if seen_hits is None:
+        seen_hits = set()
+    is_code_ext = ext in _ZKVM_CODE_EXTS
+    is_config_ext = ext in _ZKVM_CONFIG_EXTS
+
+    # 1. Direct zkVM / Cairo BN254 SNARK-wrapper calls
+    wrapper_src = code_no_strings if is_code_ext else code
+    for mw in _ZKVM_WRAPPER_DIRECT_RE.finditer(wrapper_src):
+        lineno = wrapper_src.count("\n", 0, mw.start()) + 1
+        key = ("zkvm-bn254-wrapper-downgrade", rel, lineno)
+        if key not in seen_hits:
+            seen_hits.add(key)
+            out.append(
+                {
+                    "rule_id": "zkvm-bn254-wrapper-downgrade",
+                    "severity": "CRITICAL",
+                    "location": f"{rel}:{lineno}",
+                    "matched_token": " ".join(mw.group(0).split())[:80],
+                    "summary": (
+                        "zkVM / Cairo BN254 SNARK-wrapper call detected; wrapping a hash-based STARK "
+                        "inside a 254-bit pairing SNARK collapses soundness to 95.4b BN254 STNFS."
+                    ),
+                    "epistemic_tier": "PEER_REVIEWED",
+                    "remediation": (
+                        "Switch SP1 to `.compressed()` / `SP1ProofMode::Compressed` (`sp1_hash_stark_prover_policy.rs`), "
+                        "RISC Zero to `ProverOpts::succinct()` (`risc0_stark_verifier_policy.rs`), or Cairo native Stwo STARK "
+                        "(`cairo_stwo_stark_settlement_verifier.cairo`)."
+                    ),
+                }
+            )
+
+    # 2. Context-gated SP1 `.groth16()` / `.plonk()` method calls
+    if ext in {".rs", ".ts", ".tsx", ".js", ".jsx", ".mjs", ".cjs"} and _SP1_RUST_CTX_RE.search(code_no_strings):
+        for ms in _SP1_METHOD_WRAP_RE.finditer(code_no_strings):
+            lineno = code_no_strings.count("\n", 0, ms.start()) + 1
+            key = ("zkvm-bn254-wrapper-downgrade", rel, lineno)
+            if key not in seen_hits:
+                seen_hits.add(key)
+                out.append(
+                    {
+                        "rule_id": "zkvm-bn254-wrapper-downgrade",
+                        "severity": "CRITICAL",
+                        "location": f"{rel}:{lineno}",
+                        "matched_token": "sp1-groth16" if "groth16" in ms.group(0).lower() else "sp1-plonk",
+                        "summary": (
+                            "SP1 prover pipeline wraps STARK inside BN254 `.groth16()` / `.plonk()`, "
+                            "downgrading post-quantum STARK soundness to 95.4b BN254 STNFS."
+                        ),
+                        "epistemic_tier": "PEER_REVIEWED",
+                        "remediation": (
+                            "Replace `.groth16()` / `.plonk()` with `.compressed()` and enforce `Sp1StarkSettlementGate` "
+                            "(`sp1_hash_stark_prover_policy.rs`)."
+                        ),
+                    }
+                )
+
+    # 3. Dev/Mock prover environment overrides (config/env/shell/Dockerfile ONLY -> zero string FPs in code!)
+    if is_config_ext:
+        risc0_matches = list(_ZKVM_DEV_ENV_RISC0_RE.finditer(code))
+        sp1_matches = list(_ZKVM_DEV_ENV_SP1_RE.finditer(code))
+        if ext == ".dockerfile":
+            risc0_matches.extend(_DOCKERFILE_ENV_RISC0_RE.finditer(code))
+            sp1_matches.extend(_DOCKERFILE_ENV_SP1_RE.finditer(code))
+        for mr in risc0_matches:
+            val_norm = mr.group("val").strip().lower()
+            if val_norm in _DISABLED_ENV_VALUES:
+                continue
+            lineno = code.count("\n", 0, mr.start()) + 1
+            key = ("zkvm-dev-mode-or-weak-fri", rel, lineno, "risc0_dev_mode")
+            if key not in seen_hits:
+                seen_hits.add(key)
+                out.append(
+                    {
+                        "rule_id": "zkvm-dev-mode-or-weak-fri",
+                        "severity": "CRITICAL",
+                        "location": f"{rel}:{lineno}",
+                        "matched_token": "risc0-dev-mode",
+                        "summary": (
+                            f"zkVM dev mode enabled (`RISC0_DEV_MODE={mr.group('val')}`); "
+                            "forged/unverified receipts will be accepted!"
+                        ),
+                        "epistemic_tier": "OFFICIAL_POLICY",
+                        "remediation": (
+                            "Set `RISC0_DEV_MODE=0` (or unset) and enforce fail-closed "
+                            "`check_env_dev_mode_disabled()` (`risc0_stark_verifier_policy.rs`)."
+                        ),
+                    }
+                )
+        for ms1 in sp1_matches:
+            lineno = code.count("\n", 0, ms1.start()) + 1
+            key = ("zkvm-dev-mode-or-weak-fri", rel, lineno, "sp1_prover_mock")
+            if key not in seen_hits:
+                seen_hits.add(key)
+                out.append(
+                    {
+                        "rule_id": "zkvm-dev-mode-or-weak-fri",
+                        "severity": "CRITICAL",
+                        "location": f"{rel}:{lineno}",
+                        "matched_token": "sp1-prover-mock",
+                        "summary": "SP1 mock prover enabled (`SP1_PROVER=mock`); proof verification is bypassed!",
+                        "epistemic_tier": "OFFICIAL_POLICY",
+                        "remediation": (
+                            "Set `SP1_PROVER=cpu` (or `network`/`cuda`) and enforce `check_env_sp1_prover_not_mock()` "
+                            "(`sp1_hash_stark_prover_policy.rs`)."
+                        ),
+                    }
+                )
+        if ext in {".yaml", ".yml", ".json"}:
+            for mk in list(_K8S_ENV_NAME_VAL_RE.finditer(code)) + list(_K8S_ENV_VAL_NAME_RE.finditer(code)):
+                ename = mk.group("ename").upper()
+                eval_norm = mk.group("eval").strip().lower()
+                is_bad = (ename == "RISC0_DEV_MODE" and eval_norm not in _DISABLED_ENV_VALUES) or (
+                    ename == "SP1_PROVER" and eval_norm == "mock"
+                )
+                if not is_bad:
+                    continue
+                lineno = code.count("\n", 0, mk.start()) + 1
+                sub_k = "risc0_dev_mode" if ename == "RISC0_DEV_MODE" else "sp1_prover_mock"
+                key = ("zkvm-dev-mode-or-weak-fri", rel, lineno, sub_k)
+                if key not in seen_hits:
+                    seen_hits.add(key)
+                    out.append(
+                        {
+                            "rule_id": "zkvm-dev-mode-or-weak-fri",
+                            "severity": "CRITICAL",
+                            "location": f"{rel}:{lineno}",
+                            "matched_token": "risc0-dev-mode" if ename == "RISC0_DEV_MODE" else "sp1-prover-mock",
+                            "summary": f"Kubernetes/JSON env sets `{ename}={mk.group('eval')}`, disabling zkVM proof verification!",
+                            "epistemic_tier": "OFFICIAL_POLICY",
+                            "remediation": (
+                                "Set `RISC0_DEV_MODE: \"0\"` / `SP1_PROVER: \"cpu\"` and enforce fail-closed env checks "
+                                "(`sp1_hash_stark_prover_policy.rs`, `risc0_stark_verifier_policy.rs`)."
+                            ),
+                        }
+                    )
+
+    # 4. Programmatic env setters & mock/fake prover APIs in code files
+    if is_code_ext:
+        for msr in _ZKVM_DEV_SETVAR_RISC0_RE.finditer(code):
+            # MEDIUM-2: Ensure setter call head is active code (NOT inside a docstring or string literal!)
+            if not code_no_strings[msr.start() : msr.start() + 3].strip():
+                continue
+            val_raw = msr.group("v1") or msr.group("v2") or msr.group("v3") or msr.group("v4") or ""
+            if val_raw.strip().lower() in _DISABLED_ENV_VALUES:
+                continue
+            lineno = code.count("\n", 0, msr.start()) + 1
+            key = ("zkvm-dev-mode-or-weak-fri", rel, lineno, "risc0_dev_mode")
+            if key not in seen_hits:
+                seen_hits.add(key)
+                out.append(
+                    {
+                        "rule_id": "zkvm-dev-mode-or-weak-fri",
+                        "severity": "CRITICAL",
+                        "location": f"{rel}:{lineno}",
+                        "matched_token": "risc0-dev-mode",
+                        "summary": f"Programmatic `RISC0_DEV_MODE={val_raw}` override disables proof verification!",
+                        "epistemic_tier": "OFFICIAL_POLICY",
+                        "remediation": "Remove `RISC0_DEV_MODE` override and call `check_env_dev_mode_disabled()` (`risc0_stark_verifier_policy.rs`).",
+                    }
+                )
+        for msp in _ZKVM_DEV_SETVAR_SP1_RE.finditer(code):
+            if not code_no_strings[msp.start() : msp.start() + 3].strip():
+                continue
+            lineno = code.count("\n", 0, msp.start()) + 1
+            key = ("zkvm-dev-mode-or-weak-fri", rel, lineno, "sp1_prover_mock")
+            if key not in seen_hits:
+                seen_hits.add(key)
+                out.append(
+                    {
+                        "rule_id": "zkvm-dev-mode-or-weak-fri",
+                        "severity": "CRITICAL",
+                        "location": f"{rel}:{lineno}",
+                        "matched_token": "sp1-prover-mock",
+                        "summary": "Programmatic `SP1_PROVER=mock` override disables proof verification!",
+                        "epistemic_tier": "OFFICIAL_POLICY",
+                        "remediation": "Remove `SP1_PROVER=mock` override and call `check_env_sp1_prover_not_mock()` (`sp1_hash_stark_prover_policy.rs`).",
+                    }
+                )
+        for mdc in _ZKVM_DEV_CODE_RE.finditer(code_no_strings):
+            lineno = code_no_strings.count("\n", 0, mdc.start()) + 1
+            tok_raw = " ".join(mdc.group(0).split())[:80]
+            key = ("zkvm-dev-mode-or-weak-fri", rel, lineno, "dev_code")
+            if key not in seen_hits:
+                seen_hits.add(key)
+                out.append(
+                    {
+                        "rule_id": "zkvm-dev-mode-or-weak-fri",
+                        "severity": "CRITICAL",
+                        "location": f"{rel}:{lineno}",
+                        "matched_token": "risc0-dev-mode" if ("fake" in tok_raw.lower() or "dev" in tok_raw.lower()) else "sp1-prover-mock",
+                        "summary": (
+                            f"zkVM mock/fake prover or dev-mode bypass detected (`{tok_raw}`); "
+                            "cryptographic verification is disabled."
+                        ),
+                        "epistemic_tier": "OFFICIAL_POLICY",
+                        "remediation": (
+                            "Use real FRI/STARK proving and fail-closed verification gates (`sp1_hash_stark_prover_policy.rs`, "
+                            "`risc0_stark_verifier_policy.rs`)."
+                        ),
+                    }
+                )
+
+    # 5. FRI soundness parameter floors & compound log2(blowup)*queries >= 100 check (context-gated for generic keys!)
+    fri_src = code_no_strings if is_code_ext else code
+    has_stark_ctx = bool(_STARK_FRI_CTX_RE.search(code))
+    min_log_blowup_seen: Optional[Tuple[float, int]] = None
+    min_queries_seen: Optional[Tuple[float, int]] = None
+
+    for mf in _FRI_PARAM_RE.finditer(fri_src):
+        fkey = mf.group("key").lower()
+        if fkey not in _FRI_EXPLICIT_KEYS and not has_stark_ctx:
+            continue
+        fval = _parse_fri_numeric(mf.group("val"))
+        if fval is None:
+            continue
+        floor, kind, desc = _FRI_PARAM_FLOORS[fkey]
+        lineno = fri_src.count("\n", 0, mf.start()) + 1
+
+        if kind == "blowup" and fval >= 2:
+            lb = math.log2(fval)
+            if min_log_blowup_seen is None or lb < min_log_blowup_seen[0]:
+                min_log_blowup_seen = (lb, lineno)
+        elif kind == "log_blowup" and fval > 0:
+            if min_log_blowup_seen is None or fval < min_log_blowup_seen[0]:
+                min_log_blowup_seen = (fval, lineno)
+        elif kind == "queries" and fval > 0:
+            if min_queries_seen is None or fval < min_queries_seen[0]:
+                min_queries_seen = (fval, lineno)
+
+        is_non_pow2_blowup = False
+        if kind == "blowup":
+            if fval <= 0 or int(fval) != fval or (int(fval) & (int(fval) - 1)) != 0:
+                is_non_pow2_blowup = True
+        if fval < floor or is_non_pow2_blowup:
+            key = ("zkvm-dev-mode-or-weak-fri", rel, lineno, fkey)
+            if key not in seen_hits:
+                seen_hits.add(key)
+                out.append(
+                    {
+                        "rule_id": "zkvm-dev-mode-or-weak-fri",
+                        "severity": "HIGH",
+                        "location": f"{rel}:{lineno}",
+                        "matched_token": "fri-weak-security-floor",
+                        "summary": f"{desc} (`{mf.group('key')}={mf.group('val')}`; floor={floor}).",
+                        "epistemic_tier": "OFFICIAL_POLICY",
+                        "remediation": (
+                            "Enforce >=100-bit FRI security, power-of-two blowup_factor >= 8 (log_blowup >= 3), "
+                            "and >=50 queries with `log2(blowup) * queries >= 100` (`noir_barretenberg_migration_policy.yaml`)."
+                        ),
+                    }
+                )
+
+    if min_log_blowup_seen is not None and min_queries_seen is not None:
+        eff_bits = min_log_blowup_seen[0] * min_queries_seen[0]
+        if eff_bits < 100.0:
+            c_lineno = max(min_log_blowup_seen[1], min_queries_seen[1])
+            key = ("zkvm-dev-mode-or-weak-fri", rel, c_lineno, "fri_compound")
+            if key not in seen_hits:
+                seen_hits.add(key)
+                out.append(
+                    {
+                        "rule_id": "zkvm-dev-mode-or-weak-fri",
+                        "severity": "HIGH",
+                        "location": f"{rel}:{c_lineno}",
+                        "matched_token": "fri-weak-security-floor",
+                        "summary": (
+                            f"Compound FRI query soundness `log2(blowup) * queries = {eff_bits:.1f} bits` "
+                            "is below the 100-bit STARK minimum floor."
+                        ),
+                        "epistemic_tier": "OFFICIAL_POLICY",
+                        "remediation": (
+                            "Increase FRI blowup_factor (>=8, log_blowup>=3) and/or query count (>=50) so "
+                            "`log2(blowup) * queries >= 100` (`noir_barretenberg_migration_policy.yaml`)."
+                        ),
+                    }
+                )
+
+    return out
 
 
 def audit_bn254_directory(target_dir: Path) -> Dict[str, Any]:
@@ -497,7 +947,10 @@ def audit_bn254_directory(target_dir: Path) -> Dict[str, Any]:
                 path.resolve().relative_to(root_resolved)
             except (ValueError, OSError, RuntimeError):
                 continue
-        if not path.is_file() or path.suffix.lower() not in SCANNABLE_EXTS:
+        pname_l = path.name.lower()
+        is_dotenv = pname_l == ".env" or pname_l.startswith(".env.")
+        is_dockerfile = pname_l == "dockerfile" or pname_l.startswith("dockerfile.")
+        if not path.is_file() or (path.suffix.lower() not in SCANNABLE_EXTS and not is_dotenv and not is_dockerfile):
             continue
         files_scanned += 1
         try:
@@ -505,7 +958,7 @@ def audit_bn254_directory(target_dir: Path) -> Dict[str, Any]:
         except OSError:
             continue
 
-        ext = path.suffix.lower()
+        ext = ".env" if is_dotenv else (".dockerfile" if is_dockerfile else path.suffix.lower())
         code = strip_code_comments(raw, ext=ext, blank_strings=False)
         # Blank string literals for positive readiness signals so docstrings/logs cannot spoof migration
         code_no_strings = strip_code_comments(raw, ext=ext, blank_strings=True)
@@ -679,41 +1132,44 @@ def audit_bn254_directory(target_dir: Path) -> Dict[str, Any]:
 
         # 2. Address casts, bare 20-byte literals, hardcoded primes, and curve identifiers
         file_has_explicit_bls_or_stark = file_has_eip2537 or bool(
-            _FILE_MIGRATED_TO_BLS_OR_STARK_RE.search(code_no_strings if ext in {".sol", ".yul", ".vy", ".nr", ".rs", ".py"} else code)
+            _FILE_MIGRATED_TO_BLS_OR_STARK_RE.search(
+                code_no_strings if ext in {".sol", ".yul", ".vy", ".nr", ".rs", ".py", ".cairo"} else code
+            )
         )
         file_has_hard_bn254 = any(key[1] == rel for key in seen_hits)
-        for rule_id, severity, summary, pat in _BN254_RULES:
-            if rule_id == "bn254-zk-toolchain-default" and file_has_explicit_bls_or_stark and not file_has_hard_bn254:
-                # Avoid false-flagging clean snarkjs/Pairing files already explicitly migrated to BLS12-381 / EIP-2537 / STARK
-                continue
-            scan_src = (
-                code_no_strings
-                if (rule_id == "bn254-snark-wrapped-stark" and ext in {".sol", ".yul", ".vy", ".rs", ".go", ".ts", ".js", ".py", ".nr"})
-                else code
-            )
-            for m in pat.finditer(scan_src):
-                lineno = scan_src.count("\n", 0, m.start()) + 1
-                key = (rule_id, rel, lineno)
-                if key in seen_hits:
+        if ext not in {".sh", ".dockerfile"}:
+            for rule_id, severity, summary, pat in _BN254_RULES:
+                if rule_id == "bn254-zk-toolchain-default" and file_has_explicit_bls_or_stark and not file_has_hard_bn254:
+                    # Avoid false-flagging clean snarkjs/Pairing files already explicitly migrated to BLS12-381 / EIP-2537 / STARK
                     continue
-                seen_hits.add(key)
-                if rule_id != "bn254-zk-toolchain-default":
-                    file_has_hard_bn254 = True
-                token = " ".join(m.group(0).split())[:80]
-                findings.append(
-                    {
-                        "rule_id": rule_id,
-                        "severity": severity,
-                        "location": f"{rel}:{lineno}",
-                        "matched_token": token,
-                        "summary": summary,
-                        "epistemic_tier": "PEER_REVIEWED",
-                        "remediation": (
-                            "Wrap bridge/pool with BN254TimelockGuard (rolling 24h cap + 48h delay) "
-                            "and migrate verifier to EIP-2537 BLS12-381 (0x0b-0x11) or hash-based STARK."
-                        ),
-                    }
+                scan_src = (
+                    code_no_strings
+                    if (rule_id == "bn254-snark-wrapped-stark" and ext in _ZKVM_CODE_EXTS)
+                    else code
                 )
+                for m in pat.finditer(scan_src):
+                    lineno = scan_src.count("\n", 0, m.start()) + 1
+                    key = (rule_id, rel, lineno)
+                    if key in seen_hits:
+                        continue
+                    seen_hits.add(key)
+                    if rule_id != "bn254-zk-toolchain-default":
+                        file_has_hard_bn254 = True
+                    token = " ".join(m.group(0).split())[:80]
+                    findings.append(
+                        {
+                            "rule_id": rule_id,
+                            "severity": severity,
+                            "location": f"{rel}:{lineno}",
+                            "matched_token": token,
+                            "summary": summary,
+                            "epistemic_tier": "PEER_REVIEWED",
+                            "remediation": (
+                                "Wrap bridge/pool with BN254TimelockGuard (rolling 24h cap + 48h delay) "
+                                "and migrate verifier to EIP-2537 BLS12-381 (0x0b-0x11) or hash-based STARK."
+                            ),
+                        }
+                    )
 
         # 3. Circom & Noir circuits / Nargo.toml defaulting to BN254 unless explicitly migrated to BLS12-381/STARK
         if ext == ".circom" and not file_has_explicit_bls_or_stark:
@@ -770,6 +1226,17 @@ def audit_bn254_directory(target_dir: Path) -> Dict[str, Any]:
                             "remediation": "Audit proving backend & on-chain verifier; avoid BN254 UltraHonk/UltraPlonk verifiers and migrate to EIP-2537 BLS12-381 or hash-based STARK.",
                         }
                     )
+
+        # 4. Wave B2.3: Unified zkVM BN254 SNARK-wrapper, dev/mock prover bypass & FRI soundness scanner
+        findings.extend(
+            scan_zkvm_stark_findings(
+                rel=rel,
+                ext=ext,
+                code=code,
+                code_no_strings=code_no_strings,
+                seen_hits=seen_hits,
+            )
+        )
 
     bn254_exposed = len(findings) > 0
     if bn254_exposed:

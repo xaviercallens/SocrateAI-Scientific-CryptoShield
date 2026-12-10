@@ -163,7 +163,7 @@ CONFIG_AUDIT_RULES: Sequence[Tuple[str, str, str, str, str, str]] = (
 
 SCANNABLE_EXTENSIONS = {
     ".py", ".go", ".ts", ".tsx", ".js", ".jsx", ".mjs", ".cjs", ".php",
-    ".rs", ".sol", ".java", ".kt", ".kts", ".cs", ".c", ".cpp", ".h",
+    ".rs", ".sol", ".cairo", ".java", ".kt", ".kts", ".cs", ".c", ".cpp", ".h",
     ".conf", ".cnf", ".cf", ".cfg", ".ini", ".ovpn", ".gitconfig", ".desc", ".rego", ".yaml", ".yml", ".json", ".toml", ".tf", ".hcl", ".nginx",
     ".env", ".sh", ".txt", ".properties", ".xml", ".pem", ".key", ".crt",
 }
@@ -2092,7 +2092,7 @@ def audit_config_directory(target_dir: Path, ignore_dirs: Optional[Sequence[str]
         public_pem_body_lines = _find_closed_public_pem_body_lines(all_lines)
         active_lines: List[Tuple[int, str]] = []
         file_ext_l = path.suffix.lower()
-        is_c_style_code = file_ext_l in {".go", ".rs", ".java", ".kt", ".kts", ".cs"}
+        is_c_style_code = file_ext_l in {".go", ".rs", ".java", ".kt", ".kts", ".cs", ".cairo"}
         c_comment_stripped_lines: Optional[List[str]] = None
         c_string_masked_lines: Optional[List[str]] = None
         if is_c_style_code:
@@ -5916,6 +5916,43 @@ def audit_config_directory(target_dir: Path, ignore_dirs: Optional[Sequence[str]
                                     matched_token="dotnet-tls-legacy-protocol",
                                 )
                             )
+
+                # Wave B2.3: Unified zkVM BN254 SNARK-Wrapper, Dev/Mock Prover Bypass & FRI Soundness Scanner
+                _zk_pname_l = path.name.lower()
+                is_zkvm_dotenv = _zk_pname_l == ".env" or _zk_pname_l.startswith(".env.")
+                is_zkvm_dockerfile = _zk_pname_l == "dockerfile" or _zk_pname_l.startswith("dockerfile.")
+                if ext_lower in {
+                    ".rs", ".sol", ".cairo", ".ts", ".tsx", ".js", ".jsx", ".mjs", ".cjs",
+                    ".go", ".py", ".yaml", ".yml", ".toml", ".json", ".env", ".sh",
+                } or is_zkvm_dotenv or is_zkvm_dockerfile:
+                    from .bn254_migration import scan_zkvm_stark_findings, strip_code_comments as _zk_strip_comments
+
+                    _zk_ext = ".env" if is_zkvm_dotenv else (".dockerfile" if is_zkvm_dockerfile else ext_lower)
+                    _zk_raw = "\n".join(all_lines)
+                    _zk_code = _zk_strip_comments(_zk_raw, ext=_zk_ext, blank_strings=False)
+                    _zk_code_no_str = _zk_strip_comments(_zk_raw, ext=_zk_ext, blank_strings=True)
+                    for _zf in scan_zkvm_stark_findings(
+                        rel=str(rel),
+                        ext=_zk_ext,
+                        code=_zk_code,
+                        code_no_strings=_zk_code_no_str,
+                    ):
+                        _zstd = (
+                            "Botrel ePrint 2026/2831 / NSA PP-26-4956 (Plan B Wave B2.3)"
+                            if _zf["rule_id"] == "zkvm-bn254-wrapper-downgrade"
+                            else "CWE-345 / zkVM Receipt & FRI Soundness Policy (Plan B Wave B2.3)"
+                        )
+                        findings.append(
+                            AuditFinding(
+                                rule_id="zkvm-stark-wrapper-or-devmode",
+                                severity=_zf["severity"],
+                                standard=_zstd,
+                                location=_zf["location"],
+                                summary=_zf["summary"],
+                                remediation=_zf["remediation"],
+                                matched_token=_zf["matched_token"],
+                            )
+                        )
 
     # REX-002: Apply audited `.cryptoshieldignore` & inline suppressions (NEVER suppressing secret/key-leak rules!)
     active_findings: List[AuditFinding] = []

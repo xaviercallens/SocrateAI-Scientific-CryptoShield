@@ -1494,13 +1494,25 @@ class TestIndustryPlanBSolution(unittest.TestCase):
         # H4: 100% coverage of all CONFIG_AUDIT_RULES + BN254 rules in _RULE_TO_WORKSTREAM
         for rule_id, *_ in CONFIG_AUDIT_RULES:
             self.assertIn(rule_id, _RULE_TO_WORKSTREAM, f"Missing rule_id in _RULE_TO_WORKSTREAM: {rule_id}")
-        for bn_rule in ("bn254-precompile-ecpairing", "bn254-precompile-ecadd-ecmul", "bn254-curve-identifier", "bn254-hardcoded-field-prime"):
+        for bn_rule in (
+            "bn254-precompile-ecpairing",
+            "bn254-precompile-ecadd-ecmul",
+            "bn254-curve-identifier",
+            "bn254-hardcoded-field-prime",
+            "zkvm-bn254-wrapper-downgrade",
+            "zkvm-dev-mode-or-weak-fri",
+            "zkvm-stark-wrapper-or-devmode",
+        ):
             self.assertIn(bn_rule, _RULE_TO_WORKSTREAM)
 
         with tempfile.TemporaryDirectory() as td:
             out = Path(td) / "plan_b"
             manifest = generate_industry_plan_b_kit(out)
-            self.assertEqual(manifest["file_count"], 64)
+            self.assertEqual(manifest["file_count"], 68)
+            self.assertTrue((out / "b2_bn254_zk/sp1_hash_stark_prover_policy.rs").is_file())
+            self.assertTrue((out / "b2_bn254_zk/risc0_stark_verifier_policy.rs").is_file())
+            self.assertTrue((out / "b2_bn254_zk/noir_barretenberg_migration_policy.yaml").is_file())
+            self.assertTrue((out / "b2_bn254_zk/cairo_stwo_stark_settlement_verifier.cairo").is_file())
             self.assertTrue((out / "b1_webpki_proxies/gcp_cloud_lb_tls13_policy.tf").is_file())
             self.assertTrue((out / "b1_webpki_proxies/azure_app_gateway_tls13_policy.tf").is_file())
             self.assertTrue((out / "b1_webpki_proxies/kong_gateway_tls13_p384.conf").is_file())
@@ -2043,7 +2055,7 @@ class TestStandardAlgorithmMatcher(unittest.TestCase):
         from socrate_crypto.industry_plan_b import _match_finding_to_standard, generate_industry_remediation_plan
 
         b2 = propose_standard_migration_matrix("B2")
-        self.assertEqual([e["canonical_name"] for e in b2], ["BN254"])
+        self.assertEqual([e["canonical_name"] for e in b2], ["BN254", "ZKVM-DEV-MODE-OR-WEAK-FRI"])
         md = standard_matrix_to_markdown(propose_standard_migration_matrix())
         self.assertIn("Epistemic", md)
         self.assertIn("NIST-P256", md)
@@ -9064,6 +9076,762 @@ class TestPlanBWaveB13CloudGatewaysDotNet(unittest.TestCase):
             plan = generate_industry_remediation_plan(root)
             diffs = {d["file"]: d["unified_diff"] for d in plan["dry_run_patch_diffs"]}
             self.assertIn('+    policy_name = "AppGwSslPolicy20220101S"', diffs.get("nextline_azure.tf", ""))
+
+
+class TestPlanBWaveB23ZkVmStarkMigration(unittest.TestCase):
+    """Plan B Wave B2.3: SP1/RISC Zero Native STARK Gates, Noir FRI Policy, Cairo Stwo Gate & Auditors."""
+
+    def test_wave_b23_templates_self_audit_and_standard_matcher(self) -> None:
+        from socrate_crypto.bn254_migration import audit_bn254_directory
+        from socrate_crypto.industry_plan_b import generate_industry_plan_b_kit
+        from socrate_crypto.standard_matcher import match_standard_algorithm
+        from socrate_crypto.tls_pki_auditor import audit_config_directory
+
+        new_files = {
+            "sp1_hash_stark_prover_policy.rs",
+            "risc0_stark_verifier_policy.rs",
+            "noir_barretenberg_migration_policy.yaml",
+            "cairo_stwo_stark_settlement_verifier.cairo",
+        }
+        with tempfile.TemporaryDirectory() as td:
+            kit_dir = Path(td) / "kit"
+            manifest = generate_industry_plan_b_kit(kit_dir)
+            self.assertGreaterEqual(manifest["file_count"], 68)
+            self.assertIn("b2-zkvm-stark", manifest["kit_version"])
+
+            b2_dir = kit_dir / "b2_bn254_zk"
+            for fn in new_files:
+                self.assertTrue((b2_dir / fn).is_file(), fn)
+
+            # 0 BN254/zkVM findings across the entire b2_bn254_zk kit and POST_QUANTUM_STARK_READY
+            bn_rep = audit_bn254_directory(b2_dir)
+            self.assertEqual(bn_rep["finding_count"], 0, bn_rep["findings"])
+            self.assertEqual(bn_rep["migration_readiness"], "POST_QUANTUM_STARK_READY")
+
+            # 0 tls_pki_auditor findings on the 4 new B2.3 pure-STARK templates
+            cfg_rep = audit_config_directory(b2_dir)
+            new_hits = [f for f in cfg_rep["findings"] if f["location"].split(":")[0] in new_files]
+            self.assertEqual(new_hits, [], new_hits)
+
+            # Cairo contract sanity invariants (2-step governance, CEI nullifier, domain tag)
+            cairo_txt = (b2_dir / "cairo_stwo_stark_settlement_verifier.cairo").read_text(encoding="utf-8")
+            self.assertIn("propose_governance", cairo_txt)
+            self.assertIn("accept_governance", cairo_txt)
+            self.assertIn("consumed_nullifiers.write(nullifier, true)", cairo_txt)
+            self.assertLess(
+                cairo_txt.index("consumed_nullifiers.write(nullifier, true)"),
+                cairo_txt.index("verifier.verify_stark_proof("),
+            )
+
+        # Standard Matcher resolves Wave B2.3 BN254 wrapper aliases to BN254 (PEER_REVIEWED, 95.4b)
+        for alias in (
+            "sp1-groth16",
+            "sp1-plonk",
+            "SP1ProofMode::Groth16",
+            "SP1Proof::Groth16",
+            "sp1_verifier::Groth16Verifier",
+            "risc0-groth16",
+            "ProverOpts::groth16",
+            "InnerReceipt::Groth16",
+            "ReceiptKind::Groth16",
+            "verify_groth16_proof_bn254",
+            "verify_ultra_keccak_honk_proof",
+            "verify_ultra_starknet_honk_proof",
+            "IGroth16VerifierBN254",
+            "bn254_pairing",
+            "garaga-bn254",
+        ):
+            m = match_standard_algorithm(alias)
+            self.assertIsNotNone(m, alias)
+            self.assertEqual(m["canonical_name"], "BN254", alias)
+            self.assertEqual(m["epistemic_tag"], "PEER_REVIEWED", alias)
+            self.assertEqual(m["plan_b_workstream"], "B2", alias)
+            self.assertEqual(m["priority"], "P0", alias)
+            self.assertIn("patches/industry_plan_b/b2_bn254_zk/sp1_hash_stark_prover_policy.rs", m["patch_kit_artifacts"])
+            self.assertIn("patches/industry_plan_b/b2_bn254_zk/risc0_stark_verifier_policy.rs", m["patch_kit_artifacts"])
+            self.assertIn("patches/industry_plan_b/b2_bn254_zk/cairo_stwo_stark_settlement_verifier.cairo", m["patch_kit_artifacts"])
+
+        # MEDIUM-4: Dev/mock & weak FRI resolve strictly to ZKVM-DEV-MODE-OR-WEAK-FRI (OFFICIAL_POLICY, 0.0 bits)
+        for dev_alias in ("risc0-dev-mode", "sp1-prover-mock", "fri-weak-security-floor", "InnerReceipt::Fake", "DevModeProver"):
+            md = match_standard_algorithm(dev_alias)
+            self.assertIsNotNone(md, dev_alias)
+            self.assertEqual(md["canonical_name"], "ZKVM-DEV-MODE-OR-WEAK-FRI", dev_alias)
+            self.assertEqual(md["epistemic_tag"], "OFFICIAL_POLICY", dev_alias)
+            self.assertEqual(md["classical_security_bits"], 0.0, dev_alias)
+            self.assertEqual(md["plan_b_workstream"], "B2", dev_alias)
+            self.assertEqual(md["priority"], "P0", dev_alias)
+
+    def test_wave_b23_rust_templates_compile_and_enforce_security_invariants(self) -> None:
+        import os as _os
+        import shutil as _shutil
+
+        rustc = _shutil.which("rustc") or str(Path.home() / ".cargo/bin/rustc")
+        if not Path(rustc).is_file():
+            self.skipTest("rustc not installed")
+
+        sp1_src = (ROOT / "patches/industry_plan_b/b2_bn254_zk/sp1_hash_stark_prover_policy.rs").read_text(encoding="utf-8")
+        r0_src = (ROOT / "patches/industry_plan_b/b2_bn254_zk/risc0_stark_verifier_policy.rs").read_text(encoding="utf-8")
+
+        harness = (
+            "#![allow(dead_code)]\n"
+            "mod sp1_gate {\n" + sp1_src + "\n}\n"
+            "mod r0_gate {\n" + r0_src + "\n}\n"
+            r"""
+fn hex_str(b: &[u8; 32]) -> String {
+    let mut s = String::with_capacity(64);
+    for x in b { s.push_str(&format!("{:02x}", x)); }
+    s
+}
+
+fn main() {
+    // 1. Exact NIST FIPS 180-4 SHA-256 test vectors
+    assert_eq!(hex_str(&sp1_gate::sha256_fips180_4(b"")), "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855");
+    assert_eq!(hex_str(&sp1_gate::sha256_fips180_4(b"abc")), "ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad");
+    assert_eq!(hex_str(&r0_gate::sha256_fips180_4(b"abc")), "ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad");
+
+    // 2. SP1 Policy Gate invariants (incl. HIGH-2 env check & MEDIUM-2 field/hash/compound/capacity)
+    let vk = [0x11u8; 32];
+    let contract = [0x22u8; 20];
+    let bad_pol = sp1_gate::Sp1StarkPolicy {
+        allowed_vkey_hashes: vec![vk],
+        allowed_fields: vec![sp1_gate::StarkField::BabyBear],
+        allowed_hash_commitments: vec![sp1_gate::FriHashCommitment::Poseidon2],
+        chain_id: 1,
+        settlement_contract: contract,
+        min_fri_conjectured_bits: 80, // weak!
+        min_fri_blowup_factor: 8,
+        min_fri_queries: 50,
+        max_tracked_nullifiers: 2,
+        forbid_mock_prover: true,
+        allow_core_stark: false,
+    };
+    assert!(sp1_gate::Sp1StarkSettlementGate::new(bad_pol).is_err());
+
+    let mut gate = sp1_gate::Sp1StarkSettlementGate::new(sp1_gate::Sp1StarkPolicy {
+        allowed_vkey_hashes: vec![vk],
+        allowed_fields: vec![sp1_gate::StarkField::BabyBear, sp1_gate::StarkField::KoalaBear],
+        allowed_hash_commitments: vec![sp1_gate::FriHashCommitment::Poseidon2, sp1_gate::FriHashCommitment::Blake3],
+        chain_id: 1,
+        settlement_contract: contract,
+        min_fri_conjectured_bits: 100,
+        min_fri_blowup_factor: 8,
+        min_fri_queries: 34,
+        max_tracked_nullifiers: 1,
+        forbid_mock_prover: true,
+        allow_core_stark: false,
+    }).unwrap();
+
+    let base_sub = sp1_gate::Sp1ProofSubmission {
+        envelope: sp1_gate::Sp1ProofEnvelope::CompressedStark,
+        field: sp1_gate::StarkField::BabyBear,
+        hash_commitment: sp1_gate::FriHashCommitment::Poseidon2,
+        vkey_hash: vk,
+        public_values_sha256: [0x33u8; 32],
+        proof_bytes_len: 4096,
+        fri_conjectured_bits: 100,
+        fri_blowup_factor: 8,
+        fri_queries: 34,
+        is_mock_prover: false,
+        domain_chain_id: 1,
+        domain_contract: contract,
+    };
+
+    if std::env::var("TEST_EXPECT_SP1_MOCK").is_ok() {
+        assert_eq!(gate.admit_and_verify(&base_sub, |_| true), Err(sp1_gate::Sp1PolicyError::MockProverActiveInEnvironment));
+        println!("RUST_ZKVM_GATES_OK");
+        return;
+    }
+
+    if std::env::var("TEST_EXPECT_ENV_DEV").is_ok() {
+        let img = [0x55u8; 32];
+        let ctrl = [0x66u8; 32];
+        let mut r0 = r0_gate::Risc0StarkGate::new(r0_gate::Risc0StarkPolicy {
+            allowed_image_ids: vec![img],
+            allowed_control_roots: vec![ctrl],
+            allowed_hash_suites: vec![r0_gate::Risc0HashSuite::Poseidon2],
+            chain_id: 1,
+            settlement_contract: contract,
+            min_fri_security_bits: 100,
+            min_fri_blowup_factor: 8,
+            min_fri_queries: 50,
+            max_tracked_receipts: 2,
+            forbid_dev_mode: true,
+            allow_composite_stark: false,
+        }).unwrap();
+        let r0_rec = r0_gate::Risc0ReceiptEnvelope {
+            kind: r0_gate::Risc0ReceiptKind::SuccinctStark,
+            hash_suite: r0_gate::Risc0HashSuite::Poseidon2,
+            image_id: img,
+            control_root: ctrl,
+            journal_sha256: [0x77u8; 32],
+            seal_len_bytes: 8192,
+            fri_security_bits: 100,
+            fri_blowup_factor: 8,
+            fri_queries: 50,
+            dev_mode_flag: false,
+            domain_chain_id: 1,
+            domain_contract: contract,
+        };
+        assert_eq!(r0.verify_receipt(&r0_rec, |_| true), Err(r0_gate::Risc0PolicyError::DevModeActiveInEnvironment));
+        println!("RUST_ZKVM_GATES_OK");
+        return;
+    }
+
+    // Reject PairingSnarkWrapper, mock prover, disallowed field/hash, core stark, weak FRI, unknown vk, domain mismatch
+    let mut s_wrap = base_sub.clone(); s_wrap.envelope = sp1_gate::Sp1ProofEnvelope::PairingSnarkWrapper;
+    assert_eq!(gate.admit_and_verify(&s_wrap, |_| true), Err(sp1_gate::Sp1PolicyError::PairingWrapperForbidden));
+
+    let mut s_mock = base_sub.clone(); s_mock.is_mock_prover = true;
+    assert_eq!(gate.admit_and_verify(&s_mock, |_| true), Err(sp1_gate::Sp1PolicyError::MockProverForbidden));
+
+    let mut s_core = base_sub.clone(); s_core.envelope = sp1_gate::Sp1ProofEnvelope::CoreStark;
+    assert_eq!(gate.admit_and_verify(&s_core, |_| true), Err(sp1_gate::Sp1PolicyError::CoreStarkNotPermitted));
+
+    let mut s_fld = base_sub.clone(); s_fld.field = sp1_gate::StarkField::Goldilocks;
+    assert_eq!(gate.admit_and_verify(&s_fld, |_| true), Err(sp1_gate::Sp1PolicyError::DisallowedField));
+
+    let mut s_hash = base_sub.clone(); s_hash.hash_commitment = sp1_gate::FriHashCommitment::Sha256;
+    assert_eq!(gate.admit_and_verify(&s_hash, |_| true), Err(sp1_gate::Sp1PolicyError::DisallowedHashCommitment));
+
+    let mut s_fri = base_sub.clone(); s_fri.fri_conjectured_bits = 99;
+    assert!(matches!(gate.admit_and_verify(&s_fri, |_| true), Err(sp1_gate::Sp1PolicyError::WeakFriSecurityBits { .. })));
+
+    let mut s_vk = base_sub.clone(); s_vk.vkey_hash = [0x99u8; 32];
+    assert_eq!(gate.admit_and_verify(&s_vk, |_| true), Err(sp1_gate::Sp1PolicyError::UnknownVerificationKey));
+
+    let mut s_dom = base_sub.clone(); s_dom.domain_chain_id = 42161;
+    assert_eq!(gate.admit_and_verify(&s_dom, |_| true), Err(sp1_gate::Sp1PolicyError::DomainMismatch));
+
+    // Failed crypto verification must NOT burn the nullifier (anti-griefing)
+    assert_eq!(gate.admit_and_verify(&base_sub, |_| false), Err(sp1_gate::Sp1PolicyError::CryptographicVerificationFailed));
+    let nullifier = gate.admit_and_verify(&base_sub, |_| true).unwrap();
+    assert_ne!(nullifier, [0u8; 32]);
+    assert_eq!(gate.admit_and_verify(&base_sub, |_| true), Err(sp1_gate::Sp1PolicyError::NullifierAlreadyConsumed));
+
+    // Bounded capacity DoS guard (max_tracked_nullifiers = 1)
+    let mut s_cap = base_sub.clone(); s_cap.public_values_sha256 = [0x44u8; 32];
+    assert_eq!(gate.admit_and_verify(&s_cap, |_| true), Err(sp1_gate::Sp1PolicyError::NullifierCapacityExceeded));
+
+    // Pause blocks everything
+    gate.set_paused(true);
+    assert_eq!(gate.admit_and_verify(&s_cap, |_| true), Err(sp1_gate::Sp1PolicyError::GatePaused));
+
+    // 3. RISC Zero Policy Gate invariants (HIGH-1 domain pinning, pause, allow_composite_stark, zero epoch malleability)
+    let img = [0x55u8; 32];
+    let ctrl = [0x66u8; 32];
+    let mut r0 = r0_gate::Risc0StarkGate::new(r0_gate::Risc0StarkPolicy {
+        allowed_image_ids: vec![img],
+        allowed_control_roots: vec![ctrl],
+        allowed_hash_suites: vec![r0_gate::Risc0HashSuite::Poseidon2],
+        chain_id: 1,
+        settlement_contract: contract,
+        min_fri_security_bits: 100,
+        min_fri_blowup_factor: 8,
+        min_fri_queries: 50,
+        max_tracked_receipts: 1,
+        forbid_dev_mode: true,
+        allow_composite_stark: false,
+    }).unwrap();
+
+    let r0_rec = r0_gate::Risc0ReceiptEnvelope {
+        kind: r0_gate::Risc0ReceiptKind::SuccinctStark,
+        hash_suite: r0_gate::Risc0HashSuite::Poseidon2,
+        image_id: img,
+        control_root: ctrl,
+        journal_sha256: [0x77u8; 32],
+        seal_len_bytes: 8192,
+        fri_security_bits: 100,
+        fri_blowup_factor: 8,
+        fri_queries: 50,
+        dev_mode_flag: false,
+        domain_chain_id: 1,
+        domain_contract: contract,
+    };
+
+    let mut r_wrap = r0_rec.clone(); r_wrap.kind = r0_gate::Risc0ReceiptKind::PairingSnarkWrapper;
+    assert_eq!(r0.verify_receipt(&r_wrap, |_| true), Err(r0_gate::Risc0PolicyError::PairingWrapperForbidden));
+
+    let mut r_comp = r0_rec.clone(); r_comp.kind = r0_gate::Risc0ReceiptKind::CompositeStark;
+    assert_eq!(r0.verify_receipt(&r_comp, |_| true), Err(r0_gate::Risc0PolicyError::CompositeStarkNotPermitted));
+
+    let mut r_hs = r0_rec.clone(); r_hs.hash_suite = r0_gate::Risc0HashSuite::Blake2b;
+    assert_eq!(r0.verify_receipt(&r_hs, |_| true), Err(r0_gate::Risc0PolicyError::DisallowedHashSuite));
+
+    let mut r_dev = r0_rec.clone(); r_dev.dev_mode_flag = true;
+    assert_eq!(r0.verify_receipt(&r_dev, |_| true), Err(r0_gate::Risc0PolicyError::DevModeReceiptForbidden));
+
+    let mut r_seal = r0_rec.clone(); r_seal.seal_len_bytes = 0;
+    assert_eq!(r0.verify_receipt(&r_seal, |_| true), Err(r0_gate::Risc0PolicyError::EmptyOrInvalidSealLength(0)));
+
+    let mut r_dom = r0_rec.clone(); r_dom.domain_chain_id = 10;
+    assert_eq!(r0.verify_receipt(&r_dom, |_| true), Err(r0_gate::Risc0PolicyError::DomainMismatch));
+
+    let mut r_ctrl = r0_rec.clone(); r_ctrl.control_root = [0x88u8; 32];
+    assert_eq!(r0.verify_receipt(&r_ctrl, |_| true), Err(r0_gate::Risc0PolicyError::UnknownControlRoot));
+
+    let rn = r0.verify_receipt(&r0_rec, |_| true).unwrap();
+    assert_ne!(rn, [0u8; 32]);
+    assert_eq!(r0.verify_receipt(&r0_rec, |_| true), Err(r0_gate::Risc0PolicyError::ReceiptAlreadyConsumed));
+
+    let mut r_cap = r0_rec.clone(); r_cap.journal_sha256 = [0x99u8; 32];
+    assert_eq!(r0.verify_receipt(&r_cap, |_| true), Err(r0_gate::Risc0PolicyError::ReceiptCapacityExceeded));
+
+    r0.set_paused(true);
+    assert_eq!(r0.verify_receipt(&r_cap, |_| true), Err(r0_gate::Risc0PolicyError::GatePaused));
+    println!("RUST_ZKVM_GATES_OK");
+}
+"""
+        )
+
+        with tempfile.TemporaryDirectory() as td:
+            src_p = Path(td) / "test_zkvm_gates.rs"
+            bin_p = Path(td) / "test_zkvm_gates"
+            src_p.write_text(harness, encoding="utf-8")
+            subprocess.run([rustc, "--edition", "2021", "-D", "warnings", str(src_p), "-o", str(bin_p)], check=True, capture_output=True, text=True)
+
+            clean_env = {k: v for k, v in _os.environ.items() if k not in {"RISC0_DEV_MODE", "SP1_PROVER", "TEST_EXPECT_ENV_DEV", "TEST_EXPECT_SP1_MOCK"}}
+            run_ok = subprocess.run([str(bin_p)], env=clean_env, check=True, capture_output=True, text=True)
+            self.assertIn("RUST_ZKVM_GATES_OK", run_ok.stdout)
+
+            # HIGH-2 & Loop 2 MEDIUM-1: RISC0_DEV_MODE="1"/"dev"/"enabled"/"off" and non-UTF8 bytes ALL fail closed!
+            for r0_val in ("1", "dev", "enabled", "off"):
+                dev_env = dict(clean_env, RISC0_DEV_MODE=r0_val, TEST_EXPECT_ENV_DEV="1")
+                run_dev = subprocess.run([str(bin_p)], env=dev_env, check=True, capture_output=True, text=True)
+                self.assertIn("RUST_ZKVM_GATES_OK", run_dev.stdout)
+            # Non-UTF8 RISC0_DEV_MODE via surrogateescape (POSIX bytes b"\xff\xfe")
+            bad_utf8_env = dict(clean_env, RISC0_DEV_MODE=_os.fsdecode(b"\xff\xfe"), TEST_EXPECT_ENV_DEV="1")
+            run_bad_utf8 = subprocess.run([str(bin_p)], env=bad_utf8_env, check=True, capture_output=True, text=True)
+            self.assertIn("RUST_ZKVM_GATES_OK", run_bad_utf8.stdout)
+
+            # HIGH-2: SP1_PROVER=mock and non-UTF8 bytes BOTH fail closed!
+            sp1_mock_env = dict(clean_env, SP1_PROVER="MOCK", TEST_EXPECT_SP1_MOCK="1")
+            run_sp1_mock = subprocess.run([str(bin_p)], env=sp1_mock_env, check=True, capture_output=True, text=True)
+            self.assertIn("RUST_ZKVM_GATES_OK", run_sp1_mock.stdout)
+            sp1_bad_env = dict(clean_env, SP1_PROVER=_os.fsdecode(b"\xff\xfe"), TEST_EXPECT_SP1_MOCK="1")
+            run_sp1_bad = subprocess.run([str(bin_p)], env=sp1_bad_env, check=True, capture_output=True, text=True)
+            self.assertIn("RUST_ZKVM_GATES_OK", run_sp1_bad.stdout)
+
+    def test_wave_b23_zkvm_auditor_rules_and_rule17_safe_diffs(self) -> None:
+        from socrate_crypto.bn254_migration import audit_bn254_directory
+        from socrate_crypto.industry_plan_b import generate_industry_remediation_plan
+        from socrate_crypto.tls_pki_auditor import audit_config_directory
+
+        with tempfile.TemporaryDirectory() as td:
+            root = Path(td)
+            # 1. Vulnerable SP1 Rust prover using .groth16() & SP1ProofMode::Plonk + comments/strings
+            (root / "sp1_prover.rs").write_text(
+                "use sp1_sdk::{ProverClient, SP1ProofMode, SP1Stdin};\n"
+                "// Comment mentioning .groth16() and SP1ProofMode::Groth16 must NOT be rewritten\n"
+                'const DOC: &str = "never call .plonk() or ProverOpts::groth16()";\n'
+                "pub fn prove() {\n"
+                "    let client = ProverClient::from_env();\n"
+                "    let _mode = SP1ProofMode::Plonk;\n"
+                "    let _proof = client.prove(&pk, &SP1Stdin::new()).groth16().run();\n"
+                "}\n",
+                encoding="utf-8",
+            )
+            # 2. Vulnerable RISC Zero Rust prover using ProverOpts::groth16() + Fake receipt + set_var
+            (root / "risc0_prover.rs").write_text(
+                "use risc0_zkvm::{ProverOpts, InnerReceipt};\n"
+                "pub fn prove_r0() {\n"
+                '    std::env::set_var("RISC0_DEV_MODE", "1");\n'
+                "    let _opts = ProverOpts::groth16();\n"
+                "    let _fake = InnerReceipt::Fake;\n"
+                "}\n",
+                encoding="utf-8",
+            )
+            # 3. Non-SP1 Rust file calling .groth16() MUST NOT be rewritten or flagged as SP1 wrapper!
+            (root / "unrelated.rs").write_text(
+                "pub fn local_helper() { let _x = builder.groth16(); }\n",
+                encoding="utf-8",
+            )
+            # 4. Vulnerable Cairo Garaga BN254 verifier
+            (root / "garaga_bridge.cairo").write_text(
+                "// Garaga BN254 pairing wrapper on Starknet\n"
+                "fn verify_l2(proof: Span<felt252>) -> bool {\n"
+                "    verify_groth16_proof_bn254(proof)\n"
+                "}\n",
+                encoding="utf-8",
+            )
+            # 5. Vulnerable .env & YAML with dev/mock mode and weak FRI floor
+            (root / ".env").write_text(
+                "# RISC0_DEV_MODE=1 comment ignored\n"
+                "RISC0_DEV_MODE=1\n"
+                "SP1_PROVER=mock\n",
+                encoding="utf-8",
+            )
+            (root / "stark_cfg.yaml").write_text(
+                "env:\n"
+                "  RISC0_DEV_MODE: true\n"
+                "fri:\n"
+                "  fri_security_bits: 80\n"
+                "  blowup_factor: 2\n"
+                "  num_queries: 16\n",
+                encoding="utf-8",
+            )
+            # 6. Clean Cairo Stwo & clean .env.prod (0 findings!)
+            (root / "clean_stwo.cairo").write_text(
+                "// Native hash-based Stwo verifier\n"
+                "fn check_stwo() -> bool { true }\n",
+                encoding="utf-8",
+            )
+            (root / ".env.prod").write_text(
+                "RISC0_DEV_MODE=0\n"
+                "SP1_PROVER=cpu\n",
+                encoding="utf-8",
+            )
+
+            bn_rep = audit_bn254_directory(root)
+            bn_by_rule = {}
+            for f in bn_rep["findings"]:
+                bn_by_rule.setdefault(f["rule_id"], []).append(f["location"])
+            self.assertIn("zkvm-bn254-wrapper-downgrade", bn_by_rule)
+            self.assertIn("zkvm-dev-mode-or-weak-fri", bn_by_rule)
+            # Verify exact line hits & zero false positives on unrelated.rs / clean_stwo.cairo / .env.prod
+            self.assertIn("sp1_prover.rs:6", bn_by_rule["zkvm-bn254-wrapper-downgrade"])
+            self.assertIn("sp1_prover.rs:7", bn_by_rule["zkvm-bn254-wrapper-downgrade"])
+            self.assertIn("risc0_prover.rs:4", bn_by_rule["zkvm-bn254-wrapper-downgrade"])
+            self.assertIn("garaga_bridge.cairo:3", bn_by_rule["zkvm-bn254-wrapper-downgrade"])
+            self.assertIn("risc0_prover.rs:3", bn_by_rule["zkvm-dev-mode-or-weak-fri"])
+            self.assertIn("risc0_prover.rs:5", bn_by_rule["zkvm-dev-mode-or-weak-fri"])
+            self.assertIn(".env:2", bn_by_rule["zkvm-dev-mode-or-weak-fri"])
+            self.assertIn(".env:3", bn_by_rule["zkvm-dev-mode-or-weak-fri"])
+            self.assertIn("stark_cfg.yaml:2", bn_by_rule["zkvm-dev-mode-or-weak-fri"])
+            self.assertIn("stark_cfg.yaml:4", bn_by_rule["zkvm-dev-mode-or-weak-fri"])
+            self.assertIn("stark_cfg.yaml:5", bn_by_rule["zkvm-dev-mode-or-weak-fri"])
+            self.assertIn("stark_cfg.yaml:6", bn_by_rule["zkvm-dev-mode-or-weak-fri"])
+            for f in bn_rep["findings"]:
+                self.assertFalse(f["location"].startswith(("unrelated.rs:", "clean_stwo.cairo:", ".env.prod:")), f)
+                self.assertNotIn(f["location"], {"sp1_prover.rs:2", "sp1_prover.rs:3", ".env:1"})
+
+            cfg_rep = audit_config_directory(root)
+            cfg_zk = [f for f in cfg_rep["findings"] if f["rule_id"] == "zkvm-stark-wrapper-or-devmode"]
+            cfg_locs = {f["location"] for f in cfg_zk}
+            for expected in (
+                "sp1_prover.rs:6", "sp1_prover.rs:7", "risc0_prover.rs:3", "risc0_prover.rs:4",
+                "risc0_prover.rs:5", "garaga_bridge.cairo:3", ".env:2", ".env:3",
+                "stark_cfg.yaml:2", "stark_cfg.yaml:4", "stark_cfg.yaml:5", "stark_cfg.yaml:6",
+            ):
+                self.assertIn(expected, cfg_locs, cfg_zk)
+            for f in cfg_zk:
+                self.assertFalse(f["location"].startswith(("unrelated.rs:", "clean_stwo.cairo:", ".env.prod:")), f)
+
+            # Rule 17 Safe Dry-Run Unified Diffs
+            plan = generate_industry_remediation_plan(root)
+            diffs = {d["file"]: d["unified_diff"] for d in plan["dry_run_patch_diffs"]}
+            self.assertIn("+    let _mode = SP1ProofMode::Compressed;", diffs.get("sp1_prover.rs", ""))
+            self.assertIn("+    let _proof = client.prove(&pk, &SP1Stdin::new()).compressed().run();", diffs.get("sp1_prover.rs", ""))
+            # Comment and string literal in sp1_prover.rs MUST NOT be mutated!
+            self.assertNotIn("-// Comment mentioning .groth16()", diffs.get("sp1_prover.rs", ""))
+            self.assertNotIn('-const DOC: &str = "never call .plonk()', diffs.get("sp1_prover.rs", ""))
+            self.assertIn("+    let _opts = ProverOpts::succinct();", diffs.get("risc0_prover.rs", ""))
+            self.assertNotIn("unrelated.rs", diffs)
+            self.assertIn("+RISC0_DEV_MODE=0", diffs.get(".env", ""))
+            self.assertIn("+SP1_PROVER=cpu", diffs.get(".env", ""))
+            self.assertIn("+  RISC0_DEV_MODE: false", diffs.get("stark_cfg.yaml", ""))
+            self.assertNotIn(".env.prod", diffs)
+
+    def test_wave_b23_redteam_loop1_regressions_h1_to_h4_m1_to_m4_l1_l2(self) -> None:
+        """Lock all 10 Wave B2.3 Red-Team Loop 1 findings (HIGH-1..4, MEDIUM-1..4, LOW-1..2)."""
+        from socrate_crypto.bn254_migration import audit_bn254_directory
+        from socrate_crypto.industry_plan_b import generate_industry_remediation_plan
+        from socrate_crypto.tls_pki_auditor import audit_config_directory
+
+        # MEDIUM-3 & LOW-2: Cairo contract governance cancel, view getters, invariant guards & event hygiene
+        cairo_txt = (ROOT / "patches/industry_plan_b/b2_bn254_zk/cairo_stwo_stark_settlement_verifier.cairo").read_text(encoding="utf-8")
+        for sym in (
+            "cancel_governance_proposal",
+            "GovernanceProposalCancelled",
+            "get_governance",
+            "get_pending_governance",
+            "get_verifier_contract",
+            "get_allowed_program_hash",
+            "get_min_proof_felts",
+            "GOV_EQUALS_VERIFIER",
+            "PROOF_FLOOR_TOO_LARGE",
+            "TOO_MANY_PUBLIC_INPUTS",
+            "ZERO_PUBLIC_INPUTS_HASH",
+            "ZERO_CHAIN_ID",
+            "ALREADY_PAUSED",
+            "NOT_PAUSED",
+            "pub public_inputs_hash: felt252",
+        ):
+            self.assertIn(sym, cairo_txt, f"Missing Cairo invariant {sym}")
+
+        with tempfile.TemporaryDirectory() as td:
+            root = Path(td)
+            # HIGH-3: Rust fail-closed security guards MUST NOT be inverted by Rule 17!
+            (root / "sp1_guard.rs").write_text(
+                "use sp1_sdk::SP1ProofMode::Groth16;\n"
+                "pub fn reject_bad(m: SP1ProofMode) -> Result<(), &'static str> {\n"
+                "    if m == SP1ProofMode::Groth16 {\n"
+                '        return Err("forbidden");\n'
+                "    }\n"
+                "    match m {\n"
+                "        SP1ProofMode::Compressed => Ok(()),\n"
+                '        SP1ProofMode::Groth16 | SP1ProofMode::Plonk => Err("forbidden"),\n'
+                "        SP1ProofMode::Core => Ok(()),\n"
+                "    }\n"
+                "}\n",
+                encoding="utf-8",
+            )
+            # HIGH-4.1 & LOW-1: Shell script, Dockerfile, Docker Compose, K8s YAML, non-standard truthy RISC0_DEV_MODE
+            (root / "deploy.sh").write_text(
+                "export RISC0_DEV_MODE=dev; echo ok\n"
+                "export SP1_PROVER=mock\n",
+                encoding="utf-8",
+            )
+            (root / "Dockerfile").write_text(
+                "FROM debian:bookworm-slim\n"
+                "ENV RISC0_DEV_MODE=enabled\n"
+                "ENV SP1_PROVER mock\n",
+                encoding="utf-8",
+            )
+            (root / "compose.yaml").write_text(
+                "services:\n"
+                "  prover:\n"
+                "    environment:\n"
+                "      - RISC0_DEV_MODE=2\n"
+                "      - SP1_PROVER=mock\n",
+                encoding="utf-8",
+            )
+            (root / "k8s_deploy.yaml").write_text(
+                "env:\n"
+                "  - name: RISC0_DEV_MODE\n"
+                '    value: "y"\n'
+                "  - name: SP1_PROVER\n"
+                '    value: "mock"\n',
+                encoding="utf-8",
+            )
+            # HIGH-4.2: Programmatic env setters across Python, Go, TS/JS, Rust
+            (root / "setters.py").write_text(
+                "import os\n"
+                'os.environ.setdefault("RISC0_DEV_MODE", "dev")\n'
+                'os.putenv("SP1_PROVER", "mock")\n',
+                encoding="utf-8",
+            )
+            (root / "setters.go").write_text(
+                'package main\nimport "os"\nfunc f() { _ = os.Setenv("RISC0_DEV_MODE", "1"); _ = os.Setenv("SP1_PROVER", "mock") }\n',
+                encoding="utf-8",
+            )
+            (root / "setters.ts").write_text(
+                'process.env["RISC0_DEV_MODE"] = "1";\n'
+                'process.env["SP1_PROVER"] = "mock";\n'
+                "process.env.RISC0_DEV_MODE = 1;\n",
+                encoding="utf-8",
+            )
+            (root / "cmd_env.rs").write_text(
+                'fn run() { std::process::Command::new("p").env("RISC0_DEV_MODE", "1").env("SP1_PROVER", "mock"); }\n',
+                encoding="utf-8",
+            )
+            # HIGH-4.3: Extra zkVM wrapper/dev APIs & Cairo Garaga variants
+            (root / "extra_wrappers.rs").write_text(
+                "use sp1_prover::CpuProver;\n"
+                "fn bad() {\n"
+                "    let _a = SP1ProofMode :: Groth16;\n"
+                "    let _b = ReceiptKind::Groth16;\n"
+                "    let _c = DevModeProver::new();\n"
+                "    let _d = MockProver::new();\n"
+                "    let _e = cfg.with_dev_mode(true);\n"
+                "    let _f = CpuProver::new().prove().plonk();\n"
+                "}\n",
+                encoding="utf-8",
+            )
+            (root / "garaga_ext.cairo").write_text(
+                "fn v() {\n"
+                "    verify_ultra_starknet_honk_proof(p);\n"
+                "    multi_pairing_check_bn254_2P_2F(p);\n"
+                "}\n",
+                encoding="utf-8",
+            )
+            # HIGH-4.4 & LOW-1: FRI negative/hex/typed-Rust/scientific/compound + single-line JSON multi-FRI
+            (root / "fri_evasion.rs").write_text(
+                "// STARK FRI prover config\n"
+                "fn cfg() {\n"
+                "    let fri_security_bits: u16 = 64u16;\n"
+                "    let fri_blowup_factor: u16 = 6_u16;\n"
+                "    let fri_queries: usize = 0x10;\n"
+                "}\n",
+                encoding="utf-8",
+            )
+            (root / "fri_compound.yaml").write_text(
+                "stark:\n"
+                "  blowup_factor: 4\n"
+                "  num_queries: 28\n",
+                encoding="utf-8",
+            )
+            (root / "fri_oneline.json").write_text(
+                '{"fri_security_bits": -1, "fri_queries": 1e1}\n',
+                encoding="utf-8",
+            )
+            # MEDIUM-1: Zero false positives on safe Rust/Python error strings, non-ZK db_bench.yaml, & Python docstrings!
+            (root / "safe_err.rs").write_text(
+                'pub const ERR: &str = "SECURITY ERROR: refusing RISC0_DEV_MODE=1 or SP1_PROVER=mock";\n'
+                'pub const RAW: &str = r#"RISC0_DEV_MODE=1"#;\n',
+                encoding="utf-8",
+            )
+            (root / "db_bench.yaml").write_text(
+                "database:\n"
+                "  num_queries: 10\n"
+                "  min_queries: 5\n",
+                encoding="utf-8",
+            )
+            (root / "fp_docs.py").write_text(
+                '"""Security doc: never call ProverOpts::groth16(), InnerReceipt::Fake, or set RISC0_DEV_MODE=1."""\n'
+                'MSG = "Rejecting SP1_PROVER=mock in production"\n',
+                encoding="utf-8",
+            )
+
+            bn_rep = audit_bn254_directory(root)
+            cfg_rep = audit_config_directory(root)
+            bn_locs = {f["location"] for f in bn_rep["findings"]}
+            cfg_zk = [f for f in cfg_rep["findings"] if f["rule_id"] == "zkvm-stark-wrapper-or-devmode"]
+            cfg_locs = {f["location"] for f in cfg_zk}
+
+            # Verify every HIGH-4 bypass is caught in BOTH auditors!
+            for expected in (
+                "deploy.sh:1", "deploy.sh:2",
+                "Dockerfile:2", "Dockerfile:3",
+                "compose.yaml:4", "compose.yaml:5",
+                "k8s_deploy.yaml:2", "k8s_deploy.yaml:4",
+                "setters.py:2", "setters.py:3",
+                "setters.go:3",
+                "setters.ts:1", "setters.ts:2", "setters.ts:3",
+                "cmd_env.rs:1",
+                "extra_wrappers.rs:3", "extra_wrappers.rs:4", "extra_wrappers.rs:5",
+                "extra_wrappers.rs:6", "extra_wrappers.rs:7", "extra_wrappers.rs:8",
+                "garaga_ext.cairo:2", "garaga_ext.cairo:3",
+                "fri_evasion.rs:3", "fri_evasion.rs:4", "fri_evasion.rs:5",
+                "fri_compound.yaml:3",
+                "fri_oneline.json:1",
+            ):
+                self.assertIn(expected, bn_locs, f"bn254_migration missed {expected}: {sorted(bn_locs)}")
+                self.assertIn(expected, cfg_locs, f"tls_pki_auditor missed {expected}: {sorted(cfg_locs)}")
+
+            # LOW-1: Both weak FRI params on single-line JSON reported in BOTH auditors
+            bn_oneline = [f for f in bn_rep["findings"] if f["location"] == "fri_oneline.json:1"]
+            cfg_oneline = [f for f in cfg_zk if f["location"] == "fri_oneline.json:1"]
+            self.assertEqual(len(bn_oneline), 2, bn_oneline)
+            self.assertEqual(len(cfg_oneline), 2, cfg_oneline)
+
+            # MEDIUM-1: ZERO false positives on safe_err.rs, db_bench.yaml, fp_docs.py in BOTH auditors!
+            for fp_file in ("safe_err.rs:", "db_bench.yaml:", "fp_docs.py:"):
+                self.assertFalse(any(loc.startswith(fp_file) for loc in bn_locs), f"FP in bn254_migration: {bn_locs}")
+                self.assertFalse(any(loc.startswith(fp_file) for loc in cfg_locs), f"FP in tls_pki_auditor: {cfg_locs}")
+
+            # HIGH-3 & LOW-1: Rule 17 preserves sp1_guard.rs untouched while rewriting Dockerfile/deploy.sh/compose.yaml!
+            plan = generate_industry_remediation_plan(root)
+            diffs = {d["file"]: d["unified_diff"] for d in plan["dry_run_patch_diffs"]}
+            self.assertNotIn("sp1_guard.rs", diffs, f"Rule 17 corrupted guard file: {diffs.get('sp1_guard.rs')}")
+            self.assertIn("+export RISC0_DEV_MODE=0; echo ok", diffs.get("deploy.sh", ""))
+            self.assertIn("+export SP1_PROVER=cpu", diffs.get("deploy.sh", ""))
+            self.assertIn("+ENV RISC0_DEV_MODE=0", diffs.get("Dockerfile", ""))
+            self.assertIn("+ENV SP1_PROVER cpu", diffs.get("Dockerfile", ""))
+            self.assertIn("+      - RISC0_DEV_MODE=0", diffs.get("compose.yaml", ""))
+            self.assertIn("+      - SP1_PROVER=cpu", diffs.get("compose.yaml", ""))
+
+    def test_wave_b23_redteam_loop2_regressions_h1_h2_m1_to_m3_l1(self) -> None:
+        """Lock all 6 Wave B2.3 Red-Team Loop 2 findings (HIGH-1..2, MEDIUM-1..3, LOW-1)."""
+        from socrate_crypto.bn254_migration import audit_bn254_directory
+        from socrate_crypto.industry_plan_b import generate_industry_remediation_plan
+        from socrate_crypto.tls_pki_auditor import audit_config_directory
+
+        with tempfile.TemporaryDirectory() as td:
+            root = Path(td)
+            # HIGH-1: Large scientific FRI literal (`1e500`) MUST NOT crash any auditor with OverflowError!
+            (root / "fri_inf.yaml").write_text("stark:\n  blowup_factor: 1e500\n", encoding="utf-8")
+
+            # HIGH-2: Clean K8s YAML (`value: "0"`), empty `.env`, and clean shell `unset` MUST yield 0 FPs!
+            (root / "clean_k8s.yaml").write_text(
+                "env:\n"
+                "  - name: RISC0_DEV_MODE\n"
+                '    value: "0"\n',
+                encoding="utf-8",
+            )
+            (root / ".env.empty").write_text(
+                "RISC0_DEV_MODE=\n"
+                "APP_PORT=8080\n",
+                encoding="utf-8",
+            )
+            (root / "clean_unset.sh").write_text(
+                "unset RISC0_DEV_MODE && echo RISC0_DEV_MODE is disabled\n",
+                encoding="utf-8",
+            )
+
+            # MEDIUM-1: `RISC0_DEV_MODE=off` MUST be flagged CRITICAL & rewritten to `0` (real risc0-zkvm activates dev mode on "off"!)
+            (root / ".env.off_trap").write_text("RISC0_DEV_MODE=off\n", encoding="utf-8")
+
+            # MEDIUM-2: Python docstring setter FP = 0, JS `undefined` FP = 0, `from os import environ, putenv` = CAUGHT!
+            (root / "py_doc_fp.py").write_text(
+                '"""Never call os.putenv("RISC0_DEV_MODE", "1") or std::env::set_var("SP1_PROVER", "mock")."""\n',
+                encoding="utf-8",
+            )
+            (root / "js_undef_fp.ts").write_text(
+                "process.env.RISC0_DEV_MODE = undefined;\n",
+                encoding="utf-8",
+            )
+            (root / "py_from_os_bypass.py").write_text(
+                "from os import environ, putenv\n"
+                'environ["RISC0_DEV_MODE"] = "1"\n'
+                'environ.setdefault("SP1_PROVER", "mock")\n'
+                'putenv("RISC0_DEV_MODE", "1")\n',
+                encoding="utf-8",
+            )
+
+            # MEDIUM-3: Multiline Rust `match` arms and denylist arrays MUST NOT be rewritten by Rule 17!
+            (root / "multiline_guard.rs").write_text(
+                "pub fn check(m: SP1ProofMode) -> Result<(), &'static str> {\n"
+                "    match m {\n"
+                "        SP1ProofMode::Groth16\n"
+                '        | SP1ProofMode::Plonk => Err("forbidden"),\n'
+                "        SP1ProofMode::Compressed => Ok(()),\n"
+                "    }\n"
+                "}\n"
+                "const FORBIDDEN: [SP1ProofMode; 2] = [SP1ProofMode::Groth16, SP1ProofMode::Plonk];\n",
+                encoding="utf-8",
+            )
+
+            # LOW-1: Quoted Docker Compose list items `- "RISC0_DEV_MODE=1"` / `- "SP1_PROVER=mock"` MUST be rewritten!
+            (root / "compose_quoted.yaml").write_text(
+                "services:\n"
+                "  prover:\n"
+                "    environment:\n"
+                '      - "RISC0_DEV_MODE=1"\n'
+                '      - "SP1_PROVER=mock"\n',
+                encoding="utf-8",
+            )
+
+            bn_rep = audit_bn254_directory(root)
+            cfg_rep = audit_config_directory(root)
+            bn_locs = {f["location"] for f in bn_rep["findings"]}
+            cfg_zk = [f for f in cfg_rep["findings"] if f["rule_id"] == "zkvm-stark-wrapper-or-devmode"]
+            cfg_locs = {f["location"] for f in cfg_zk}
+
+            # Zero FPs on clean files (HIGH-1, HIGH-2, MEDIUM-2)
+            for clean_f in ("fri_inf.yaml:", "clean_k8s.yaml:", ".env.empty:", "clean_unset.sh:", "py_doc_fp.py:", "js_undef_fp.ts:"):
+                self.assertFalse(any(loc.startswith(clean_f) for loc in bn_locs), f"FP in bn254: {bn_locs}")
+                self.assertFalse(any(loc.startswith(clean_f) for loc in cfg_locs), f"FP in tls_pki: {cfg_locs}")
+
+            # Must-catch (MEDIUM-1, MEDIUM-2, LOW-1) in BOTH auditors
+            for must_hit in (
+                ".env.off_trap:1",
+                "py_from_os_bypass.py:2",
+                "py_from_os_bypass.py:3",
+                "py_from_os_bypass.py:4",
+                "compose_quoted.yaml:4",
+                "compose_quoted.yaml:5",
+            ):
+                self.assertIn(must_hit, bn_locs, f"bn254 missed {must_hit}: {sorted(bn_locs)}")
+                self.assertIn(must_hit, cfg_locs, f"tls_pki missed {must_hit}: {sorted(cfg_locs)}")
+
+            # Rule 17 verification (MEDIUM-1, MEDIUM-3, LOW-1, HIGH-2)
+            plan = generate_industry_remediation_plan(root)
+            diffs = {d["file"]: d["unified_diff"] for d in plan["dry_run_patch_diffs"]}
+            self.assertNotIn("multiline_guard.rs", diffs, diffs.get("multiline_guard.rs"))
+            self.assertNotIn("clean_unset.sh", diffs, diffs.get("clean_unset.sh"))
+            self.assertIn("+RISC0_DEV_MODE=0", diffs.get(".env.off_trap", ""))
+            self.assertIn('+      - "RISC0_DEV_MODE=0"', diffs.get("compose_quoted.yaml", ""))
+            self.assertIn('+      - "SP1_PROVER=cpu"', diffs.get("compose_quoted.yaml", ""))
 
 
 class TestSkillSelftests(unittest.TestCase):

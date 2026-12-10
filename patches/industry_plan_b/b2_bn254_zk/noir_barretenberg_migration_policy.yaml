@@ -1,0 +1,75 @@
+# Plan B [P0.2 / Wave B2.3] — Noir / Barretenberg & zkVM Pairing-Exit Policy (Hash-Based STARK / FRI Target)
+# Addresses Botrel ePrint 2026/2831 (PEER_REVIEWED: 254-bit pairing STNFS 2^95.4 vs 381-bit pairing 2^120.4)
+# and NSA PP-26-4956 (OFFICIAL_POLICY: Dec 2, 2026 pairing-curve warning).
+#
+# Prevents two critical L2/rollup traps:
+#   1) Leaving Noir/Barretenberg circuits on default 254-bit KZG/UltraHonk Solidity verifiers.
+#   2) Wrapping SP1/RISC Zero STARK proofs inside a 254-bit Groth16/PLONK verifier or enabling dev/mock mode.
+
+apiVersion: zksecurity.socrateai.io/v1alpha1
+kind: ZkVmStarkMigrationPolicy
+metadata:
+  name: planb-b2-zkvm-and-noir-stark-exit
+  labels:
+    workstream: B2
+    priority: P0
+    wave: B2.3
+spec:
+  epistemic_basis:
+    stnfs_complexity: "PEER_REVIEWED (Botrel ePrint 2026/2831)"
+    pairing_advisory: "OFFICIAL_POLICY (NSA PP-26-4956 Dec 2, 2026)"
+    evm_precompiles: "OFFICIAL_POLICY (Ethereum Pectra EIP-2537 0x0b..0x11)"
+
+  prohibited_patterns:
+    forbid_254bit_pairing_precompiles: true
+    forbid_pairing_snark_wrappers_around_starks: true
+    forbid_dev_mode_and_mock_provers: true
+    forbid_unbounded_outflow_on_legacy_verifiers: true
+    blocked_env_overrides:
+      RISC0_DEV_MODE: "0"
+      SP1_PROVER: "cpu"
+
+  fri_stark_security_floor:
+    min_conjectured_bits: 100
+    min_provable_bits: 100
+    min_blowup_factor: 8
+    min_log_blowup: 3
+    min_queries: 50
+    pairing_assumption: false
+    allowed_fields:
+      - "Goldilocks"
+      - "BabyBear"
+      - "KoalaBear"
+      - "Mersenne31"
+    allowed_hash_commitments:
+      - "poseidon2"
+      - "blake3"
+      - "sha256"
+      - "blake2s"
+
+  stack_migration_paths:
+    sp1_zkvm:
+      required_proof_mode: "CompressedStark"
+      # Reference Rust gate: patches/industry_plan_b/b2_bn254_zk/sp1_hash_stark_prover_policy.rs
+      reference_gate: "Sp1StarkSettlementGate"
+      # On-chain adapter: patches/industry_plan_b/b2_bn254_zk/StarkBridgeSettlementAdapter.sol
+      on_chain_adapter: "StarkBridgeSettlementAdapter"
+    risc0_zkvm:
+      required_receipt_kind: "SuccinctStark"
+      require_control_root_pinning: true
+      # Reference Rust gate: patches/industry_plan_b/b2_bn254_zk/risc0_stark_verifier_policy.rs
+      reference_gate: "Risc0StarkGate"
+    cairo_starknet_stwo:
+      required_verifier_family: "CircleSTARK_Stwo_HashBased"
+      forbid_garaga_254bit_pairing_verifier: true
+      # Reference Cairo contract: patches/industry_plan_b/b2_bn254_zk/cairo_stwo_stark_settlement_verifier.cairo
+      reference_contract: "CairoStwoStarkSettlementGate"
+    noir_circuits:
+      day1_containment: "Wrap existing L1 settlement with 25-bucket rolling timelock (max 5% TVL / 24h)"
+      stage_1_interim_bridge: "381-bit pairing precompiles (EIP-2537 0x0b..0x11) with full Fp/Fr + subgroup checks"
+      stage_2_permanent_exit: "Re-target proof generation to hash-based FRI/STARK (Plonky3 / Stwo / SP1 / RISC0)"
+
+  ci_enforcement:
+    command: "socrate-crypto industry-plan --dir ."
+    max_critical_findings: 0
+    require_stark_or_eip2537_readiness: true

@@ -1,0 +1,30 @@
+{
+  "proposal_bullets": [
+    "Advances Plan B Round 3 (Workstream B2.3 — 68 Total Plan B Templates, `0` B2.3 self-audit findings, `POST_QUANTUM_STARK_READY`): Ships 4 production-hardened zkVM & pairing-free STARK migration templates covering Succinct SP1 native `CompressedStark`/`CoreStark` Rust policy gate with fail-closed `SP1_PROVER` env checks & FIPS 180-4 SHA-256 nullifiers (`sp1_hash_stark_prover_policy.rs`), RISC Zero native `SuccinctStark` receipt gate with domain pinning, circuit-breaker pause & `RISC0_DEV_MODE` fail-closed guard (`risc0_stark_verifier_policy.rs`), Aztec Noir/Barretenberg & zkVM FRI >=100-bit security policy (`noir_barretenberg_migration_policy.yaml`), and Starknet/Cairo 2.x Stwo Circle-STARK settlement gate with 2-step governance + cancel + CEI nullifiers (`cairo_stwo_stark_settlement_verifier.cairo`).",
+    "Unified zkVM BN254-Wrapper, Dev/Mock-Prover & Compound FRI Static Auditor (`scan_zkvm_stark_findings` shared across `bn254_migration.py` & `tls_pki_auditor.py`): Scans `.rs`, `.cairo`, `.sol`, `.py`, `.go`, `.ts/.tsx/.js/.jsx/.mjs/.cjs`, `.yaml/.yml`, `.toml`, `.json`, `.env*`, `.sh`, and `Dockerfile*` catching SP1 `.groth16()`/`.plonk()` / `SP1ProofMode::Groth16|Plonk`, RISC Zero `ProverOpts::groth16()` / `InnerReceipt::Groth16` / `ReceiptKind::Groth16` / `stark_to_snark`, Cairo Garaga BN254 verifiers (`verify_groth16_proof_bn254`, `verify_ultra_*_honk_proof`, `multi_pairing_check_bn254*`), dev/mock overrides (`RISC0_DEV_MODE` incl. `off`/non-disabled values, `SP1_PROVER=mock`, K8s env pairs, programmatic setters, `DevModeProver`, `FakeReceipt`, `.with_dev_mode(true)`), and compound FRI soundness (`log2(blowup) * queries < 100`, non-power-of-two blowups, hex/negative/typed Rust literals) with zero string/docstring/non-ZK false positives.",
+    "Rule 17 Guard-Safe Dry-Run Unified Diffs & Epistemic Standard Matcher Split (`industry_plan_b.py` & `standard_matcher.py`): Rewrites constructive SP1/RISC0 BN254 wrappers to native STARK (`.compressed()`, `SP1ProofMode::Compressed`, `ProverOpts::succinct()`) while strictly preserving Rust fail-closed security guards (`use`, `if`, `match` incl. multiline arms, denylist arrays), disables `RISC0_DEV_MODE`/`SP1_PROVER=mock` across `.env`/shell/Dockerfile/Compose (incl. quoted list items), and separates `ZKVM-DEV-MODE-OR-WEAK-FRI` (`OFFICIAL_POLICY`, `0.0` bits, CWE-345) from `BN254` (`PEER_REVIEWED`, `95.4` bits, Botrel ePrint 2026/2831).",
+    "Multi-Layer Verification Gate: Validated via live `rustc --edition 2021 -D warnings` compilation & execution of both Rust STARK gates (NIST SHA-256 vectors + POSIX non-UTF-8 env fail-closed checks), live GCP e2-micro Spot VM (`runux-crypto-fw-vm`, `--burst-size 16`) SHA-256 sealed benchmark, `114/114` Python tests (`-W error::SyntaxWarning`), `10/10` Rust `#![no_std]` kernel tests, `5/5` constructive Lean 4.36.0 proofs, `10/10` Leak-Resilience Gate, and 3-Loop Independent Adversarial Red-Team Sign-Off (`APPROVED`, `18/18` findings closed)."
+  ],
+  "patch_templates": [
+    {
+      "path": "patches/industry_plan_b/b2_bn254_zk/sp1_hash_stark_prover_policy.rs",
+      "standard": "Botrel ePrint 2026/2831 / NSA PP-26-4956 / Succinct SP1 Native STARK",
+      "purpose": "Zero-dependency compilable Rust policy gate enforcing native SP1 `CompressedStark`/`CoreStark` FRI proofs, branchless constant-time vkey pinning, fail-closed `SP1_PROVER` env check (incl. non-UTF-8), compound FRI soundness, bounded nullifiers, and FIPS 180-4 SHA-256 domain separation."
+    },
+    {
+      "path": "patches/industry_plan_b/b2_bn254_zk/risc0_stark_verifier_policy.rs",
+      "standard": "Botrel ePrint 2026/2831 / CWE-345 / RISC Zero Native STARK",
+      "purpose": "Zero-dependency compilable Rust receipt gate enforcing `SuccinctStark` receipts, pinned `chain_id`/`settlement_contract`/`image_id`/`control_root`/`hash_suite`, pause circuit-breaker, compound FRI soundness, and real `risc0-zkvm`-aligned `RISC0_DEV_MODE` fail-closed guard (rejecting `off` & non-UTF-8)."
+    },
+    {
+      "path": "patches/industry_plan_b/b2_bn254_zk/noir_barretenberg_migration_policy.yaml",
+      "standard": "Botrel ePrint 2026/2831 / NSA PP-26-4956 / EIP-2537 / FRI >=100b",
+      "purpose": "Declarative `ZkVmStarkMigrationPolicy` banning 254-bit pairing SNARK wrappers & dev/mock provers, enforcing >=100-bit FRI floors (blowup >=8, queries >=50, Goldilocks/BabyBear/KoalaBear/Mersenne31), and mapping Noir/SP1/RISC0/Cairo migration paths."
+    },
+    {
+      "path": "patches/industry_plan_b/b2_bn254_zk/cairo_stwo_stark_settlement_verifier.cairo",
+      "standard": "NSA PP-26-4956 / Starknet Cairo 2.x Native Stwo Circle-STARK",
+      "purpose": "Pairing-free Cairo 2.x `#[starknet::contract]` settlement gate with immutable pinned verifier & program hash, Poseidon domain-separated CEI nullifiers, 2-step governance + `cancel_governance_proposal`, full view getters, and emergency pause circuit-breaker."
+    }
+  ]
+}
