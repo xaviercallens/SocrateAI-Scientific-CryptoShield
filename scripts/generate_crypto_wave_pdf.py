@@ -293,6 +293,7 @@ def build_wave_report_html(
     planb14 = local_b.get("plan_b_wave_b1_4_edge_certmgr_gateway_etcd")
     planb24 = local_b.get("plan_b_wave_b2_4_zk_rollup_kzg_fiat_shamir")
     planb34 = local_b.get("plan_b_wave_b3_4_ztna_consul_calico_nebula")
+    planb44 = local_b.get("plan_b_wave_b4_4_oidc_keycloak_dex_argocd_flux")
     rust_t = local_b.get("rust_runux_crypto_fw_tests", {})
 
     b2_bench_row = ""
@@ -547,6 +548,17 @@ def build_wave_report_html(
             f"      <td>{_esc(planb34.get('p95_ms', 0))} ms</td>\n"
             f"      <td>{_esc(planb34.get('p99_ms', 0))} ms</td>\n"
             f"      <td>{_esc(planb34.get('total_findings', 0))} findings, {_esc(planb34.get('dry_run_patch_diffs_count', 0))} dry-run diffs</td>\n"
+            "    </tr>\n"
+        )
+    if isinstance(planb44, dict):
+        b2_bench_row += (
+            "    <tr>\n"
+            "      <td><strong>Plan B B4.4 Keycloak, Dex, Argo CD &amp; Flux CD</strong></td>\n"
+            "      <td>Keycloak OIDC ES384 + Dex TLS 1.3 + Argo CD GitOps Signatures + Flux OCI Verify + Rule 25 diffs</td>\n"
+            f"      <td>{_esc(planb44.get('p50_ms', 0))} ms</td>\n"
+            f"      <td>{_esc(planb44.get('p95_ms', 0))} ms</td>\n"
+            f"      <td>{_esc(planb44.get('p99_ms', 0))} ms</td>\n"
+            f"      <td>{_esc(planb44.get('total_findings', 0))} findings, {_esc(planb44.get('dry_run_patch_diffs_count', 0))} dry-run diffs</td>\n"
             "    </tr>\n"
         )
 

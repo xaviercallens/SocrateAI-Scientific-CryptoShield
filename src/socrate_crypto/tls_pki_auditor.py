@@ -1684,6 +1684,8 @@ def iter_yaml_key_path_events(active_lines: Sequence[Tuple[int, str]]) -> List[T
             return
         inner = raw_map[1:-1].strip()
         if not inner:
+            # RT-B44-L2-C2: Preserve empty `{}` flow-map values so fail-closed auditors catch `server.insecure: {}` / `insecure: {}`!
+            events.append((lineno, base_path, "{}", False))
             return
         for pair in _split_top_level_commas(inner):
             # Split on first unquoted `:`
@@ -1709,6 +1711,62 @@ def iter_yaml_key_path_events(active_lines: Sequence[Tuple[int, str]]) -> List[T
             _emit_flow_value(lineno, full_p, fv, depth + 1)
 
     flow_stack: List[Tuple[int, Tuple[str, ...]]] = []
+    flow_list_path: Optional[Tuple[str, ...]] = None
+    flow_list_depth = 0
+    flow_list_obj_depth = 0
+
+    def _bracket_delta_unquoted(raw_s: str) -> int:
+        d_b = 0
+        in_sq = False
+        in_dq = False
+        esc_q = False
+        for ch_q in raw_s:
+            if esc_q:
+                esc_q = False
+                continue
+            if ch_q == "\\" and (in_sq or in_dq):
+                esc_q = True
+                continue
+            if ch_q == "'" and not in_dq:
+                in_sq = not in_sq
+            elif ch_q == '"' and not in_sq:
+                in_dq = not in_dq
+            elif not in_sq and not in_dq:
+                if ch_q == "[":
+                    d_b += 1
+                elif ch_q == "]":
+                    d_b -= 1
+        return d_b
+
+    def _brace_delta_unquoted(raw_s: str) -> int:
+        d_c = 0
+        in_sq = False
+        in_dq = False
+        esc_q = False
+        for ch_q in raw_s:
+            if esc_q:
+                esc_q = False
+                continue
+            if ch_q == "\\" and (in_sq or in_dq):
+                esc_q = True
+                continue
+            if ch_q == "'" and not in_dq:
+                in_sq = not in_sq
+            elif ch_q == '"' and not in_sq:
+                in_dq = not in_dq
+            elif not in_sq and not in_dq:
+                if ch_q == "{":
+                    d_c += 1
+                elif ch_q == "}":
+                    d_c -= 1
+        return d_c
+
+    def _pop_flow_frames(n_close: int) -> None:
+        for _ in range(max(0, n_close)):
+            if flow_stack:
+                f_ind, _ = flow_stack.pop()
+                while stack and stack[-1][0] >= f_ind:
+                    stack.pop()
 
     def _strip_flow_trailing_punct(raw_v: str) -> Tuple[str, int]:
         """Strip trailing `,` and unmatched `}` outside quotes in multiline YAML flow-maps."""
@@ -1754,6 +1812,72 @@ def iter_yaml_key_path_events(active_lines: Sequence[Tuple[int, str]]) -> List[T
         if stripped in ("---", "..."):
             stack.clear()
             flow_stack.clear()
+            flow_list_path = None
+            flow_list_depth = 0
+            flow_list_obj_depth = 0
+            continue
+        # Handle multiline YAML flow-list (`key: [\n  "a",\n  { k: v }\n]`) & `]}` outer flow-map closes (RT-B44-H6, L2-H1, L2-H2)
+        if flow_list_path is not None:
+            b_delta = _bracket_delta_unquoted(stripped)
+            c_delta = _brace_delta_unquoted(stripped)
+            if re.fullmatch(r"[\]\},\s]+", stripped):
+                # Consume `}` against nested flow-list objects first, then pop enclosing `flow_stack` frames (e.g., `]}`)!
+                n_rbrace = max(0, -c_delta)
+                if flow_list_obj_depth > 0:
+                    used_for_obj = min(flow_list_obj_depth, n_rbrace)
+                    flow_list_obj_depth -= used_for_obj
+                    n_rbrace -= used_for_obj
+                flow_list_depth += b_delta
+                if flow_list_depth <= 0:
+                    flow_list_path = None
+                    flow_list_depth = 0
+                    flow_list_obj_depth = 0
+                    if n_rbrace > 0:
+                        _pop_flow_frames(n_rbrace)
+                continue
+            # Check if inside (or opening) a multiline `{ ... }` object inside the flow-list (RT-B44-L2-H2)
+            if flow_list_obj_depth > 0 or (stripped.startswith("{") and c_delta > 0):
+                outer_closes = 0
+                if c_delta < 0:
+                    n_rb = -c_delta
+                    used_o = min(flow_list_obj_depth, n_rb)
+                    flow_list_obj_depth -= used_o
+                    outer_closes = n_rb - used_o
+                else:
+                    flow_list_obj_depth += c_delta
+                inner_obj = stripped
+                if inner_obj.startswith("{"):
+                    inner_obj = inner_obj[1:].strip()
+                inner_obj = inner_obj.rstrip(", ").rstrip("]").rstrip(", ").rstrip("}").rstrip(", ").strip()
+                if inner_obj and ":" in inner_obj:
+                    _emit_flow_map(lineno, flow_list_path, "{" + inner_obj + "}")
+                flow_list_depth += b_delta
+                if flow_list_depth <= 0:
+                    flow_list_path = None
+                    flow_list_depth = 0
+                    flow_list_obj_depth = 0
+                    if outer_closes > 0:
+                        _pop_flow_frames(outer_closes)
+                continue
+            body_fl = stripped
+            outer_rbraces = max(0, -c_delta) if b_delta < 0 else 0
+            if b_delta < 0:
+                body_fl = re.sub(r"[\]\},\s]+$", "", body_fl).strip()
+            for elem_fl in _split_top_level_commas(body_fl):
+                es_fl = elem_fl.strip().rstrip(",").strip()
+                if not es_fl:
+                    continue
+                if es_fl.startswith("{") and es_fl.endswith("}"):
+                    _emit_flow_map(lineno, flow_list_path, es_fl)
+                else:
+                    events.append((lineno, flow_list_path, es_fl, True))
+            flow_list_depth += b_delta
+            if flow_list_depth <= 0:
+                flow_list_path = None
+                flow_list_depth = 0
+                flow_list_obj_depth = 0
+                if outer_rbraces > 0:
+                    _pop_flow_frames(outer_rbraces)
             continue
         # Handle pure closing `}` / `},` lines for multiline YAML flow-maps (RT-B34-L2-M3)
         if flow_stack and re.fullmatch(r"[\}\],\s]+", stripped):
@@ -1832,6 +1956,21 @@ def iter_yaml_key_path_events(active_lines: Sequence[Tuple[int, str]]) -> List[T
             rem_f = val[1:].strip().rstrip(",").strip()
             if rem_f:
                 _emit_flow_map(lineno, base_path, "{" + rem_f + "}")
+            continue
+        # Multiline flow-list open (`sourceRepos: [` or `responseTypes: [ "code",`) (RT-B44-H6)
+        if val.startswith("[") and _bracket_delta_unquoted(val) > 0:
+            flow_list_path = base_path
+            flow_list_depth = _bracket_delta_unquoted(val)
+            rem_l = val[1:].strip()
+            if rem_l:
+                for elem_fl in _split_top_level_commas(rem_l):
+                    es_fl = elem_fl.strip().rstrip(",").strip()
+                    if not es_fl:
+                        continue
+                    if es_fl.startswith("{") and es_fl.endswith("}"):
+                        _emit_flow_map(lineno, flow_list_path, es_fl)
+                    else:
+                        events.append((lineno, flow_list_path, es_fl, True))
             continue
         n_closed = 0
         if flow_stack:
@@ -10584,7 +10723,1093 @@ def audit_config_directory(target_dir: Path, ignore_dirs: Optional[Sequence[str]
                                 )
                             )
 
-    # REX-002, RT-B33-08, RT-B53-05, RT-B63-H4, Wave B1.4, Wave B2.4 & Wave B3.4 (RT-B34-M2): Non-suppressible CRITICAL tokens!
+            # ------------------------------------------------------------------
+            # Plan B Round 4 — Wave B4.4: Keycloak OIDC ES384, CNCF Dex OIDC,
+            # CNCF Argo CD GitOps Signature Policy & CNCF Flux CD OCI Verify
+            # ------------------------------------------------------------------
+            if path.suffix.lower() == ".json":
+                _KC_APPROVED_ALGS = frozenset({"ES384", "ES512", "PS384", "PS512", "RS384", "RS512"})
+                _KC_LOOPBACK_URI_RE = re.compile(
+                    r"^http://(?:127\.0\.0\.1|localhost|\[::1\])(?::\d+)?(?:/|$)",
+                    re.IGNORECASE,
+                )
+                _KC_SENSITIVE_KEYS = frozenset({
+                    "sslrequired",
+                    "defaultsignaturealgorithm",
+                    "accesstokenlifespan",
+                    "revokerefreshtoken",
+                    "refreshtokenmaxreuse",
+                    "implicitflowenabled",
+                    "directaccessgrantsenabled",
+                    "pkce.code.challenge.method",
+                    "access.token.lifespan",
+                    "id.token.signed.response.alg",
+                    "access.token.signed.response.alg",
+                    "user.info.response.signature.alg",
+                    "userinfo.signed.response.alg",
+                    "redirecturis",
+                    "publicclient",
+                    "clients",
+                    "attributes",
+                    "standardflowenabled",
+                })
+                _KC_RAW_MARKER = bool(
+                    re.search(r'"realm"\s*:', text, re.IGNORECASE)
+                    and re.search(
+                        r'"(?:sslRequired|defaultSignatureAlgorithm|accessTokenLifespan|revokeRefreshToken|implicitFlowEnabled|directAccessGrantsEnabled|pkce\.code\.challenge\.method|clients|bruteForceProtected|identityProviders)"\s*:',
+                        text,
+                        re.IGNORECASE,
+                    )
+                )
+                if _KC_RAW_MARKER:
+                    class _KcJsonObj(list):
+                        """Sentinel pair-list distinguishing JSON objects `{}` from JSON arrays `[]` (RT-B44-C2/C3)."""
+
+                    try:
+                        kc_raw = json.loads(text, object_pairs_hook=_KcJsonObj)
+                    except json.JSONDecodeError as kc_exc:
+                        kc_raw = None
+                        findings.append(
+                            AuditFinding(
+                                rule_id="idp-gitops-signing-policy-weak",
+                                severity="CRITICAL",
+                                standard="Keycloak OIDC Realm Policy / Plan B Wave B4.4",
+                                location=f"{rel}:{kc_exc.lineno or 1}",
+                                summary=f"Malformed JSON in Keycloak realm export (`{kc_exc.msg}`) — failing closed.",
+                                remediation="Fix JSON syntax so all Keycloak OIDC signing & TLS controls can be verified (`keycloak_realm_es384_oidc.json`).",
+                                matched_token="keycloak-ssl-required-none",
+                            )
+                        )
+                    # RT-B44-C3: Support BOTH single-realm JSON objects AND multi-realm JSON export arrays!
+                    kc_realms: List[Any] = []
+                    if isinstance(kc_raw, _KcJsonObj):
+                        kc_realms = [kc_raw]
+                    elif isinstance(kc_raw, list):
+                        kc_realms = [el for el in kc_raw if isinstance(el, _KcJsonObj)]
+
+                    if kc_realms:
+                        kc_ln_occ: Dict[str, List[int]] = {}
+                        for k_li, k_ll in enumerate(all_lines, start=1):
+                            for m_kk in re.finditer(r'"([A-Za-z0-9_.-]+)"\s*:', k_ll):
+                                kc_ln_occ.setdefault(m_kk.group(1).lower(), []).append(k_li)
+                        kc_ln_cur: Dict[str, int] = {}
+
+                        def _kc_ln(kn: str) -> int:
+                            lns_k = kc_ln_occ.get(kn.lower())
+                            if not lns_k:
+                                return 1
+                            ci_k = kc_ln_cur.get(kn.lower(), 0)
+                            kc_ln_cur[kn.lower()] = ci_k + 1
+                            return lns_k[ci_k] if ci_k < len(lns_k) else lns_k[-1]
+
+                        def _collect_kc_obj(pairs_obj: _KcJsonObj, ctx_label: str) -> Dict[str, List[Any]]:
+                            """Collect ALL values per lowercase key and fail closed on duplicate/case-colliding security keys (RT-B44-C2)."""
+                            grouped: Dict[str, List[Any]] = {}
+                            raw_names: Dict[str, List[str]] = {}
+                            for rk_j, rv_j in pairs_obj:
+                                kl_j = str(rk_j).lower()
+                                grouped.setdefault(kl_j, []).append(rv_j)
+                                raw_names.setdefault(kl_j, []).append(str(rk_j))
+                            for kl_j, vals_j in grouped.items():
+                                if len(vals_j) > 1 and kl_j in _KC_SENSITIVE_KEYS:
+                                    tok_dup = "keycloak-ssl-required-none" if kl_j == "sslrequired" else "keycloak-weak-signature-alg"
+                                    findings.append(
+                                        AuditFinding(
+                                            rule_id="idp-gitops-signing-policy-weak",
+                                            severity="CRITICAL",
+                                            standard="RFC 8259 / Jackson Parser-Differential Defense / Keycloak OIDC / Plan B Wave B4.4",
+                                            location=f"{rel}:{_kc_ln(kl_j)}",
+                                            summary=f"Keycloak {ctx_label} contains duplicate/case-colliding security key `{raw_names[kl_j]}` (Jackson parser-differential bypass risk).",
+                                            remediation="Remove duplicate/mixed-case keys and retain a single canonical hardened value (`keycloak_realm_es384_oidc.json`).",
+                                            matched_token=tok_dup,
+                                        )
+                                    )
+                            return grouped
+
+                        for r_idx, realm_pairs in enumerate(kc_realms):
+                            kc_grp = _collect_kc_obj(realm_pairs, f"realm[{r_idx}]")
+                            realm_vals = kc_grp.get("realm", [])
+                            if not any(isinstance(v, str) for v in realm_vals):
+                                continue
+                            if not any(
+                                k in kc_grp
+                                for k in (
+                                    "sslrequired",
+                                    "defaultsignaturealgorithm",
+                                    "accesstokenlifespan",
+                                    "revokerefreshtoken",
+                                    "clients",
+                                    "bruteforceprotected",
+                                    "identityproviders",
+                                )
+                            ):
+                                continue
+                            realm_anchor_ln = _kc_ln("realm")
+
+                            # 1. sslRequired — evaluate ALL occurrences (RT-B44-C2)
+                            ssl_vals = kc_grp.get("sslrequired", [])
+                            if not ssl_vals:
+                                findings.append(
+                                    AuditFinding(
+                                        rule_id="idp-gitops-signing-policy-weak",
+                                        severity="HIGH",
+                                        standard="NSA PP-26-4956 Action 2 / Keycloak OIDC / Plan B Wave B4.4",
+                                        location=f"{rel}:{realm_anchor_ln}",
+                                        summary='Keycloak realm omits `sslRequired: "all"` (defaults to `external`, permitting cleartext internal traffic).',
+                                        remediation='Enforce `"sslRequired": "all"` (`keycloak_realm_es384_oidc.json`).',
+                                        matched_token="keycloak-ssl-not-all",
+                                    )
+                                )
+                            else:
+                                for ssl_req in ssl_vals:
+                                    ssl_req_l = ssl_req.strip().lower() if isinstance(ssl_req, str) else ""
+                                    if ssl_req_l == "none":
+                                        findings.append(
+                                            AuditFinding(
+                                                rule_id="idp-gitops-signing-policy-weak",
+                                                severity="CRITICAL",
+                                                standard="NSA PP-26-4956 Action 2 / Keycloak OIDC / Plan B Wave B4.4",
+                                                location=f"{rel}:{_kc_ln('sslRequired')}",
+                                                summary='Keycloak realm disables TLS enforcement (`sslRequired: "none"`), exposing tokens & credentials in cleartext.',
+                                                remediation='Enforce `"sslRequired": "all"` (`keycloak_realm_es384_oidc.json`).',
+                                                matched_token="keycloak-ssl-required-none",
+                                            )
+                                        )
+                                    elif ssl_req_l != "all":
+                                        findings.append(
+                                            AuditFinding(
+                                                rule_id="idp-gitops-signing-policy-weak",
+                                                severity="HIGH",
+                                                standard="NSA PP-26-4956 Action 2 / Keycloak OIDC / Plan B Wave B4.4",
+                                                location=f"{rel}:{_kc_ln('sslRequired')}",
+                                                summary=f'Keycloak realm sets weak `sslRequired: {ssl_req!r}` (must be `"all"`; `external` permits cleartext internal traffic).',
+                                                remediation='Enforce `"sslRequired": "all"` (`keycloak_realm_es384_oidc.json`).',
+                                                matched_token="keycloak-ssl-not-all",
+                                            )
+                                        )
+
+                            # 2. defaultSignatureAlgorithm — evaluate ALL occurrences (omitted defaults to RS256!)
+                            alg_vals = kc_grp.get("defaultsignaturealgorithm", [])
+                            if not alg_vals:
+                                findings.append(
+                                    AuditFinding(
+                                        rule_id="idp-gitops-signing-policy-weak",
+                                        severity="HIGH",
+                                        standard="NSA PP-26-4956 Action 3 / RFC 8725 / Keycloak OIDC / Plan B Wave B4.4",
+                                        location=f"{rel}:{realm_anchor_ln}",
+                                        summary='Keycloak realm omits `defaultSignatureAlgorithm` (defaults to RS256; must be ES384/PS384/RS384+).',
+                                        remediation='Set `"defaultSignatureAlgorithm": "ES384"` (`keycloak_realm_es384_oidc.json`).',
+                                        matched_token="keycloak-weak-signature-alg",
+                                    )
+                                )
+                            else:
+                                for def_alg in alg_vals:
+                                    def_alg_u = def_alg.strip().upper() if isinstance(def_alg, str) else ""
+                                    if def_alg_u not in _KC_APPROVED_ALGS:
+                                        findings.append(
+                                            AuditFinding(
+                                                rule_id="idp-gitops-signing-policy-weak",
+                                                severity="HIGH",
+                                                standard="NSA PP-26-4956 Action 3 / RFC 8725 / Keycloak OIDC / Plan B Wave B4.4",
+                                                location=f"{rel}:{_kc_ln('defaultSignatureAlgorithm')}",
+                                                summary=f"Keycloak realm uses weak `defaultSignatureAlgorithm: {def_alg!r}` (must be ES384/PS384/RS384+).",
+                                                remediation='Set `"defaultSignatureAlgorithm": "ES384"` (`keycloak_realm_es384_oidc.json`).',
+                                                matched_token="keycloak-weak-signature-alg",
+                                            )
+                                        )
+
+                            # 3. accessTokenLifespan (integer in 1..900s)
+                            for atl in kc_grp.get("accesstokenlifespan", []):
+                                if isinstance(atl, bool) or not isinstance(atl, int) or atl <= 0 or atl > 900:
+                                    findings.append(
+                                        AuditFinding(
+                                            rule_id="idp-gitops-signing-policy-weak",
+                                            severity="HIGH",
+                                            standard="RFC 8725 / Zero-Trust Token TTL / Keycloak OIDC / Plan B Wave B4.4",
+                                            location=f"{rel}:{_kc_ln('accessTokenLifespan')}",
+                                            summary=f"Keycloak realm sets excessive/invalid `accessTokenLifespan: {atl!r}` (must be integer 1..900 seconds).",
+                                            remediation='Set `"accessTokenLifespan": 300` (`keycloak_realm_es384_oidc.json`).',
+                                            matched_token="keycloak-excessive-token-ttl",
+                                        )
+                                    )
+
+                            # 4. revokeRefreshToken & refreshTokenMaxReuse (RT-B44-H5)
+                            rrt_vals = kc_grp.get("revokerefreshtoken", [])
+                            if not rrt_vals or any(v is not True for v in rrt_vals):
+                                findings.append(
+                                    AuditFinding(
+                                        rule_id="idp-gitops-signing-policy-weak",
+                                        severity="HIGH",
+                                        standard="RFC 9700 OAuth 2.0 Security BCP / Keycloak OIDC / Plan B Wave B4.4",
+                                        location=f"{rel}:{_kc_ln('revokeRefreshToken') if rrt_vals else realm_anchor_ln}",
+                                        summary=f"Keycloak realm disables refresh-token rotation (`revokeRefreshToken: {rrt_vals[0] if rrt_vals else None!r}`).",
+                                        remediation='Set `"revokeRefreshToken": true` and `"refreshTokenMaxReuse": 0` (`keycloak_realm_es384_oidc.json`).',
+                                        matched_token="keycloak-refresh-rotation-disabled",
+                                    )
+                                )
+                            for rmr in kc_grp.get("refreshtokenmaxreuse", []):
+                                if isinstance(rmr, bool) or not isinstance(rmr, int) or rmr != 0:
+                                    findings.append(
+                                        AuditFinding(
+                                            rule_id="idp-gitops-signing-policy-weak",
+                                            severity="HIGH",
+                                            standard="RFC 9700 OAuth 2.0 Refresh Token Replay / Keycloak OIDC / Plan B Wave B4.4",
+                                            location=f"{rel}:{_kc_ln('refreshTokenMaxReuse')}",
+                                            summary=f"Keycloak realm allows refresh token reuse (`refreshTokenMaxReuse: {rmr!r}`, must be `0`).",
+                                            remediation='Set `"refreshTokenMaxReuse": 0` alongside `"revokeRefreshToken": true` (`keycloak_realm_es384_oidc.json`).',
+                                            matched_token="keycloak-refresh-rotation-disabled",
+                                        )
+                                    )
+
+                            # 5. Client-level OAuth 2.1 / PKCE / redirectUris / client TTL / JWS checks (RT-B44-H5 & RT-B44-M1)
+                            for kc_clients in kc_grp.get("clients", []):
+                                if not isinstance(kc_clients, list) or isinstance(kc_clients, _KcJsonObj):
+                                    continue
+                                for cl in kc_clients:
+                                    if not isinstance(cl, _KcJsonObj):
+                                        continue
+                                    cl_grp = _collect_kc_obj(cl, f"realm[{r_idx}].client")
+                                    cid = str(cl_grp["clientid"][0]) if cl_grp.get("clientid") else "unknown"
+                                    if any(v is True for v in cl_grp.get("implicitflowenabled", [])):
+                                        findings.append(
+                                            AuditFinding(
+                                                rule_id="idp-gitops-signing-policy-weak",
+                                                severity="HIGH",
+                                                standard="OAuth 2.1 / RFC 9700 / Keycloak Client / Plan B Wave B4.4",
+                                                location=f"{rel}:{_kc_ln('implicitFlowEnabled')}",
+                                                summary=f"Keycloak client `{cid}` enables deprecated OAuth Implicit Flow (`implicitFlowEnabled: true`).",
+                                                remediation='Disable `"implicitFlowEnabled": false` and use Authorization Code + PKCE S256 (`keycloak_realm_es384_oidc.json`).',
+                                                matched_token="keycloak-implicit-or-ropc-enabled",
+                                            )
+                                        )
+                                    if any(v is True for v in cl_grp.get("directaccessgrantsenabled", [])):
+                                        findings.append(
+                                            AuditFinding(
+                                                rule_id="idp-gitops-signing-policy-weak",
+                                                severity="MEDIUM",
+                                                standard="OAuth 2.1 / RFC 9700 / Keycloak Client / Plan B Wave B4.4",
+                                                location=f"{rel}:{_kc_ln('directAccessGrantsEnabled')}",
+                                                summary=f"Keycloak client `{cid}` enables legacy ROPC password grant (`directAccessGrantsEnabled: true`).",
+                                                remediation='Set `"directAccessGrantsEnabled": false` (`keycloak_realm_es384_oidc.json`).',
+                                                matched_token="keycloak-implicit-or-ropc-enabled",
+                                            )
+                                        )
+                                    # RT-B44-H5 & RT-B44-L2-H3: Wildcard (`*`, `/*`, `https://*`, `https://*.dom/*`) or cleartext non-loopback redirectUris
+                                    for ruris in cl_grp.get("redirecturis", []):
+                                        if isinstance(ruris, list) and not isinstance(ruris, _KcJsonObj):
+                                            for r_u in ruris:
+                                                if not isinstance(r_u, str):
+                                                    continue
+                                                ru_s = r_u.strip()
+                                                is_wild_uri = (
+                                                    ru_s in ("*", "/*")
+                                                    or bool(re.match(r"^https?://[^/]*\*", ru_s, re.IGNORECASE))
+                                                )
+                                                is_clear_uri = bool(
+                                                    re.match(r"^http://", ru_s, re.IGNORECASE)
+                                                    and not _KC_LOOPBACK_URI_RE.match(ru_s)
+                                                )
+                                                if is_wild_uri or is_clear_uri:
+                                                    findings.append(
+                                                        AuditFinding(
+                                                            rule_id="idp-gitops-signing-policy-weak",
+                                                            severity="HIGH",
+                                                            standard="RFC 9700 §2.1 Exact Redirect URI / Keycloak Client / Plan B Wave B4.4",
+                                                            location=f"{rel}:{_kc_ln('redirectUris')}",
+                                                            summary=f"Keycloak client `{cid}` permits wildcard or cleartext `redirectUris` entry `{ru_s}`.",
+                                                            remediation="Pin exact `https://` redirect URIs without wildcards (`keycloak_realm_es384_oidc.json`).",
+                                                            matched_token="keycloak-implicit-or-ropc-enabled",
+                                                        )
+                                                    )
+                                    is_public_cl = any(v is True for v in cl_grp.get("publicclient", []))
+                                    std_flow_disabled = bool(cl_grp.get("standardflowenabled")) and all(v is False for v in cl_grp["standardflowenabled"])
+                                    cl_attrs_list = [a for a in cl_grp.get("attributes", []) if isinstance(a, _KcJsonObj)]
+                                    # RT-B44-L2-H3: Require EVERY attributes dict (never a case-colliding decoy!) to enforce PKCE S256
+                                    cl_pkce_s256 = bool(cl_attrs_list) and len(cl_grp.get("attributes", [])) == 1
+                                    for cl_attrs in cl_attrs_list:
+                                        ca_grp = _collect_kc_obj(cl_attrs, f"realm[{r_idx}].client({cid}).attributes")
+                                        pkce_vals = ca_grp.get("pkce.code.challenge.method", [])
+                                        if not pkce_vals:
+                                            cl_pkce_s256 = False
+                                        for pkce_m in pkce_vals:
+                                            pkce_l = pkce_m.strip().lower() if isinstance(pkce_m, str) else ""
+                                            if pkce_l != "s256":
+                                                cl_pkce_s256 = False
+                                                findings.append(
+                                                    AuditFinding(
+                                                        rule_id="idp-gitops-signing-policy-weak",
+                                                        severity="HIGH",
+                                                        standard="RFC 7636 / OAuth 2.1 PKCE / Keycloak Client / Plan B Wave B4.4",
+                                                        location=f"{rel}:{_kc_ln('pkce.code.challenge.method')}",
+                                                        summary=f'Keycloak client `{cid}` configures invalid/insecure PKCE `pkce.code.challenge.method: {pkce_m!r}` (must be `"S256"`).',
+                                                        remediation='Set `"pkce.code.challenge.method": "S256"` (`keycloak_realm_es384_oidc.json`).',
+                                                        matched_token="keycloak-weak-pkce-plain",
+                                                    )
+                                                )
+                                        # RT-B44-H5: Per-client `access.token.lifespan` string/int override!
+                                        for cl_ttl_raw in ca_grp.get("access.token.lifespan", []):
+                                            ttl_i: Optional[int] = None
+                                            if isinstance(cl_ttl_raw, int) and not isinstance(cl_ttl_raw, bool):
+                                                ttl_i = cl_ttl_raw
+                                            elif isinstance(cl_ttl_raw, str) and cl_ttl_raw.strip().isdigit():
+                                                ttl_i = int(cl_ttl_raw.strip())
+                                            if ttl_i is None or ttl_i <= 0 or ttl_i > 900:
+                                                findings.append(
+                                                    AuditFinding(
+                                                        rule_id="idp-gitops-signing-policy-weak",
+                                                        severity="HIGH",
+                                                        standard="RFC 8725 / Zero-Trust Token TTL / Keycloak Client / Plan B Wave B4.4",
+                                                        location=f"{rel}:{_kc_ln('access.token.lifespan')}",
+                                                        summary=f"Keycloak client `{cid}` overrides excessive/invalid `access.token.lifespan: {cl_ttl_raw!r}` (must be 1..900s).",
+                                                        remediation='Set `"access.token.lifespan": "300"` or remove override (`keycloak_realm_es384_oidc.json`).',
+                                                        matched_token="keycloak-excessive-token-ttl",
+                                                    )
+                                                )
+                                        # RT-B44-M1: Check BOTH real upstream `user.info.response.signature.alg` AND legacy `userinfo.signed.response.alg`!
+                                        for alg_attr in (
+                                            "id.token.signed.response.alg",
+                                            "access.token.signed.response.alg",
+                                            "user.info.response.signature.alg",
+                                            "userinfo.signed.response.alg",
+                                        ):
+                                            for av in ca_grp.get(alg_attr, []):
+                                                av_u = av.strip().upper() if isinstance(av, str) else ""
+                                                if av_u not in _KC_APPROVED_ALGS:
+                                                    findings.append(
+                                                        AuditFinding(
+                                                            rule_id="idp-gitops-signing-policy-weak",
+                                                            severity="HIGH",
+                                                            standard="NSA PP-26-4956 Action 3 / RFC 8725 / Keycloak Client / Plan B Wave B4.4",
+                                                            location=f"{rel}:{_kc_ln(alg_attr)}",
+                                                            summary=f"Keycloak client `{cid}` configures weak/invalid `{alg_attr}: {av!r}` (must be ES384/PS384/RS384+).",
+                                                            remediation=f'Set `"{alg_attr}": "ES384"` (`keycloak_realm_es384_oidc.json`).',
+                                                            matched_token="keycloak-weak-signature-alg",
+                                                        )
+                                                    )
+                                    # RT-B44-H5: Public client without PKCE S256!
+                                    if is_public_cl and not std_flow_disabled and not cl_pkce_s256:
+                                        findings.append(
+                                            AuditFinding(
+                                                rule_id="idp-gitops-signing-policy-weak",
+                                                severity="HIGH",
+                                                standard="OAuth 2.1 / RFC 7636 Mandatory PKCE / Keycloak Public Client / Plan B Wave B4.4",
+                                                location=f"{rel}:{_kc_ln('publicClient')}",
+                                                summary=f'Keycloak public client `{cid}` omits mandatory `attributes["pkce.code.challenge.method"]: "S256"`.',
+                                                remediation='Add `"pkce.code.challenge.method": "S256"` to client `attributes` (`keycloak_realm_es384_oidc.json`).',
+                                                matched_token="keycloak-weak-pkce-plain",
+                                            )
+                                        )
+
+            if path.suffix.lower() in {".yml", ".yaml"}:
+                _B44_LOOPBACK_HTTP_RE = re.compile(
+                    r"^http://(?:127\.0\.0\.1|localhost|\[::1\])(?::\d+)?(?:/|$)",
+                    re.IGNORECASE,
+                )
+
+                def _parse_go_duration_secs(raw_dur: str) -> Optional[float]:
+                    """Parse Go `time.ParseDuration` string (e.g. `15m`, `1h30m`, `720h`) into seconds (RT-B44-H7)."""
+                    s_d = raw_dur.strip()
+                    if not s_d:
+                        return None
+                    if s_d.startswith("-"):
+                        return -1.0
+                    pos_d = 0
+                    total_s = 0.0
+                    _UNITS = {"ns": 1e-9, "us": 1e-6, "µs": 1e-6, "ms": 1e-3, "s": 1.0, "m": 60.0, "h": 3600.0, "d": 86400.0}
+                    for m_u in re.finditer(r"(\d+(?:\.\d+)?)(ns|us|µs|ms|s|m|h|d)", s_d):
+                        if m_u.start() != pos_d:
+                            return None
+                        total_s += float(m_u.group(1)) * _UNITS[m_u.group(2)]
+                        pos_d = m_u.end()
+                    return total_s if pos_d == len(s_d) and pos_d > 0 else None
+
+                def _is_wildcard_oidc_pattern(raw_pat: str) -> bool:
+                    """Detect Go RE2 wildcard/unpinned OIDC issuer & subject regexes fail-closed (RT-B44-L2-C1)."""
+                    p_s = raw_pat.strip()
+                    if not p_s:
+                        return True
+                    # Iteratively strip RE2 inline flags `(?i)`, anchors `^`/`$`, and balanced outer `(...)`
+                    for _ in range(8):
+                        prev_p = p_s
+                        p_s = re.sub(r"^\(\?[imsU-]+\)", "", p_s).strip()
+                        if p_s.startswith("^"):
+                            p_s = p_s[1:].strip()
+                        if p_s.endswith("$"):
+                            p_s = p_s[:-1].strip()
+                        if p_s.startswith("(") and p_s.endswith(")"):
+                            # Verify parens balance cleanly as a single outer group
+                            d_p = 0
+                            wraps = True
+                            for i_p, c_p in enumerate(p_s):
+                                if c_p == "(":
+                                    d_p += 1
+                                elif c_p == ")":
+                                    d_p -= 1
+                                    if d_p == 0 and i_p < len(p_s) - 1:
+                                        wraps = False
+                                        break
+                            if wraps and d_p == 0:
+                                inner_p = p_s[1:-1].strip()
+                                inner_p = re.sub(r"^\?(?:[imsU-]*:)", "", inner_p).strip()
+                                p_s = inner_p
+                        if p_s == prev_p:
+                            break
+                    p_l = p_s.lower()
+                    if not p_l or p_l in (
+                        "*", ".*", ".+", ".*?", ".+?",
+                        "[\\s\\s]*", "[\\s\\s]+", "[^\\n]*", "[^\\n]+",
+                        ".*@.*", ".+@.+", "[^@]+@.*", ".*@[^@]+",
+                    ):
+                        return True
+                    # Reject scheme-only / wildcard-host URL regexes (e.g. `^https://.*$`, `https?://[^/]+/.*`, `https://*`)
+                    if re.fullmatch(
+                        r"https?\??://(?:\(?\.[\*\+]\??\)?|\*|\[[^\]]+\][\*\+]\??(?:/(?:\(?\.[\*\+]\??\)?|\*))?)+",
+                        p_l,
+                    ):
+                        return True
+                    return False
+
+                for b44_doc in b14_docs:
+                    # Strip YAML 1.2 block scalars (`|` / `>` / `|2-` / `>-2`) before auditing
+                    b44_clean_doc: List[Tuple[int, str]] = []
+                    bs_ind_44: Optional[int] = None
+                    for bln, bact in b44_doc:
+                        st_44 = bact.strip()
+                        if bs_ind_44 is not None:
+                            if not st_44:
+                                continue
+                            ci_44 = len(bact) - len(bact.lstrip(" \t"))
+                            if ci_44 > bs_ind_44:
+                                continue
+                            bs_ind_44 = None
+                        b44_clean_doc.append((bln, bact))
+                        if re.match(r"^\s*[^:#]+:\s*[|>](?:[+-]\d*|\d+[+-]?)?\s*$", bact):
+                            bs_ind_44 = len(bact) - len(bact.lstrip(" \t"))
+
+                    if not b44_clean_doc:
+                        continue
+                    b44_joined = "\n".join(a for _, a in b44_clean_doc)
+                    b44_evs = iter_yaml_key_path_events(b44_clean_doc)
+                    d44_kind = ""
+                    d44_api = ""
+                    d44_meta_name = ""
+                    d44_kind_ln = 0
+                    for bln, ep, ev, _ii in b44_evs:
+                        if ep == ("kind",):
+                            d44_kind = ev.strip().strip("\"'").strip().lower()
+                            d44_kind_ln = bln
+                        elif ep == ("apiversion",):
+                            d44_api = ev.strip().strip("\"'").strip().lower()
+                        elif ep == ("metadata", "name"):
+                            d44_meta_name = ev.strip().strip("\"'").strip().lower()
+                    d44_first_ln = b44_clean_doc[0][0]
+
+                    # 2. CNCF Dex OIDC Broker YAML
+                    is_dex_doc = (
+                        not d44_api
+                        and not d44_kind
+                        and bool(re.search(r'^\s*["\']?issuer["\']?\s*:', b44_joined, re.IGNORECASE | re.MULTILINE))
+                        and bool(
+                            re.search(
+                                r'^\s*["\']?(?:web|oauth2|expiry|enablePasswordDB|staticClients|staticPasswords|connectors)["\']?\s*:',
+                                b44_joined,
+                                re.IGNORECASE | re.MULTILINE,
+                            )
+                        )
+                    )
+                    if is_dex_doc:
+                        dex_has_https = False
+                        dex_https_ln = 0
+                        dex_tls_min_seen = False
+                        dex_seen: set = set()
+                        for bln, ep, ev, _ii in b44_evs:
+                            ev_raw = ev.strip()
+                            is_q_d = len(ev_raw) >= 2 and ev_raw[0] in ('"', "'") and ev_raw[-1] == ev_raw[0]
+                            ev_clean = ev_raw.strip("\"'").strip()
+                            ev_l = ev_clean.lower()
+                            if ep == ("issuer",):
+                                if re.match(r"^http://", ev_clean, re.IGNORECASE) and not _B44_LOOPBACK_HTTP_RE.match(ev_clean):
+                                    findings.append(
+                                        AuditFinding(
+                                            rule_id="idp-gitops-signing-policy-weak",
+                                            severity="CRITICAL",
+                                            standard="NSA PP-26-4956 Action 2 / CNCF Dex OIDC / Plan B Wave B4.4",
+                                            location=f"{rel}:{bln}",
+                                            summary=f"CNCF Dex configures cleartext `issuer: {ev_clean}` (must use `https://`).",
+                                            remediation="Configure `issuer: https://...` with TLS 1.3 (`dex_oidc_es384_config.yaml`).",
+                                            matched_token="dex-cleartext-http-issuer",
+                                        )
+                                    )
+                            elif ep == ("web", "http") and ev_clean:
+                                findings.append(
+                                    AuditFinding(
+                                        rule_id="idp-gitops-signing-policy-weak",
+                                        severity="CRITICAL",
+                                        standard="NSA PP-26-4956 Action 2 / CNCF Dex OIDC / Plan B Wave B4.4",
+                                        location=f"{rel}:{bln}",
+                                        summary=f"CNCF Dex exposes cleartext HTTP listener `web.http: {ev_clean}`.",
+                                        remediation='Remove `web.http` and enforce `web.https` with `web.tlsMinVersion: "1.3"` (`dex_oidc_es384_config.yaml`).',
+                                        matched_token="dex-cleartext-http-issuer",
+                                    )
+                                )
+                            elif ep == ("web", "https") and ev_clean:
+                                dex_has_https = True
+                                dex_https_ln = bln
+                            elif ep == ("web", "tlsminversion"):
+                                dex_tls_min_seen = True
+                                # RT-B44-H7 & RT-B44-M3: Upstream Dex requires quoted string `"1.3"` (rejects unquoted float `1.3` and `"TLS1.3"`!)
+                                if (not is_q_d) or ev_clean != "1.3":
+                                    dex_seen.add(("tlsmin", bln))
+                                    findings.append(
+                                        AuditFinding(
+                                            rule_id="idp-gitops-signing-policy-weak",
+                                            severity="HIGH",
+                                            standard="NSA PP-26-4956 Action 2 / CNCF Dex OIDC / Plan B Wave B4.4",
+                                            location=f"{rel}:{bln}",
+                                            summary=f'CNCF Dex configures legacy/invalid `web.tlsMinVersion: {ev_raw}` (upstream Dex requires quoted string `"1.3"`).',
+                                            remediation='Set `web.tlsMinVersion: "1.3"` (`dex_oidc_es384_config.yaml`).',
+                                            matched_token="dex-tls-legacy-version",
+                                        )
+                                    )
+                            elif ep == ("oauth2", "responsetypes"):
+                                rt_items = (
+                                    [p.strip().strip("\"'").strip().lower() for p in ev_raw[1:-1].split(",") if p.strip()]
+                                    if (ev_raw.startswith("[") and ev_raw.endswith("]"))
+                                    else [ev_l]
+                                )
+                                # RT-B44-H6: Split compound space-separated OIDC responseTypes (`"id_token token"`, `"code token"`)!
+                                for rt_i in rt_items:
+                                    sub_rts = rt_i.split()
+                                    if any(sr in ("token", "id_token") for sr in sub_rts) and ("implicit", bln) not in dex_seen:
+                                        dex_seen.add(("implicit", bln))
+                                        findings.append(
+                                            AuditFinding(
+                                                rule_id="idp-gitops-signing-policy-weak",
+                                                severity="HIGH",
+                                                standard="OAuth 2.1 / RFC 9700 / CNCF Dex OIDC / Plan B Wave B4.4",
+                                                location=f"{rel}:{bln}",
+                                                summary=f"CNCF Dex `oauth2.responseTypes` permits deprecated Implicit Flow (`{rt_i}`).",
+                                                remediation='Restrict `oauth2.responseTypes` strictly to `["code"]` (`dex_oidc_es384_config.yaml`).',
+                                                matched_token="dex-implicit-flow-enabled",
+                                            )
+                                        )
+                            elif ep == ("enablepassworddb",):
+                                if is_q_d or ev_l != "false":
+                                    dex_seen.add(("pwdb", bln))
+                                    findings.append(
+                                        AuditFinding(
+                                            rule_id="idp-gitops-signing-policy-weak",
+                                            severity="HIGH",
+                                            standard="Zero-Trust IdP / CNCF Dex OIDC / Plan B Wave B4.4",
+                                            location=f"{rel}:{bln}",
+                                            summary=f"CNCF Dex enables or invalidates `enablePasswordDB: {ev_raw}` (must be unquoted `false`).",
+                                            remediation="Set `enablePasswordDB: false` and federate via OIDC/SAML/LDAP (`dex_oidc_es384_config.yaml`).",
+                                            matched_token="dex-static-password-db-enabled",
+                                        )
+                                    )
+                            elif (
+                                ep
+                                and ep[0] == "staticpasswords"
+                                and ev_clean
+                                and not re.fullmatch(r"\[\s*\]", ev_clean)
+                                and ev_l not in ("null", "~")
+                                and ("staticpw", bln) not in dex_seen
+                            ):
+                                # RT-B44-H7: Hardcoded `staticPasswords:` entries flagged even if `enablePasswordDB: false`!
+                                dex_seen.add(("staticpw", bln))
+                                findings.append(
+                                    AuditFinding(
+                                        rule_id="idp-gitops-signing-policy-weak",
+                                        severity="HIGH",
+                                        standard="Zero-Trust IdP / CNCF Dex OIDC / Plan B Wave B4.4",
+                                        location=f"{rel}:{bln}",
+                                        summary="CNCF Dex config contains hardcoded `staticPasswords` entries.",
+                                        remediation="Remove `staticPasswords` and federate via OIDC/SAML/LDAP (`dex_oidc_es384_config.yaml`).",
+                                        matched_token="dex-static-password-db-enabled",
+                                    )
+                                )
+                            elif ep == ("expiry", "idtokens"):
+                                # RT-B44-H7: Excessive Dex `expiry.idTokens` (> 1h = 3600s)!
+                                d_secs = _parse_go_duration_secs(ev_clean)
+                                if d_secs is None or d_secs <= 0 or d_secs > 3600.0:
+                                    findings.append(
+                                        AuditFinding(
+                                            rule_id="idp-gitops-signing-policy-weak",
+                                            severity="HIGH",
+                                            standard="RFC 8725 / Zero-Trust Token TTL / CNCF Dex OIDC / Plan B Wave B4.4",
+                                            location=f"{rel}:{bln}",
+                                            summary=f"CNCF Dex configures excessive/invalid `expiry.idTokens: {ev_raw}` (must be <= 1h; non-revocable JWT TTL).",
+                                            remediation='Set `expiry.idTokens: "15m"` (`dex_oidc_es384_config.yaml`).',
+                                            matched_token="keycloak-excessive-token-ttl",
+                                        )
+                                    )
+                        # RT-B44-H7: Scope bare `tlsMinVersion:` strictly to `web:` block so `connectors:` cannot shadow it!
+                        in_dex_web = False
+                        for bln, bact in b44_clean_doc:
+                            if bact.strip() and not bact.startswith((" ", "\t")):
+                                in_dex_web = bool(re.match(r'^["\']?web["\']?\s*:', bact, re.IGNORECASE))
+                            if in_dex_web and re.match(r'^\s+["\']?tlsMinVersion["\']?\s*:\s*(\{.*\})?\s*$', bact, re.IGNORECASE) and ("tlsmin", bln) not in dex_seen:
+                                dex_tls_min_seen = True
+                                findings.append(
+                                    AuditFinding(
+                                        rule_id="idp-gitops-signing-policy-weak",
+                                        severity="HIGH",
+                                        standard="NSA PP-26-4956 Action 2 / CNCF Dex OIDC / Plan B Wave B4.4",
+                                        location=f"{rel}:{bln}",
+                                        summary="CNCF Dex sets implicit-null or flow-map `web.tlsMinVersion:` (defaults to TLS 1.2).",
+                                        remediation='Set `web.tlsMinVersion: "1.3"` (`dex_oidc_es384_config.yaml`).',
+                                        matched_token="dex-tls-legacy-version",
+                                    )
+                                )
+                            if re.match(r'^["\']?enablePasswordDB["\']?\s*:\s*(\{.*\})?\s*$', bact, re.IGNORECASE) and ("pwdb", bln) not in dex_seen:
+                                findings.append(
+                                    AuditFinding(
+                                        rule_id="idp-gitops-signing-policy-weak",
+                                        severity="HIGH",
+                                        standard="Zero-Trust IdP / CNCF Dex OIDC / Plan B Wave B4.4",
+                                        location=f"{rel}:{bln}",
+                                        summary="CNCF Dex sets implicit-null or flow-map `enablePasswordDB:`.",
+                                        remediation="Explicitly set `enablePasswordDB: false` (`dex_oidc_es384_config.yaml`).",
+                                        matched_token="dex-static-password-db-enabled",
+                                    )
+                                )
+                        if dex_has_https and not dex_tls_min_seen:
+                            findings.append(
+                                AuditFinding(
+                                    rule_id="idp-gitops-signing-policy-weak",
+                                    severity="HIGH",
+                                    standard="NSA PP-26-4956 Action 2 / CNCF Dex OIDC / Plan B Wave B4.4",
+                                    location=f"{rel}:{dex_https_ln or d44_first_ln}",
+                                    summary='CNCF Dex configures `web.https` without `web.tlsMinVersion: "1.3"` (defaults to TLS 1.2).',
+                                    remediation='Add `tlsMinVersion: "1.3"` under `web:` (`dex_oidc_es384_config.yaml`).',
+                                    matched_token="dex-tls-legacy-version",
+                                )
+                            )
+
+                    # 3. CNCF Argo CD ConfigMaps & AppProject YAML (RT-B44-H2, H3, H6)
+                    is_argocd_cmd_params = d44_kind == "configmap" and (
+                        d44_meta_name == "argocd-cmd-params-cm" or d44_meta_name.endswith("-argocd-cmd-params-cm")
+                    )
+                    is_argocd_core_cm = d44_kind == "configmap" and (
+                        d44_meta_name == "argocd-cm" or d44_meta_name.endswith("-argocd-cm")
+                    )
+                    is_argocd_cm = is_argocd_cmd_params or is_argocd_core_cm or (
+                        d44_kind == "configmap" and "argocd" in d44_meta_name
+                    )
+                    if is_argocd_cm:
+                        ac_seen_srv_tls = False
+                        ac_seen_repo_tls = False
+                        ac_seen_admin_false = False
+                        ac_seen_admin_flagged = False
+                        ac_seen: set = set()
+                        for bln, ep, ev, _ii in b44_evs:
+                            if not ep or ep[0] != "data":
+                                continue
+                            ev_clean = ev.strip().strip("\"'").strip()
+                            ev_l = ev_clean.lower()
+                            sub_p = ep[1:]
+                            if sub_p == ("server", "insecure"):
+                                if ev_l not in ("false", "no", "off", "0"):
+                                    ac_seen.add(("srv_insec", bln))
+                                    findings.append(
+                                        AuditFinding(
+                                            rule_id="idp-gitops-signing-policy-weak",
+                                            severity="CRITICAL",
+                                            standard="NSA PP-26-4956 Action 2 / CNCF Argo CD / Plan B Wave B4.4",
+                                            location=f"{rel}:{bln}",
+                                            summary=f"Argo CD ConfigMap enables cleartext API server (`server.insecure: {ev.strip()}`).",
+                                            remediation='Enforce `server.insecure: "false"` and `server.tls.minversion: "1.3"` (`argocd_gitops_signature_policy.yaml`).',
+                                            matched_token="argocd-server-insecure-cleartext",
+                                        )
+                                    )
+                            elif sub_p in (
+                                ("server", "tls", "minversion"),
+                                ("reposerver", "tls", "minversion"),
+                                ("dexserver", "tls", "minversion"),
+                            ):
+                                if sub_p == ("server", "tls", "minversion"):
+                                    ac_seen_srv_tls = True
+                                elif sub_p == ("reposerver", "tls", "minversion"):
+                                    ac_seen_repo_tls = True
+                                if ev_l not in ("1.3", "tls1.3", "tlsv1.3"):
+                                    ac_seen.add(("tlsmin", bln))
+                                    findings.append(
+                                        AuditFinding(
+                                            rule_id="idp-gitops-signing-policy-weak",
+                                            severity="HIGH",
+                                            standard="NSA PP-26-4956 Action 2 / CNCF Argo CD / Plan B Wave B4.4",
+                                            location=f"{rel}:{bln}",
+                                            summary=f"Argo CD ConfigMap configures legacy/invalid `{'.'.join(sub_p)}: {ev.strip()}` (must be `\"1.3\"`).",
+                                            remediation='Set `server.tls.minversion: "1.3"`, `reposerver.tls.minversion: "1.3"`, `dexserver.tls.minversion: "1.3"` (`argocd_gitops_signature_policy.yaml`).',
+                                            matched_token="argocd-tls-legacy-version",
+                                        )
+                                    )
+                            elif sub_p == ("accounts", "admin", "enabled"):
+                                if ev_l in ("false", "no", "off", "0"):
+                                    ac_seen_admin_false = True
+                                else:
+                                    ac_seen_admin_flagged = True
+                                    ac_seen.add(("admin", bln))
+                                    findings.append(
+                                        AuditFinding(
+                                            rule_id="idp-gitops-signing-policy-weak",
+                                            severity="HIGH",
+                                            standard="Zero-Trust GitOps / CNCF Argo CD / Plan B Wave B4.4",
+                                            location=f"{rel}:{bln}",
+                                            summary=f"Argo CD ConfigMap leaves static `accounts.admin.enabled: {ev.strip()}` active.",
+                                            remediation='Disable static admin via `accounts.admin.enabled: "false"` and use OIDC SSO (`argocd_gitops_signature_policy.yaml`).',
+                                            matched_token="argocd-admin-account-enabled",
+                                        )
+                                    )
+                            elif is_argocd_core_cm and sub_p == ("url",):
+                                # RT-B44-H3: Cleartext non-loopback `argocd-cm` `data.url: http://...`!
+                                if re.match(r"^http://", ev_clean, re.IGNORECASE) and not _B44_LOOPBACK_HTTP_RE.match(ev_clean):
+                                    findings.append(
+                                        AuditFinding(
+                                            rule_id="idp-gitops-signing-policy-weak",
+                                            severity="CRITICAL",
+                                            standard="NSA PP-26-4956 Action 2 / CNCF Argo CD / Plan B Wave B4.4",
+                                            location=f"{rel}:{bln}",
+                                            summary=f"Argo CD `argocd-cm` exposes cleartext `data.url: {ev_clean}`.",
+                                            remediation='Set `url: "https://..."` (`argocd_gitops_signature_policy.yaml`).',
+                                            matched_token="argocd-server-insecure-cleartext",
+                                        )
+                                    )
+                        # RT-B44-H2: Catch `data:`-scoped bare implicit-null & empty flow-map keys in Argo CD ConfigMaps!
+                        in_ac_data = False
+                        for bln, bact in b44_clean_doc:
+                            if bact.strip() and not bact.startswith((" ", "\t")):
+                                in_ac_data = bool(re.match(r'^["\']?data["\']?\s*:', bact, re.IGNORECASE))
+                            if not in_ac_data:
+                                continue
+                            if re.match(r'^\s+["\']?server\.insecure["\']?\s*:\s*(\{.*\})?\s*$', bact, re.IGNORECASE) and ("srv_insec", bln) not in ac_seen:
+                                ac_seen.add(("srv_insec", bln))
+                                findings.append(
+                                    AuditFinding(
+                                        rule_id="idp-gitops-signing-policy-weak",
+                                        severity="CRITICAL",
+                                        standard="NSA PP-26-4956 Action 2 / CNCF Argo CD / Plan B Wave B4.4",
+                                        location=f"{rel}:{bln}",
+                                        summary="Argo CD ConfigMap sets implicit-null or flow-map `server.insecure:` (fail-closed rejection).",
+                                        remediation='Explicitly set `server.insecure: "false"` (`argocd_gitops_signature_policy.yaml`).',
+                                        matched_token="argocd-server-insecure-cleartext",
+                                    )
+                                )
+                            m_ac_tlsn = re.match(
+                                r'^\s+["\']?(server|reposerver|dexserver)\.tls\.minversion["\']?\s*:\s*(\{.*\})?\s*$',
+                                bact,
+                                re.IGNORECASE,
+                            )
+                            if m_ac_tlsn and ("tlsmin", bln) not in ac_seen:
+                                ac_seen.add(("tlsmin", bln))
+                                if m_ac_tlsn.group(1).lower() == "server":
+                                    ac_seen_srv_tls = True
+                                elif m_ac_tlsn.group(1).lower() == "reposerver":
+                                    ac_seen_repo_tls = True
+                                findings.append(
+                                    AuditFinding(
+                                        rule_id="idp-gitops-signing-policy-weak",
+                                        severity="HIGH",
+                                        standard="NSA PP-26-4956 Action 2 / CNCF Argo CD / Plan B Wave B4.4",
+                                        location=f"{rel}:{bln}",
+                                        summary=f"Argo CD ConfigMap sets implicit-null or flow-map `{m_ac_tlsn.group(1)}.tls.minversion:` (defaults to TLS 1.2).",
+                                        remediation='Explicitly set `"1.3"` (`argocd_gitops_signature_policy.yaml`).',
+                                        matched_token="argocd-tls-legacy-version",
+                                    )
+                                )
+                            if re.match(r'^\s+["\']?accounts\.admin\.enabled["\']?\s*:\s*(\{.*\})?\s*$', bact, re.IGNORECASE) and ("admin", bln) not in ac_seen:
+                                ac_seen_admin_flagged = True
+                                ac_seen.add(("admin", bln))
+                                findings.append(
+                                    AuditFinding(
+                                        rule_id="idp-gitops-signing-policy-weak",
+                                        severity="HIGH",
+                                        standard="Zero-Trust GitOps / CNCF Argo CD / Plan B Wave B4.4",
+                                        location=f"{rel}:{bln}",
+                                        summary="Argo CD ConfigMap sets implicit-null or flow-map `accounts.admin.enabled:` (defaults to enabled).",
+                                        remediation='Explicitly set `accounts.admin.enabled: "false"` (`argocd_gitops_signature_policy.yaml`).',
+                                        matched_token="argocd-admin-account-enabled",
+                                    )
+                                )
+                        if is_argocd_cmd_params and not ac_seen_srv_tls:
+                            findings.append(
+                                AuditFinding(
+                                    rule_id="idp-gitops-signing-policy-weak",
+                                    severity="HIGH",
+                                    standard="NSA PP-26-4956 Action 2 / CNCF Argo CD / Plan B Wave B4.4",
+                                    location=f"{rel}:{d44_kind_ln or d44_first_ln}",
+                                    summary='Argo CD `argocd-cmd-params-cm` omits `server.tls.minversion: "1.3"` (defaults to TLS 1.2).',
+                                    remediation='Add `server.tls.minversion: "1.3"` under `data:` (`argocd_gitops_signature_policy.yaml`).',
+                                    matched_token="argocd-tls-legacy-version",
+                                )
+                            )
+                        if is_argocd_cmd_params and not ac_seen_repo_tls:
+                            findings.append(
+                                AuditFinding(
+                                    rule_id="idp-gitops-signing-policy-weak",
+                                    severity="HIGH",
+                                    standard="NSA PP-26-4956 Action 2 / CNCF Argo CD / Plan B Wave B4.4",
+                                    location=f"{rel}:{d44_kind_ln or d44_first_ln}",
+                                    summary='Argo CD `argocd-cmd-params-cm` omits `reposerver.tls.minversion: "1.3"` (defaults to TLS 1.2).',
+                                    remediation='Add `reposerver.tls.minversion: "1.3"` under `data:` (`argocd_gitops_signature_policy.yaml`).',
+                                    matched_token="argocd-tls-legacy-version",
+                                )
+                            )
+                        # RT-B44-H3: In `argocd-cm`, omitted `accounts.admin.enabled` defaults to `"true"`!
+                        if is_argocd_core_cm and not ac_seen_admin_false and not ac_seen_admin_flagged:
+                            findings.append(
+                                AuditFinding(
+                                    rule_id="idp-gitops-signing-policy-weak",
+                                    severity="HIGH",
+                                    standard="Zero-Trust GitOps / CNCF Argo CD / Plan B Wave B4.4",
+                                    location=f"{rel}:{d44_kind_ln or d44_first_ln}",
+                                    summary='Argo CD `argocd-cm` omits `accounts.admin.enabled: "false"` (Argo CD defaults static admin account to enabled).',
+                                    remediation='Add `accounts.admin.enabled: "false"` under `data:` (`argocd_gitops_signature_policy.yaml`).',
+                                    matched_token="argocd-admin-account-enabled",
+                                )
+                            )
+
+                    if "argoproj.io/" in d44_api and d44_kind == "appproject":
+                        ap_has_sig_key = False
+                        ap_wild_seen: set = set()
+                        ap_dest_seen: set = set()
+                        for bln, ep, ev, _ii in b44_evs:
+                            if not ep or ep[0] == "metadata":
+                                continue
+                            ev_raw = ev.strip()
+                            ev_clean = ev_raw.strip("\"'").strip()
+                            if ep == ("spec", "sourcerepos"):
+                                sr_items = (
+                                    [p.strip().strip("\"'").strip() for p in ev_raw[1:-1].split(",") if p.strip()]
+                                    if (ev_raw.startswith("[") and ev_raw.endswith("]"))
+                                    else [ev_clean]
+                                )
+                                for sr_i in sr_items:
+                                    if (sr_i == "*" or re.match(r"^(?:http|git)://", sr_i, re.IGNORECASE)) and bln not in ap_wild_seen:
+                                        ap_wild_seen.add(bln)
+                                        findings.append(
+                                            AuditFinding(
+                                                rule_id="idp-gitops-signing-policy-weak",
+                                                severity="HIGH",
+                                                standard="SLSA v1.0 / CNCF Argo CD AppProject / Plan B Wave B4.4",
+                                                location=f"{rel}:{bln}",
+                                                summary=f"Argo CD `AppProject` allows wildcard or cleartext `spec.sourceRepos` entry `{sr_i}`.",
+                                                remediation="Pin explicit `https://` or `ssh://` repository URLs in `spec.sourceRepos` (`argocd_gitops_signature_policy.yaml`).",
+                                                matched_token="argocd-wildcard-source-repo",
+                                            )
+                                        )
+                            elif ep == ("spec", "destinations", "server") and ev_clean == "*" and bln not in ap_dest_seen:
+                                # RT-B44-H6: Unrestricted wildcard cluster destination `server: "*"`!
+                                ap_dest_seen.add(bln)
+                                findings.append(
+                                    AuditFinding(
+                                        rule_id="idp-gitops-signing-policy-weak",
+                                        severity="HIGH",
+                                        standard="Zero-Trust GitOps / CNCF Argo CD AppProject / Plan B Wave B4.4",
+                                        location=f"{rel}:{bln}",
+                                        summary='Argo CD `AppProject` allows wildcard cluster destination `spec.destinations[].server: "*"`.',
+                                        remediation="Restrict `spec.destinations` to explicit cluster URLs and namespaces (`argocd_gitops_signature_policy.yaml`).",
+                                        matched_token="argocd-wildcard-source-repo",
+                                    )
+                                )
+                            elif ep == ("spec", "signaturekeys", "keyid") and ev_clean:
+                                ap_has_sig_key = True
+                        if not ap_has_sig_key:
+                            findings.append(
+                                AuditFinding(
+                                    rule_id="idp-gitops-signing-policy-weak",
+                                    severity="HIGH",
+                                    standard="SLSA v1.0 Source Integrity / CNCF Argo CD AppProject / Plan B Wave B4.4",
+                                    location=f"{rel}:{d44_kind_ln or d44_first_ln}",
+                                    summary="Argo CD `AppProject` omits `spec.signatureKeys` (unverified/unsigned Git commits permitted for cluster sync).",
+                                    remediation="Pin trusted GPG/SSH signing key IDs under `spec.signatureKeys` (`argocd_gitops_signature_policy.yaml`).",
+                                    matched_token="argocd-missing-signature-keys",
+                                )
+                            )
+
+                    # 4. CNCF Flux CD `OCIRepository`, `GitRepository`, `HelmRepository` & `Bucket` YAML (RT-B44-C1, H4, L2-C1)
+                    if "source.toolkit.fluxcd.io/" in d44_api and d44_kind in ("ocirepository", "gitrepository", "helmrepository", "bucket"):
+                        fl_verify_provider = ""
+                        fl_verify_mode = ""
+                        fl_verify_has_secret = False
+                        fl_insec_flagged_lns: set = set()
+                        for bln, ep, ev, _ii in b44_evs:
+                            if not ep or ep[0] == "metadata":
+                                continue
+                            ev_raw = ev.strip()
+                            is_q_f = len(ev_raw) >= 2 and ev_raw[0] in ('"', "'") and ev_raw[-1] == ev_raw[0]
+                            ev_clean = ev_raw.strip("\"'").strip()
+                            ev_l = ev_clean.lower()
+                            if ep == ("spec", "insecure"):
+                                if is_q_f or ev_l != "false":
+                                    fl_insec_flagged_lns.add(bln)
+                                    findings.append(
+                                        AuditFinding(
+                                            rule_id="idp-gitops-signing-policy-weak",
+                                            severity="CRITICAL",
+                                            standard="NSA PP-26-4956 Action 2 / CNCF Flux CD / Plan B Wave B4.4",
+                                            location=f"{rel}:{bln}",
+                                            summary=f"Flux CD `{d44_kind}` enables or invalidates `spec.insecure: {ev_raw}` (allows cleartext/unverified transport).",
+                                            remediation="Set `spec.insecure: false` (`flux_notation_oci_verify_policy.yaml`).",
+                                            matched_token="flux-oci-insecure-registry",
+                                        )
+                                    )
+                            elif ep == ("spec", "url"):
+                                if (d44_kind in ("ocirepository", "helmrepository", "bucket") and re.match(r"^http://", ev_clean, re.IGNORECASE)) or (
+                                    d44_kind == "gitrepository" and re.match(r"^(?:http|git)://", ev_clean, re.IGNORECASE)
+                                ):
+                                    findings.append(
+                                        AuditFinding(
+                                            rule_id="idp-gitops-signing-policy-weak",
+                                            severity="CRITICAL",
+                                            standard="NSA PP-26-4956 Action 2 / CNCF Flux CD / Plan B Wave B4.4",
+                                            location=f"{rel}:{bln}",
+                                            summary=f"Flux CD `{d44_kind}` configures cleartext source URL `{ev_clean}`.",
+                                            remediation="Use `oci://` (with `insecure: false`) or `https://`/`ssh://` (`flux_notation_oci_verify_policy.yaml`).",
+                                            matched_token="flux-oci-insecure-registry",
+                                        )
+                                    )
+                            elif ep == ("spec", "verify", "provider"):
+                                fl_verify_provider = ev_l
+                            elif ep == ("spec", "verify", "mode"):
+                                fl_verify_mode = ev_l
+                            elif ep == ("spec", "verify", "secretref", "name") and ev_clean:
+                                fl_verify_has_secret = True
+
+                        # RT-B44-L2-C1: Parse `spec.verify.matchOIDCIdentity` PER LIST ITEM (blocks split-entry issuer/subject bypass!)
+                        fl_oidc_items: List[Tuple[str, str]] = []
+                        if d44_kind == "ocirepository":
+                            in_fl_meta_o = False
+                            in_oidc_list = False
+                            oidc_list_ind = -1
+                            cur_oi_iss = ""
+                            cur_oi_sub = ""
+                            cur_oi_active = False
+
+                            def _flush_oi() -> None:
+                                nonlocal cur_oi_iss, cur_oi_sub, cur_oi_active
+                                if cur_oi_active:
+                                    fl_oidc_items.append((cur_oi_iss, cur_oi_sub))
+                                cur_oi_iss = ""
+                                cur_oi_sub = ""
+                                cur_oi_active = False
+
+                            for bln, bact in b44_clean_doc:
+                                if not bact.strip():
+                                    continue
+                                ind_o = len(bact) - len(bact.lstrip(" "))
+                                st_o = bact.lstrip(" ")
+                                if ind_o == 0:
+                                    _flush_oi()
+                                    in_oidc_list = False
+                                    in_fl_meta_o = bool(re.match(r'^["\']?metadata["\']?\s*:', st_o, re.IGNORECASE))
+                                if in_fl_meta_o:
+                                    continue
+                                if not in_oidc_list:
+                                    m_oh = re.match(r'^["\']?matchOIDCIdentity["\']?\s*:\s*(.*)$', st_o, re.IGNORECASE)
+                                    if m_oh:
+                                        oh_rhs = m_oh.group(1).strip()
+                                        if oh_rhs.startswith("["):
+                                            for m_obj_o in re.finditer(r"\{[^{}]*\}", oh_rhs):
+                                                o_str = m_obj_o.group(0)
+                                                mi_o = re.search(r'["\']?issuer["\']?\s*:\s*(?:"([^"]*)"|\'([^\']*)\'|([^,\}\s]+))', o_str, re.IGNORECASE)
+                                                ms_o = re.search(r'["\']?subject["\']?\s*:\s*(?:"([^"]*)"|\'([^\']*)\'|([^,\}\s]+))', o_str, re.IGNORECASE)
+                                                fl_oidc_items.append((
+                                                    ((mi_o.group(1) or mi_o.group(2) or mi_o.group(3) or "").strip()) if mi_o else "",
+                                                    ((ms_o.group(1) or ms_o.group(2) or ms_o.group(3) or "").strip()) if ms_o else "",
+                                                ))
+                                        else:
+                                            in_oidc_list = True
+                                            oidc_list_ind = ind_o
+                                    continue
+                                # Inside block `matchOIDCIdentity:` list
+                                if ind_o <= oidc_list_ind and not st_o.startswith("-"):
+                                    _flush_oi()
+                                    in_oidc_list = False
+                                    continue
+                                if st_o.startswith("-"):
+                                    _flush_oi()
+                                    cur_oi_active = True
+                                    rest_o = st_o[1:].strip()
+                                    if rest_o.startswith("{") and "}" in rest_o:
+                                        mi_o = re.search(r'["\']?issuer["\']?\s*:\s*(?:"([^"]*)"|\'([^\']*)\'|([^,\}\s]+))', rest_o, re.IGNORECASE)
+                                        ms_o = re.search(r'["\']?subject["\']?\s*:\s*(?:"([^"]*)"|\'([^\']*)\'|([^,\}\s]+))', rest_o, re.IGNORECASE)
+                                        cur_oi_iss = ((mi_o.group(1) or mi_o.group(2) or mi_o.group(3) or "").strip()) if mi_o else ""
+                                        cur_oi_sub = ((ms_o.group(1) or ms_o.group(2) or ms_o.group(3) or "").strip()) if ms_o else ""
+                                        _flush_oi()
+                                        continue
+                                    eval_o = rest_o
+                                else:
+                                    eval_o = st_o
+                                m_okv = re.match(r'^["\']?(issuer|subject)["\']?\s*:\s*(.*)$', eval_o, re.IGNORECASE)
+                                if m_okv and cur_oi_active:
+                                    ov_c = m_okv.group(2).strip().rstrip(",}").strip().strip("\"'").strip()
+                                    if m_okv.group(1).lower() == "issuer":
+                                        cur_oi_iss = ov_c
+                                    else:
+                                        cur_oi_sub = ov_c
+                            _flush_oi()
+
+                        # Catch bare implicit-null / flow-map `insecure:` outside `metadata:`
+                        in_fl_meta = False
+                        for bln, bact in b44_clean_doc:
+                            if bact.strip() and not bact.startswith((" ", "\t")):
+                                in_fl_meta = bool(re.match(r'^["\']?metadata["\']?\s*:', bact, re.IGNORECASE))
+                            if in_fl_meta:
+                                continue
+                            if re.match(r'^\s*["\']?insecure["\']?\s*:\s*(\{.*\})?\s*$', bact, re.IGNORECASE) and bln not in fl_insec_flagged_lns:
+                                fl_insec_flagged_lns.add(bln)
+                                findings.append(
+                                    AuditFinding(
+                                        rule_id="idp-gitops-signing-policy-weak",
+                                        severity="CRITICAL",
+                                        standard="NSA PP-26-4956 Action 2 / CNCF Flux CD / Plan B Wave B4.4",
+                                        location=f"{rel}:{bln}",
+                                        summary=f"Flux CD `{d44_kind}` sets implicit-null or flow-map `insecure:` (fail-closed rejection).",
+                                        remediation="Explicitly set `spec.insecure: false` (`flux_notation_oci_verify_policy.yaml`).",
+                                        matched_token="flux-oci-insecure-registry",
+                                    )
+                                )
+                        # RT-B44-C1 & RT-B44-L2-C1: Enforce pinned trust root (`secretRef.name` OR per-item non-wildcard `matchOIDCIdentity`)!
+                        if d44_kind == "ocirepository":
+                            has_pinned_oidc = bool(fl_oidc_items) and all(
+                                (not _is_wildcard_oidc_pattern(iss)) and (not _is_wildcard_oidc_pattern(sub))
+                                for iss, sub in fl_oidc_items
+                            )
+                            oci_verify_pinned = (
+                                (fl_verify_provider == "cosign" and (fl_verify_has_secret or has_pinned_oidc))
+                                or (fl_verify_provider == "notation" and fl_verify_has_secret)
+                            )
+                            if not oci_verify_pinned:
+                                findings.append(
+                                    AuditFinding(
+                                        rule_id="idp-gitops-signing-policy-weak",
+                                        severity="CRITICAL" if fl_verify_provider in ("cosign", "notation") else "HIGH",
+                                        standard="SLSA v1.0 / CNCF Flux CD Artifact Verification / Plan B Wave B4.4",
+                                        location=f"{rel}:{d44_kind_ln or d44_first_ln}",
+                                        summary="Flux CD `OCIRepository` lacks pinned cryptographic signature verification (requires `provider: cosign` + `secretRef.name` or non-wildcard `matchOIDCIdentity`, or `provider: notation` + `secretRef.name`).",
+                                        remediation="Pin `spec.verify.secretRef.name` (or non-wildcard `matchOIDCIdentity` issuer & subject) (`flux_notation_oci_verify_policy.yaml`).",
+                                        matched_token="flux-oci-missing-verify",
+                                    )
+                                )
+                        elif d44_kind == "gitrepository":
+                            git_verify_pinned = (
+                                fl_verify_mode in ("head", "tag", "tagandhead") and fl_verify_has_secret
+                            )
+                            if not git_verify_pinned:
+                                findings.append(
+                                    AuditFinding(
+                                        rule_id="idp-gitops-signing-policy-weak",
+                                        severity="HIGH",
+                                        standard="SLSA v1.0 / CNCF Flux CD Git Verification / Plan B Wave B4.4",
+                                        location=f"{rel}:{d44_kind_ln or d44_first_ln}",
+                                        summary="Flux CD `GitRepository` lacks pinned GPG commit verification (`spec.verify.mode` + `spec.verify.secretRef.name`).",
+                                        remediation="Add `spec.verify.mode: HEAD` and `spec.verify.secretRef.name` (`flux_notation_oci_verify_policy.yaml`).",
+                                        matched_token="flux-oci-missing-verify",
+                                    )
+                                )
+
+    # REX-002, RT-B33-08, RT-B53-05, RT-B63-H4, Wave B1.4, Wave B2.4, Wave B3.4 & Wave B4.4 (RT-B44-H1): Non-suppressible CRITICAL tokens!
     _NON_SUPPRESSIBLE_TOKENS = frozenset({
         "azure-vpn-hardcoded-shared-key",
         "gcp-vpn-hardcoded-shared-secret",
@@ -10597,6 +11822,10 @@ def audit_config_directory(target_dir: Path, ignore_dirs: Optional[Sequence[str]
         "consul-mtls-verify-disabled",
         "cloudflared-no-tls-verify-enabled",
         "nebula-firewall-inbound-allow",
+        "keycloak-ssl-required-none",
+        "dex-cleartext-http-issuer",
+        "argocd-server-insecure-cleartext",
+        "flux-oci-insecure-registry",
     })
     active_findings: List[AuditFinding] = []
     suppressed_findings: List[Dict[str, str]] = []

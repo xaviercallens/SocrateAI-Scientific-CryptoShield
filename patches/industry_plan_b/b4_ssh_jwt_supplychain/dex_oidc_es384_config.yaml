@@ -1,0 +1,30 @@
+# Plan B [P1.4 / Wave B4.4] — CNCF Dex OIDC Identity Broker Hardened TLS 1.3 Configuration
+# Epistemic basis: OFFICIAL_POLICY (NSA PP-26-4956 Action 2 TLS 1.3, RFC 8725 / OAuth 2.1 Authorization Code + PKCE).
+# Enforces HTTPS-only issuer & TLS 1.3 listener, disables legacy static password DB, and forbids implicit OAuth flows.
+issuer: https://dex.example.internal
+
+storage:
+  type: kubernetes
+  config:
+    inCluster: true
+
+web:
+  https: 0.0.0.0:5556
+  tlsCert: /etc/dex/tls/tls-p384.crt
+  tlsKey: /etc/dex/tls/tls-p384.key
+  tlsMinVersion: "1.3"
+
+oauth2:
+  skipApprovalScreen: false
+  responseTypes:
+    - code
+
+expiry:
+  signingKeys: "6h"
+  idTokens: "15m"
+  refreshTokens:
+    reuseInterval: "0s"
+    validIfNotUsedFor: "24h"
+    absoluteLifetime: "168h"
+
+enablePasswordDB: false
