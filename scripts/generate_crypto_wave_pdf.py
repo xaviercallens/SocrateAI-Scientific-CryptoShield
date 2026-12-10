@@ -291,6 +291,7 @@ def build_wave_report_html(
     planb53 = local_b.get("plan_b_wave_b5_3_psbt_hsm_mpc_custody_audit")
     planb63 = local_b.get("plan_b_wave_b6_3_attestation_admission_compliance")
     planb14 = local_b.get("plan_b_wave_b1_4_edge_certmgr_gateway_etcd")
+    planb24 = local_b.get("plan_b_wave_b2_4_zk_rollup_kzg_fiat_shamir")
     rust_t = local_b.get("rust_runux_crypto_fw_tests", {})
 
     b2_bench_row = ""
@@ -523,6 +524,17 @@ def build_wave_report_html(
             f"      <td>{_esc(planb14.get('p95_ms', 0))} ms</td>\n"
             f"      <td>{_esc(planb14.get('p99_ms', 0))} ms</td>\n"
             f"      <td>{_esc(planb14.get('total_findings', 0))} findings, {_esc(planb14.get('dry_run_patch_diffs_count', 0))} dry-run diffs</td>\n"
+            "    </tr>\n"
+        )
+    if isinstance(planb24, dict):
+        b2_bench_row += (
+            "    <tr>\n"
+            "      <td><strong>Plan B B2.4 Plonky3 FRI, Groth16 VK, Fiat-Shamir &amp; KZG DA</strong></td>\n"
+            "      <td>FRI/WHIR Johnson Soundness + Groth16 VK Algebraic Audit + Frozen Heart + Rollup Gate + Rule 23</td>\n"
+            f"      <td>{_esc(planb24.get('p50_ms', 0))} ms</td>\n"
+            f"      <td>{_esc(planb24.get('p95_ms', 0))} ms</td>\n"
+            f"      <td>{_esc(planb24.get('p99_ms', 0))} ms</td>\n"
+            f"      <td>FRI={_esc(planb24.get('fri_effective_classical_bits', 0))}b, {_esc(planb24.get('vk_findings', 0))} VK + {_esc(planb24.get('policy_findings', 0))} policy findings / {_esc(planb24.get('dry_run_patch_diffs_count', 0))} diffs</td>\n"
             "    </tr>\n"
         )
 

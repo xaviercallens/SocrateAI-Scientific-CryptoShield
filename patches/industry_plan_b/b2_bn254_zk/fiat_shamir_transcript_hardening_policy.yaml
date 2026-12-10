@@ -1,0 +1,18 @@
+# Plan B [P0.4 / Wave B2.4] — Frozen Heart Defense: Fiat-Shamir Transcript Integrity Policy
+# Epistemic basis: VERIFIED_MATH / OFFICIAL_POLICY (Frozen Heart disclosure, RFC 9380 domain separation).
+# Prevents forged ZK proofs from unabsorbed public inputs, missing VK absorption, or weak/truncated transcript sponges.
+apiVersion: zk.socrateai.org/v1
+kind: FiatShamirTranscriptPolicy
+metadata:
+  name: prod-fiat-shamir-transcript-guard
+spec:
+  require_domain_separation_tag: true
+  absorb_vk_and_public_inputs_first: true
+  forbid_unabsorbed_public_inputs: true
+  forbid_legacy_or_truncated_hash: true
+  sponge_capacity_bits_min: 256
+  hash_function_allowlist:
+    - BLAKE3
+    - SHA3-256
+    - SHA-384
+    - POSEIDON2-256

@@ -1310,6 +1310,92 @@ def run_local_benchmarks(iterations: int = 200) -> Dict[str, Any]:
         **_summarize_ms(b14_times_ms),
     }
 
+    # 3W. Plan B Round 4 Wave B2.4 Plonky3/WHIR FRI Soundness, Groth16 VK Auditor, Fiat-Shamir & ZK-Rollup Benchmark
+    from socrate_crypto.bn254_migration import audit_groth16_vk_json, evaluate_fri_whir_soundness
+
+    b24_times_ms: List[float] = []
+    last_b24_summary: Dict[str, Any] = {}
+    _bn_g2_gen = [
+        ["10857046999023057135944570762232829481370756359578518086990519993285655852781",
+         "11559732032986387107991004021392285783925812861821192530917403151452391805634"],
+        ["8495653923123431417604973247489272438418190587263600148770280649306958101930",
+         "4082367875863433681332203403145435568316851327593401208105741076214120093531"],
+        ["1", "0"],
+    ]
+    _bad_vk = {
+        "protocol": "groth16",
+        "curve": "bn128",
+        "nPublic": 2,
+        "vk_alpha_1": ["1", "2", "1"],
+        "vk_beta_2": _bn_g2_gen,
+        "vk_gamma_2": _bn_g2_gen,
+        "vk_delta_2": _bn_g2_gen,
+        "IC": [["1", "2", "1"], ["0", "0", "0"]],
+    }
+    with tempfile.TemporaryDirectory() as td_b24:
+        root_b24 = Path(td_b24)
+        (root_b24 / "fri_bad.yaml").write_text(
+            "apiVersion: zk.socrateai.org/v1\n"
+            "kind: Plonky3FriWhirSecurityPolicy\n"
+            "spec:\n"
+            "  log_blowup_min: 1\n"
+            "  num_queries_min: 16\n"
+            "  pow_grinding_bits_min: 0\n"
+            "  min_conjectured_bits: 64\n"
+            "  forbid_pairing_snark_wrapper: false\n",
+            encoding="utf-8",
+        )
+        (root_b24 / "fs_bad.yaml").write_text(
+            "apiVersion: zk.socrateai.org/v1\n"
+            "kind: FiatShamirTranscriptPolicy\n"
+            "spec:\n"
+            "  require_domain_separation_tag: false\n"
+            "  absorb_vk_and_public_inputs_first: false\n"
+            "  forbid_unabsorbed_public_inputs: false\n"
+            "  sponge_capacity_bits_min: 128\n"
+            "  hash_function_allowlist: [SHA1]\n",
+            encoding="utf-8",
+        )
+        (root_b24 / "rollup_bad.yaml").write_text(
+            "apiVersion: zk.socrateai.org/v1\n"
+            "kind: ZkRollupSettlementGatePolicy\n"
+            "spec:\n"
+            "  require_multi_prover_diversity: false\n"
+            "  forbid_single_pairing_settlement: false\n"
+            "  require_onchain_vk_hash_pinning: false\n"
+            "  forbid_instant_admin_verifier_upgrade: false\n"
+            "  challenge_window_seconds_min: 60\n",
+            encoding="utf-8",
+        )
+        (root_b24 / "kzg_bad.json").write_text(
+            '{\n'
+            '  "schema": "socrateai.eip4844_kzg_da_pqc_transition_policy/v1",\n'
+            '  "forbid_legacy_pairing_ceremony": false,\n'
+            '  "require_ceremony_transcript_verification": false,\n'
+            '  "require_da_hash_commitment_dual_anchor": false,\n'
+            '  "max_blob_finality_trust_window_days": 90\n'
+            '}\n',
+            encoding="utf-8",
+        )
+        for _ in range(15):
+            t0 = time.perf_counter_ns()
+            fri_ok = evaluate_fri_whir_soundness(log_blowup=3, num_queries=56, pow_bits=16, extension_field_bits=124, hash_bits=256)
+            vk_rep = audit_groth16_vk_json(_bad_vk)
+            b24_plan = generate_industry_remediation_plan(root_b24)
+            b24_times_ms.append((time.perf_counter_ns() - t0) / 1_000_000.0)
+            last_b24_summary = {
+                "fri_verdict": fri_ok["verdict"],
+                "fri_effective_classical_bits": fri_ok["effective_classical_bits"],
+                "vk_verdict": vk_rep["verdict"],
+                "vk_findings": vk_rep["finding_count"],
+                "policy_findings": b24_plan["total_findings"],
+                "dry_run_patch_diffs_count": b24_plan["dry_run_patch_diffs_count"],
+            }
+    results["plan_b_wave_b2_4_zk_rollup_kzg_fiat_shamir"] = {
+        **last_b24_summary,
+        **_summarize_ms(b24_times_ms),
+    }
+
     # 4. Rust `#![no_std]` `runux-crypto-fw` cargo test timing & exact count
     cargo_toml = ROOT / "patches" / "wave3" / "runux_kernel" / "Cargo.toml"
     cargo_bin = shutil.which("cargo") or (
@@ -1852,6 +1938,17 @@ def main(argv: Optional[List[str]] = None) -> int:
     b14_res = lb.get("plan_b_wave_b1_4_edge_certmgr_gateway_etcd")
     if not isinstance(b14_res, dict) or int(b14_res.get("total_findings", 0)) < 12 or int(b14_res.get("dry_run_patch_diffs_count", 0)) < 4:
         print("ERROR: Wave B1.4 Cloudflare/cert-manager/GatewayAPI/etcd local benchmark gate failed!", file=sys.stderr)
+        return 1
+    b24_res = lb.get("plan_b_wave_b2_4_zk_rollup_kzg_fiat_shamir")
+    if (
+        not isinstance(b24_res, dict)
+        or b24_res.get("fri_verdict") != "PASS"
+        or b24_res.get("vk_verdict") != "REJECT_CRITICAL_ZK_RISK"
+        or int(b24_res.get("vk_findings", 0)) < 4
+        or int(b24_res.get("policy_findings", 0)) < 18
+        or int(b24_res.get("dry_run_patch_diffs_count", 0)) < 4
+    ):
+        print("ERROR: Wave B2.4 FRI/Groth16-VK/Fiat-Shamir/Rollup local benchmark gate failed!", file=sys.stderr)
         return 1
     rust_res = lb.get("rust_runux_crypto_fw_tests")
     if rust_res is not None and rust_res.get("passed") is False:

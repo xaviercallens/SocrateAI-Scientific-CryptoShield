@@ -1504,13 +1504,18 @@ class TestIndustryPlanBSolution(unittest.TestCase):
             "zkvm-stark-wrapper-or-devmode",
             "ztna-or-linkerd-policy-weak",
             "edge-certmgr-gateway-etcd-weak",
+            "zk-fri-fiatshamir-rollup-weak",
         ):
             self.assertIn(bn_rule, _RULE_TO_WORKSTREAM)
 
         with tempfile.TemporaryDirectory() as td:
             out = Path(td) / "plan_b"
             manifest = generate_industry_plan_b_kit(out)
-            self.assertEqual(manifest["file_count"], 88)
+            self.assertEqual(manifest["file_count"], 92)
+            self.assertTrue((out / "b2_bn254_zk/plonky3_fri_whir_security_policy.yaml").is_file())
+            self.assertTrue((out / "b2_bn254_zk/fiat_shamir_transcript_hardening_policy.yaml").is_file())
+            self.assertTrue((out / "b2_bn254_zk/zk_rollup_proof_aggregation_gate.yaml").is_file())
+            self.assertTrue((out / "b2_bn254_zk/eip4844_kzg_da_pqc_transition_policy.json").is_file())
             self.assertTrue((out / "b1_webpki_proxies/cloudflare_edge_tls13_policy.tf").is_file())
             self.assertTrue((out / "b1_webpki_proxies/k8s_cert_manager_p384_issuer.yaml").is_file())
             self.assertTrue((out / "b1_webpki_proxies/k8s_gateway_api_tls13_policy.yaml").is_file())
@@ -12599,6 +12604,500 @@ class TestPlanBWaveB14EdgeCertmgrGatewayEtcd(unittest.TestCase):
                 by_file.get("gw_empty_tls.yaml"),
             )
             self.assertEqual(by_file.get("cf_dynamic_clean.tf", []), [], by_file.get("cf_dynamic_clean.tf"))
+
+
+class TestPlanBWaveB24ZkRollupKzgFiatShamir(unittest.TestCase):
+    """Plan B Round 4 Wave B2.4: Plonky3/WHIR FRI Soundness, Groth16 VK Auditor, Fiat-Shamir & ZK-Rollup Gate."""
+
+    def test_wave_b24_templates_self_audit_and_standard_matcher(self) -> None:
+        from socrate_crypto.bn254_migration import audit_bn254_directory
+        from socrate_crypto.industry_plan_b import generate_industry_plan_b_kit
+        from socrate_crypto.standard_matcher import match_standard_algorithm
+        from socrate_crypto.tls_pki_auditor import audit_config_directory
+
+        new_files = (
+            "plonky3_fri_whir_security_policy.yaml",
+            "fiat_shamir_transcript_hardening_policy.yaml",
+            "zk_rollup_proof_aggregation_gate.yaml",
+            "eip4844_kzg_da_pqc_transition_policy.json",
+        )
+        with tempfile.TemporaryDirectory() as td:
+            kit_dir = Path(td)
+            manifest = generate_industry_plan_b_kit(kit_dir)
+            self.assertGreaterEqual(manifest["file_count"], 92)
+            self.assertIn("planb", manifest["kit_version"])
+
+            b2_dir = kit_dir / "b2_bn254_zk"
+            repo_b2_dir = ROOT / "patches" / "industry_plan_b" / "b2_bn254_zk"
+            sub_dir = kit_dir / "b24_only"
+            sub_dir.mkdir()
+            for fn in new_files:
+                self.assertTrue((b2_dir / fn).is_file(), fn)
+                content = (b2_dir / fn).read_text(encoding="utf-8")
+                self.assertEqual(content, (repo_b2_dir / fn).read_text(encoding="utf-8"), f"Disk parity mismatch on {fn}")
+                (sub_dir / fn).write_text(content, encoding="utf-8")
+
+            # Strict JSON check
+            kzg_obj = json.loads((b2_dir / "eip4844_kzg_da_pqc_transition_policy.json").read_text(encoding="utf-8"))
+            self.assertTrue(kzg_obj["forbid_legacy_pairing_ceremony"])
+            self.assertTrue(kzg_obj["require_da_hash_commitment_dual_anchor"])
+
+            # 0 self-audit findings in BOTH config auditor & BN254 auditor across all 4 B2.4 templates
+            self.assertEqual(audit_config_directory(sub_dir)["finding_count"], 0)
+            self.assertEqual(audit_bn254_directory(sub_dir)["finding_count"], 0)
+
+        for alias in (
+            "zk-fri-fiatshamir-rollup-weak",
+            "zk-fri-weak-blowup-or-queries",
+            "zk-fiat-shamir-unabsorbed-inputs",
+            "zk-fiat-shamir-weak-hash",
+            "zk-rollup-instant-verifier-upgrade",
+            "zk-rollup-single-prover-or-timelock",
+            "zk-kzg-da-ceremony-weak",
+            "groth16-vk-gamma-equals-delta",
+            "groth16-vk-degenerate-point",
+            "groth16-vk-ic-length-mismatch",
+            "groth16-vk-duplicate-ic",
+        ):
+            m = match_standard_algorithm(alias)
+            self.assertIsNotNone(m, alias)
+            self.assertEqual(m["canonical_name"], "ZKVM-DEV-MODE-OR-WEAK-FRI", alias)
+            for fn in new_files:
+                self.assertIn(f"patches/industry_plan_b/b2_bn254_zk/{fn}", m["patch_kit_artifacts"])
+
+    def test_wave_b24_fri_whir_soundness_and_groth16_vk_auditor(self) -> None:
+        from socrate_crypto.bn254_migration import (
+            _BLS12_381_FP_PRIME,
+            audit_groth16_vk_json,
+            evaluate_fri_whir_soundness,
+        )
+
+        # 1. FRI/WHIR exact soundness math (56 queries * 1.5 + 16 PoW = 100.0b proven Johnson; min(184, 124, 128) = 124.0b classical)
+        ok = evaluate_fri_whir_soundness(log_blowup=3, num_queries=56, pow_bits=16, extension_field_bits=124, hash_bits=256, min_proven_johnson_bits=100.0)
+        self.assertEqual(ok["verdict"], "PASS", ok)
+        self.assertEqual(ok["blowup_factor"], 8)
+        self.assertEqual(ok["conjectured_query_bits"], 184.0)
+        self.assertEqual(ok["proven_johnson_query_bits"], 100.0)
+        self.assertEqual(ok["effective_classical_bits"], 124.0)
+
+        # Insufficient queries for Johnson bound (34 * 1.5 + 16 = 67 < 80) fails closed
+        low_j = evaluate_fri_whir_soundness(log_blowup=3, num_queries=34, pow_bits=16, extension_field_bits=124, hash_bits=256)
+        self.assertEqual(low_j["verdict"], "FAIL")
+        self.assertEqual(low_j["proven_johnson_query_bits"], 67.0)
+
+        # Base 31-bit field (no extension) fails closed
+        bad_ext = evaluate_fri_whir_soundness(log_blowup=3, num_queries=50, pow_bits=16, extension_field_bits=31, hash_bits=256)
+        self.assertEqual(bad_ext["verdict"], "FAIL")
+        self.assertEqual(bad_ext["effective_classical_bits"], 31.0)
+
+        # Type-confused bools/NaN fail closed
+        with self.assertRaises(ValueError):
+            evaluate_fri_whir_soundness(log_blowup=True, num_queries=40)  # type: ignore[arg-type]
+        with self.assertRaises(ValueError):
+            evaluate_fri_whir_soundness(log_blowup=3, num_queries=40, min_classical_bits=float("nan"))
+
+        # 2. Valid BLS12-381 Groth16 VK passes interim check (100% genuine prime-order G1[r] & G2[r] points!)
+        g1_1 = [
+            "0x17f1d3a73197d7942695638c4fa9ac0fc3688c4f9774b905a14e3a3f171bac586c55e83ff97a1aeffb3af00adb22c6bb",
+            "0x08b3f481e3aaa0f1a09e30ed741d8ae4fcf5e095d5d00af600db18cb2c04b3edd03cc744a2888ae40caa232946c5e7e1",
+            "1",
+        ]
+        g1_2 = [
+            "838589206289216005799424730305866328161735431124665289961769162861615689790485775997575391185127590486775437397838",
+            "3450209970729243429733164009999191867485184320918914219895632678707687208996709678363578245114137957452475385814312",
+            "1",
+        ]
+        g1_3 = [
+            "1527649530533633684281386512094328299672026648504329745640827351945739272160755686119065091946435084697047221031460",
+            "487897572011753812113448064805964756454529228648704488481988876974355015977479905373670519228592356747638779818193",
+            "1",
+        ]
+        g2_1 = [
+            ["0x024aa2b2f08f0a91260805272dc51051c6e47ad4fa403b02b4510b647ae3d1770bac0326a805bbefd48056c8c121bdb8",
+             "0x13e02b6052719f607dacd3a088274f65596bd0d09920b61ab5da61bbdc7f5049334cf11213945d57e5ac7d055d042b7e"],
+            ["0x0ce5d527727d6e118cc9cdc6da2e351aadfd9baa8cbdd3a76d429a695160d12c923ac9cc3baca289e193548608b82801",
+             "0x0606c4a02ea734cc32acd2b02bc28b99cb3e287e85a763af267492ab572e99ab3f370d275cec1da1aaa9075ff05f79be"],
+            ["1", "0"],
+        ]
+        g2_2 = [
+            ["3419974069068927546093595533691935972093267703063689549934039433172037728172434967174817854768758291501458544631891",
+             "1586560233067062236092888871453626466803933380746149805590083683748120990227823365075019078675272292060187343402359"],
+            ["678774053046495337979740195232911687527971909891867263302465188023833943429943242788645503130663197220262587963545",
+             "2374407843478705782611042739236452317510200146460567463070514850492917978226342495167066333366894448569891658583283"],
+            ["1", "0"],
+        ]
+        g2_3 = [
+            ["2795155019138475430256695697248607867022196082692926850257941893956680503583886174445899854256891620515274933186478",
+             "1418901263980595683832511076652430035654903023556505873032297534993731256453342997202098832403658787934376638965468"],
+            ["1713408536894110516522969272885192173669900392782465197506312048399987681703463801235485042423756235640603447122066",
+             "1376945178829045108008380835987620979304438294788415956605678509674588356753313865659068546846109894276784773457993"],
+            ["1", "0"],
+        ]
+        good_vk = {
+            "protocol": "groth16",
+            "curve": "bls12381",
+            "nPublic": 1,
+            "vk_alpha_1": g1_1,
+            "vk_beta_2": g2_1,
+            "vk_gamma_2": g2_2,
+            "vk_delta_2": g2_3,
+            "IC": [g1_2, g1_3],
+        }
+        res_ok = audit_groth16_vk_json(good_vk)
+        self.assertEqual(res_ok["verdict"], "PASS_INTERIM_BLS12_381", res_ok)
+        self.assertEqual(res_ok["finding_count"], 0)
+
+        # 3. Hostile BN254 VK with real BN254 G2 gamma == delta, off-curve G1, z=0 infinity, IC mismatch & duplicate IC
+        bn_g2_gen = [
+            ["10857046999023057135944570762232829481370756359578518086990519993285655852781",
+             "11559732032986387107991004021392285783925812861821192530917403151452391805634"],
+            ["8495653923123431417604973247489272438418190587263600148770280649306958101930",
+             "4082367875863433681332203403145435568316851327593401208105741076214120093531"],
+            ["1", "0"],
+        ]
+        hostile_vk = {
+            "protocol": "groth16",
+            "curve": "bn128",
+            "nPublic": 3,
+            "vk_alpha_1": ["1", "999", "1"],  # off-curve (999^2 != 1^3 + 3)
+            "vk_beta_2": [["1", "2"], ["3", "4"], ["0", "0"]],  # point at infinity!
+            "vk_gamma_2": bn_g2_gen,
+            "vk_delta_2": bn_g2_gen,  # gamma == delta!
+            "IC": [["1", "2", "1"], ["1", "2", "1"]],  # duplicate & len(IC)=2 != 4!
+        }
+        res_bad = audit_groth16_vk_json(hostile_vk)
+        self.assertEqual(res_bad["verdict"], "REJECT_CRITICAL_ZK_RISK")
+        toks = {f["matched_token"] for f in res_bad["findings"]}
+        for expected in (
+            "bn254",
+            "groth16-vk-gamma-equals-delta",
+            "groth16-vk-degenerate-point",
+            "groth16-vk-ic-length-mismatch",
+            "groth16-vk-duplicate-ic",
+        ):
+            self.assertIn(expected, toks, toks)
+
+    def test_wave_b24_zk_policies_auditor_and_rule23_diffs(self) -> None:
+        from socrate_crypto.industry_plan_b import generate_industry_remediation_plan
+        from socrate_crypto.tls_pki_auditor import audit_config_directory
+
+        with tempfile.TemporaryDirectory() as td:
+            root = Path(td)
+            (root / "fri_bad.yaml").write_text(
+                "apiVersion: zk.socrateai.org/v1\n"
+                "kind: Plonky3FriWhirSecurityPolicy\n"
+                "spec:\n"
+                "  log_blowup_min: 1\n"
+                "  num_queries_min: 16\n"
+                "  pow_grinding_bits_min: 0\n"
+                "  extension_field_bits_min: 31\n"
+                "  min_conjectured_bits: 64\n"
+                "  min_proven_johnson_bits: 40\n"
+                "  forbid_pairing_snark_wrapper: false\n",
+                encoding="utf-8",
+            )
+            (root / "fs_bad.yaml").write_text(
+                "apiVersion: zk.socrateai.org/v1\n"
+                "kind: FiatShamirTranscriptPolicy\n"
+                "spec:\n"
+                "  require_domain_separation_tag: false\n"
+                "  absorb_vk_and_public_inputs_first: false\n"
+                "  forbid_unabsorbed_public_inputs: false\n"
+                "  forbid_legacy_or_truncated_hash: false\n"
+                "  sponge_capacity_bits_min: 128\n"
+                "  hash_function_allowlist:\n",
+                encoding="utf-8",
+            )
+            (root / "rollup_bad.yaml").write_text(
+                "apiVersion: zk.socrateai.org/v1\n"
+                "kind: ZkRollupSettlementGatePolicy\n"
+                "spec:\n"
+                "  require_multi_prover_diversity: false\n"
+                "  min_independent_prover_families: 1\n"
+                "  forbid_single_pairing_settlement: false\n"
+                "  require_onchain_vk_hash_pinning: false\n"
+                "  forbid_instant_admin_verifier_upgrade: false\n"
+                "  challenge_window_seconds_min: 60\n"
+                "  require_timelock_verifier_upgrade_seconds_min: 60\n",
+                encoding="utf-8",
+            )
+            (root / "kzg_bad.json").write_text(
+                '{\n'
+                '  "schema": "socrateai.eip4844_kzg_da_pqc_transition_policy/v1",\n'
+                '  "notes": "Never set forbid_legacy_pairing_ceremony: false",\n'
+                '  "forbid_legacy_pairing_ceremony": false,\n'
+                '  "require_ceremony_transcript_verification": "true",\n'
+                '  "require_da_hash_commitment_dual_anchor": false,\n'
+                '  "max_blob_finality_trust_window_days": 90\n'
+                '}\n',
+                encoding="utf-8",
+            )
+            # Verify non-suppressible tokens survive .cryptoshieldignore!
+            (root / ".cryptoshieldignore").write_text("fs_bad.yaml\nrollup_bad.yaml\n", encoding="utf-8")
+
+            rep = audit_config_directory(root)
+            toks = {f["matched_token"] for f in rep["findings"]}
+            for expected in (
+                "zk-fri-weak-blowup-or-queries",
+                "zk-fiat-shamir-unabsorbed-inputs",
+                "zk-rollup-instant-verifier-upgrade",
+                "zk-kzg-da-ceremony-weak",
+            ):
+                self.assertIn(expected, toks, f"Missing {expected} in {toks}")
+
+            # Verify JSON type-confusion (`"true"` string) was rejected!
+            kzg_f = [f for f in rep["findings"] if f["location"].startswith("kzg_bad.json:")]
+            self.assertEqual(len(kzg_f), 4, kzg_f)
+
+            # Rule 23 safe dry-run diffs harden all 4 files without mutating JSON notes string!
+            plan = generate_industry_remediation_plan(root)
+            diffs = {d["file"]: d["unified_diff"] for d in plan["dry_run_patch_diffs"]}
+            for fn in ("fri_bad.yaml", "fs_bad.yaml", "rollup_bad.yaml", "kzg_bad.json"):
+                self.assertIn(fn, diffs, diffs.keys())
+            self.assertIn("+  forbid_pairing_snark_wrapper: true", diffs["fri_bad.yaml"])
+            self.assertIn("+  absorb_vk_and_public_inputs_first: true", diffs["fs_bad.yaml"])
+            self.assertIn("+  forbid_instant_admin_verifier_upgrade: true", diffs["rollup_bad.yaml"])
+            self.assertIn('+  "forbid_legacy_pairing_ceremony": true,', diffs["kzg_bad.json"])
+            self.assertNotIn("Never set forbid_legacy_pairing_ceremony: true", diffs["kzg_bad.json"])
+
+    def test_wave_b24_redteam_loop1_regressions(self) -> None:
+        """Lock all 11 Red-Team Loop 1 findings (RT-B24-C1..C3, H1..H5, M1..M2, L1)."""
+        from socrate_crypto.bn254_migration import (
+            _BLS12_381_FP_PRIME as p_bls,
+            audit_groth16_vk_json,
+            evaluate_fri_whir_soundness,
+        )
+        from socrate_crypto.industry_plan_b import generate_industry_remediation_plan
+        from socrate_crypto.tls_pki_auditor import audit_config_directory
+
+        # RT-B24-H2: evaluate_fri_whir_soundness upper bounds, inverted floors & effective_quantum_bits
+        with self.assertRaises(ValueError):
+            evaluate_fri_whir_soundness(log_blowup=100, num_queries=50)
+        with self.assertRaises(ValueError):
+            evaluate_fri_whir_soundness(log_blowup=3, num_queries=1 << 200)
+        with self.assertRaises(ValueError):
+            evaluate_fri_whir_soundness(log_blowup=3, num_queries=56, pow_bits=16, min_classical_bits=100.0, min_proven_johnson_bits=120.0)
+        q_ok = evaluate_fri_whir_soundness(log_blowup=3, num_queries=56, pow_bits=16, extension_field_bits=124, hash_bits=256)
+        self.assertIn("effective_quantum_bits", q_ok)
+        self.assertAlmostEqual(q_ok["effective_quantum_bits"], round(256 / 3.0, 2), places=2)
+
+        # RT-B24-C1, C2 & H4: Off-curve G2, Jacobian G2 gamma == delta, G1 torsion (0, 2), negated IC[1] == -IC[0], non-canonical strings!
+        g1_1 = [
+            "0x17f1d3a73197d7942695638c4fa9ac0fc3688c4f9774b905a14e3a3f171bac586c55e83ff97a1aeffb3af00adb22c6bb",
+            "0x08b3f481e3aaa0f1a09e30ed741d8ae4fcf5e095d5d00af600db18cb2c04b3edd03cc744a2888ae40caa232946c5e7e1",
+            "1",
+        ]
+        g1_1_neg = [g1_1[0], str((-int(g1_1[1], 16)) % p_bls), "1"]
+        g2_1 = [
+            ["0x024aa2b2f08f0a91260805272dc51051c6e47ad4fa403b02b4510b647ae3d1770bac0326a805bbefd48056c8c121bdb8",
+             "0x13e02b6052719f607dacd3a088274f65596bd0d09920b61ab5da61bbdc7f5049334cf11213945d57e5ac7d055d042b7e"],
+            ["0x0ce5d527727d6e118cc9cdc6da2e351aadfd9baa8cbdd3a76d429a695160d12c923ac9cc3baca289e193548608b82801",
+             "0x0606c4a02ea734cc32acd2b02bc28b99cb3e287e85a763af267492ab572e99ab3f370d275cec1da1aaa9075ff05f79be"],
+            ["1", "0"],
+        ]
+        # Jacobian scaling Z = (2, 0) -> X' = 4*X, Y' = 8*Y of g2_1
+        g2_1_jac = [
+            [str((4 * int(g2_1[0][0], 16)) % p_bls), str((4 * int(g2_1[0][1], 16)) % p_bls)],
+            [str((8 * int(g2_1[1][0], 16)) % p_bls), str((8 * int(g2_1[1][1], 16)) % p_bls)],
+            ["2", "0"],
+        ]
+        # Off-curve G2 rejected
+        vk_off_g2 = {"protocol": "groth16", "curve": "bls12381", "nPublic": 0, "vk_alpha_1": g1_1, "vk_beta_2": [["1", "2"], ["3", "4"], ["1", "0"]], "vk_gamma_2": g2_1, "vk_delta_2": g2_1_jac, "IC": [g1_1]}
+        r_off = audit_groth16_vk_json(vk_off_g2)
+        r_off_toks = {f["matched_token"] for f in r_off["findings"]}
+        self.assertIn("groth16-vk-degenerate-point", r_off_toks)
+        # Jacobian gamma == affine delta caught!
+        self.assertIn("groth16-vk-gamma-equals-delta", r_off_toks)
+
+        # Torsion G1 point (0, 2) rejected & negated IC[1] == -IC[0] caught!
+        vk_tor = {"protocol": "groth16", "curve": "bls12381", "nPublic": 1, "vk_alpha_1": ["0", "2", "1"], "vk_beta_2": g2_1, "vk_gamma_2": g2_1, "vk_delta_2": g2_1, "IC": [g1_1, g1_1_neg]}
+        r_tor = audit_groth16_vk_json(vk_tor)
+        self.assertTrue(any("subgroup" in f["summary"] or "torsion" in f["summary"] for f in r_tor["findings"]), r_tor)
+        self.assertTrue(any(f["matched_token"] == "groth16-vk-duplicate-ic" for f in r_tor["findings"]), r_tor)
+
+        # Non-canonical strings (`"+1"`, `"0x" + "f"*500`) rejected fail-closed!
+        vk_str = {"protocol": "groth16", "curve": "bls12381", "nPublic": 0, "vk_alpha_1": ["+0", "2", "1"], "vk_beta_2": g2_1, "vk_gamma_2": g2_1, "vk_delta_2": g2_1, "IC": [["0x" + "f" * 500, "2", "1"]]}
+        self.assertEqual(audit_groth16_vk_json(vk_str)["verdict"], "REJECT_CRITICAL_ZK_RISK")
+
+        # RT-B24-C3, H1, H3, H5, M1, L1: YAML/JSON auditor & Rule 23 edge cases
+        with tempfile.TemporaryDirectory() as td:
+            root = Path(td)
+            # C3: Omitted mandatory keys across known schemas
+            (root / "empty_fri.yaml").write_text("apiVersion: zk.socrateai.org/v1\nkind: Plonky3FriWhirSecurityPolicy\nspec: {}\n", encoding="utf-8")
+            (root / "empty_kzg.json").write_text('{"schema": "socrateai.eip4844_kzg_da_pqc_transition_policy/v1"}\n', encoding="utf-8")
+            # C3: YAML flow-map `{}` and `{enabled: false}` bypasses
+            (root / "flow_bypass.yaml").write_text(
+                "apiVersion: zk.socrateai.org/v1\n"
+                "kind: ZkRollupSettlementGatePolicy\n"
+                "spec:\n"
+                "  forbid_instant_admin_verifier_upgrade: {enabled: false}\n"
+                "  require_onchain_vk_hash_pinning: {}\n",
+                encoding="utf-8",
+            )
+            # H1: Compound FRI inconsistency (28 * 2 + 12 = 68 < 124) & inverted Johnson > conjectured
+            (root / "compound_fri.yaml").write_text(
+                "apiVersion: zk.socrateai.org/v1\n"
+                "kind: Plonky3FriWhirSecurityPolicy\n"
+                "spec:\n"
+                "  log_blowup_min: 2\n"
+                "  num_queries_min: 28\n"
+                "  pow_grinding_bits_min: 12\n"
+                "  extension_field_bits_min: 124\n"
+                "  min_conjectured_bits: 100\n"
+                "  min_proven_johnson_bits: 120\n"
+                "  forbid_pairing_snark_wrapper: true\n",
+                encoding="utf-8",
+            )
+            # H3: Malformed JSON fail-closed & YAML type-confusion (`"true"`, `3.5`, `"[BLAKE3]"`, empty list item `""`)
+            (root / "malformed_kzg.json").write_text('{"schema": "socrateai.eip4844_kzg_da_pqc_transition_policy/v1", "forbid_legacy_pairing_ceremony": false,}\n', encoding="utf-8")
+            (root / "yaml_type_conf.yaml").write_text(
+                "apiVersion: zk.socrateai.org/v1\n"
+                "kind: FiatShamirTranscriptPolicy\n"
+                "spec:\n"
+                '  require_domain_separation_tag: "true"\n'
+                "  absorb_vk_and_public_inputs_first: 1\n"
+                "  forbid_unabsorbed_public_inputs: yes\n"
+                "  forbid_legacy_or_truncated_hash: true\n"
+                '  sponge_capacity_bits_min: "256"\n'
+                '  hash_function_allowlist: [BLAKE3, "", SHA3-256]\n',
+                encoding="utf-8",
+            )
+            # H5: YAML block scalar `|` prose MUST produce 0 findings and 0 Rule 23 diffs!
+            (root / "block_scalar_clean.yaml").write_text(
+                "apiVersion: zk.socrateai.org/v1\n"
+                "kind: ZkRollupSettlementGatePolicy\n"
+                "metadata:\n"
+                "  annotations:\n"
+                "    docs: |\n"
+                "      Do NOT set:\n"
+                "      forbid_instant_admin_verifier_upgrade: false\n"
+                "spec:\n"
+                "  require_multi_prover_diversity: true\n"
+                "  min_independent_prover_families: 2\n"
+                "  forbid_single_pairing_settlement: true\n"
+                "  require_onchain_vk_hash_pinning: true\n"
+                "  forbid_instant_admin_verifier_upgrade: true\n"
+                "  challenge_window_seconds_min: 86400\n"
+                "  require_timelock_verifier_upgrade_seconds_min: 604800\n",
+                encoding="utf-8",
+            )
+            # M1 & L1: Partial KZG JSON (`require_ceremony_transcript_verification: false`) gets Rule 23 diff with Wave B2.4 note!
+            (root / "partial_kzg.json").write_text('{"require_ceremony_transcript_verification": false}\n', encoding="utf-8")
+
+            rep = audit_config_directory(root)
+            by_file: dict = {}
+            for f in rep["findings"]:
+                by_file.setdefault(f["location"].split(":")[0], []).append(f)
+
+            self.assertGreaterEqual(len(by_file.get("empty_fri.yaml", [])), 7)
+            self.assertGreaterEqual(len(by_file.get("empty_kzg.json", [])), 4)
+            self.assertTrue(any(f["matched_token"] == "zk-rollup-instant-verifier-upgrade" for f in by_file.get("flow_bypass.yaml", [])))
+            self.assertGreaterEqual(len(by_file.get("compound_fri.yaml", [])), 2)
+            self.assertTrue(any(f["matched_token"] == "zk-kzg-da-ceremony-weak" for f in by_file.get("malformed_kzg.json", [])))
+            self.assertGreaterEqual(len(by_file.get("yaml_type_conf.yaml", [])), 5)
+            self.assertEqual(by_file.get("block_scalar_clean.yaml", []), [], by_file.get("block_scalar_clean.yaml"))
+
+            plan = generate_industry_remediation_plan(root)
+            diff_map = {d["file"]: d for d in plan["dry_run_patch_diffs"]}
+            self.assertNotIn("block_scalar_clean.yaml", diff_map)
+            self.assertIn("partial_kzg.json", diff_map)
+            self.assertTrue(any("Wave B2.4" in note for note in diff_map["partial_kzg.json"]["changes_summary"]), diff_map["partial_kzg.json"])
+
+    def test_wave_b24_redteam_loop2_regressions(self) -> None:
+        """Lock all 4 Red-Team Loop 2 findings (RT-B24-L2-H1..H3, M1)."""
+        from socrate_crypto.industry_plan_b import generate_industry_remediation_plan
+        from socrate_crypto.tls_pki_auditor import audit_config_directory
+
+        with tempfile.TemporaryDirectory() as td:
+            root = Path(td)
+            # RT-B24-L2-H1: Huge 400-digit integer in YAML & JSON MUST NOT crash with OverflowError!
+            huge_n = "9" * 400
+            (root / "huge_fri.yaml").write_text(
+                "apiVersion: zk.socrateai.org/v1\n"
+                "kind: Plonky3FriWhirSecurityPolicy\n"
+                "spec:\n"
+                "  log_blowup_min: 3\n"
+                f"  num_queries_min: {huge_n}\n"
+                "  pow_grinding_bits_min: 16\n"
+                "  extension_field_bits_min: 124\n"
+                "  min_conjectured_bits: 124\n"
+                "  min_proven_johnson_bits: 100\n"
+                "  forbid_pairing_snark_wrapper: true\n",
+                encoding="utf-8",
+            )
+            (root / "huge_fri.json").write_text(
+                '{"kind": "Plonky3FriWhirSecurityPolicy", "spec": {"log_blowup_min": 3, "num_queries_min": ' + huge_n + ', "pow_grinding_bits_min": 16, "extension_field_bits_min": 124, "min_conjectured_bits": 124, "min_proven_johnson_bits": 100, "forbid_pairing_snark_wrapper": true}}\n',
+                encoding="utf-8",
+            )
+            # RT-B24-L2-H2: Metadata label pollution MUST NOT satisfy mandatory `spec:` keys!
+            (root / "meta_shadow_rollup.yaml").write_text(
+                "apiVersion: zk.socrateai.org/v1\n"
+                "kind: ZkRollupSettlementGatePolicy\n"
+                "metadata:\n"
+                "  name: shadow\n"
+                "  labels:\n"
+                "    require_multi_prover_diversity: true\n"
+                "    min_independent_prover_families: 2\n"
+                "    forbid_single_pairing_settlement: true\n"
+                "    require_onchain_vk_hash_pinning: true\n"
+                "    forbid_instant_admin_verifier_upgrade: true\n"
+                "    challenge_window_seconds_min: 86400\n"
+                "    require_timelock_verifier_upgrade_seconds_min: 604800\n"
+                "spec: {}\n",
+                encoding="utf-8",
+            )
+            # RT-B24-L2-H3: Valid Kubernetes-style JSON (`kubectl -o json`) MUST produce 0 false positives!
+            (root / "k8s_fri_valid.json").write_text(
+                json.dumps({
+                    "apiVersion": "zk.socrateai.org/v1",
+                    "kind": "Plonky3FriWhirSecurityPolicy",
+                    "metadata": {"name": "valid-k8s-json"},
+                    "spec": {
+                        "log_blowup_min": 3,
+                        "num_queries_min": 56,
+                        "pow_grinding_bits_min": 16,
+                        "extension_field_bits_min": 124,
+                        "min_conjectured_bits": 124,
+                        "min_proven_johnson_bits": 100,
+                        "forbid_pairing_snark_wrapper": True,
+                    },
+                }, indent=2) + "\n",
+                encoding="utf-8",
+            )
+            # RT-B24-L2-M1: YAML 1.2 indent-before-chomping (`|2-`) block scalar prose MUST produce 0 findings & 0 diffs!
+            (root / "block_scalar_2minus.yaml").write_text(
+                "apiVersion: zk.socrateai.org/v1\n"
+                "kind: ZkRollupSettlementGatePolicy\n"
+                "metadata:\n"
+                "  annotations:\n"
+                "    docs: |2-\n"
+                "      Do NOT set:\n"
+                "      forbid_instant_admin_verifier_upgrade: false\n"
+                "spec:\n"
+                "  require_multi_prover_diversity: true\n"
+                "  min_independent_prover_families: 2\n"
+                "  forbid_single_pairing_settlement: true\n"
+                "  require_onchain_vk_hash_pinning: true\n"
+                "  forbid_instant_admin_verifier_upgrade: true\n"
+                "  challenge_window_seconds_min: 86400\n"
+                "  require_timelock_verifier_upgrade_seconds_min: 604800\n",
+                encoding="utf-8",
+            )
+
+            rep = audit_config_directory(root)
+            by_file: dict = {}
+            for f in rep["findings"]:
+                by_file.setdefault(f["location"].split(":")[0], []).append(f)
+
+            self.assertTrue(any(f["matched_token"] == "zk-fri-weak-blowup-or-queries" for f in by_file.get("huge_fri.yaml", [])))
+            self.assertTrue(any(f["matched_token"] == "zk-fri-weak-blowup-or-queries" for f in by_file.get("huge_fri.json", [])))
+            self.assertGreaterEqual(len(by_file.get("meta_shadow_rollup.yaml", [])), 7, by_file.get("meta_shadow_rollup.yaml"))
+            self.assertEqual(by_file.get("k8s_fri_valid.json", []), [], by_file.get("k8s_fri_valid.json"))
+            self.assertEqual(by_file.get("block_scalar_2minus.yaml", []), [], by_file.get("block_scalar_2minus.yaml"))
+
+            plan = generate_industry_remediation_plan(root)
+            diff_files = {d["file"] for d in plan["dry_run_patch_diffs"]}
+            self.assertNotIn("block_scalar_2minus.yaml", diff_files)
 
 
 class TestSkillSelftests(unittest.TestCase):

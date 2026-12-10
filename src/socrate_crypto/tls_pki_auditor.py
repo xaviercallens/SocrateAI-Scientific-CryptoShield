@@ -8669,7 +8669,581 @@ def audit_config_directory(target_dir: Path, ignore_dirs: Optional[Sequence[str]
                                 )
                             )
 
-    # REX-002, RT-B33-08, RT-B53-05, RT-B63-H4 & Wave B1.4: Apply audited `.cryptoshieldignore` & inline suppressions (NEVER suppressing secret/key-leak, VPN PSK, HSM key-extractable, unsigned in-toto envelopes, or unauthenticated etcd!)
+            # ------------------------------------------------------------------
+            # Plan B Round 4 — Wave B2.4: Plonky3/WHIR FRI Soundness, Fiat-Shamir
+            # Transcript, L2 ZK-Rollup Multi-Prover & EIP-4844 KZG DA Auditor
+            # ------------------------------------------------------------------
+            if path.suffix.lower() in {".yml", ".yaml", ".json"}:
+                _ZK_B24_MARKERS = re.compile(
+                    r"\b(?:Plonky3FriWhirSecurityPolicy|FiatShamirTranscriptPolicy|ZkRollupSettlementGatePolicy|eip4844_kzg_da_pqc_transition_policy|log_blowup_min|num_queries_min|pow_grinding_bits_min|extension_field_bits_min|min_conjectured_bits|min_proven_johnson_bits|forbid_pairing_snark_wrapper|require_domain_separation_tag|absorb_vk_and_public_inputs_first|forbid_unabsorbed_public_inputs|forbid_legacy_or_truncated_hash|sponge_capacity_bits_min|hash_function_allowlist|require_multi_prover_diversity|min_independent_prover_families|forbid_single_pairing_settlement|require_onchain_vk_hash_pinning|forbid_instant_admin_verifier_upgrade|challenge_window_seconds_min|require_timelock_verifier_upgrade_seconds_min|forbid_legacy_pairing_ceremony|require_ceremony_transcript_verification|require_da_hash_commitment_dual_anchor|max_blob_finality_trust_window_days)\b"
+                )
+                if _ZK_B24_MARKERS.search(full_active):
+                    b24_seen: set = set()
+                    _ZK_SAFE_HASHES = frozenset({
+                        "BLAKE3", "BLAKE3-256", "BLAKE3_256",
+                        "SHA3-256", "SHA3-384", "SHA3-512", "KECCAK-256", "KECCAK256",
+                        "SHA-256", "SHA256", "SHA-384", "SHA384", "SHA-512", "SHA512",
+                        "POSEIDON2-256", "POSEIDON2_256", "POSEIDON-256", "RESCUE-PRIME-256",
+                    })
+                    _B24_LIST_KEYS = frozenset({"hash_function_allowlist"})
+                    _B24_POLICY_KEYS = frozenset({
+                        "log_blowup_min",
+                        "num_queries_min",
+                        "pow_grinding_bits_min",
+                        "extension_field_bits_min",
+                        "min_conjectured_bits",
+                        "min_proven_johnson_bits",
+                        "forbid_pairing_snark_wrapper",
+                        "require_domain_separation_tag",
+                        "absorb_vk_and_public_inputs_first",
+                        "forbid_unabsorbed_public_inputs",
+                        "forbid_legacy_or_truncated_hash",
+                        "sponge_capacity_bits_min",
+                        "hash_function_allowlist",
+                        "require_multi_prover_diversity",
+                        "min_independent_prover_families",
+                        "forbid_single_pairing_settlement",
+                        "require_onchain_vk_hash_pinning",
+                        "forbid_instant_admin_verifier_upgrade",
+                        "challenge_window_seconds_min",
+                        "require_timelock_verifier_upgrade_seconds_min",
+                        "forbid_legacy_pairing_ceremony",
+                        "require_ceremony_transcript_verification",
+                        "require_da_hash_commitment_dual_anchor",
+                        "max_blob_finality_trust_window_days",
+                    })
+
+                    def _emit_b24(
+                        ln_i: int,
+                        sev: str,
+                        std: str,
+                        summary: str,
+                        rem: str,
+                        tok: str,
+                        key_low: str = "",
+                        detail_key: str = "",
+                    ) -> None:
+                        k_z = (tok, key_low, detail_key, ln_i)
+                        if k_z in b24_seen:
+                            return
+                        b24_seen.add(k_z)
+                        findings.append(
+                            AuditFinding(
+                                rule_id="zk-fri-fiatshamir-rollup-weak",
+                                severity=sev,
+                                standard=std,
+                                location=f"{rel}:{ln_i}",
+                                summary=summary,
+                                remediation=rem,
+                                matched_token=tok,
+                            )
+                        )
+
+                    def _parse_b24_bool(raw_v: Any, strict_json: bool = False) -> Optional[bool]:
+                        if isinstance(raw_v, bool):
+                            return raw_v
+                        if strict_json:
+                            return None
+                        # RT-B24-H3: Strict YAML boolean parsing — reject quoted `"true"`, int `1`, and YAML 1.1 `yes`/`on`!
+                        if isinstance(raw_v, str):
+                            s_raw = raw_v.strip()
+                            if not s_raw or (len(s_raw) >= 2 and s_raw[0] in ('"', "'") and s_raw[-1] == s_raw[0]):
+                                return None
+                            sl = s_raw.lower()
+                            if sl == "true":
+                                return True
+                            if sl == "false":
+                                return False
+                        return None
+
+                    def _parse_b24_int(raw_v: Any, strict_json: bool = False) -> Tuple[Optional[int], bool]:
+                        # RT-B24-H3 & RT-B24-L2-H1: Require bounded exact unquoted integers (reject bools, quoted strings, floats, huge ints > 10^12)!
+                        if raw_v is None or isinstance(raw_v, bool):
+                            return None, True
+                        if isinstance(raw_v, int):
+                            return (raw_v, False) if abs(raw_v) <= 10**12 else (None, True)
+                        if isinstance(raw_v, float):
+                            return None, True
+                        if strict_json:
+                            return None, True
+                        if isinstance(raw_v, str):
+                            s_raw = raw_v.strip()
+                            if not s_raw or len(s_raw) > 15 or (len(s_raw) >= 2 and s_raw[0] in ('"', "'") and s_raw[-1] == s_raw[0]):
+                                return None, True
+                            if re.fullmatch(r"-?[0-9]+", s_raw):
+                                iv = int(s_raw)
+                                return (iv, False) if abs(iv) <= 10**12 else (None, True)
+                        return None, True
+
+                    def _eval_b24_kv(
+                        key_low: str,
+                        raw_val: Any,
+                        ln_i: int,
+                        strict_json: bool = False,
+                        fri_bag: Optional[Dict[str, Tuple[int, int]]] = None,
+                    ) -> None:
+                        v_bool = _parse_b24_bool(raw_val, strict_json=strict_json)
+
+                        # 1. Plonky3 / WHIR FRI Soundness Policy
+                        if key_low == "log_blowup_min":
+                            vn, vb = _parse_b24_int(raw_val, strict_json=strict_json)
+                            if not vb and vn is not None and fri_bag is not None:
+                                fri_bag[key_low] = (vn, ln_i)
+                            if vb or vn is None or vn < 2:
+                                _emit_b24(ln_i, "CRITICAL", "Ben-Sasson FRI / Plonky3 / WHIR / Plan B Wave B2.4",
+                                          f"Plonky3/WHIR policy sets weak/invalid `log_blowup_min: {raw_val}` (must be integer >= 2).",
+                                          "Set `log_blowup_min: 3` (8x blowup) (`plonky3_fri_whir_security_policy.yaml`).",
+                                          "zk-fri-weak-blowup-or-queries", key_low=key_low)
+                        elif key_low == "num_queries_min":
+                            vn, vb = _parse_b24_int(raw_val, strict_json=strict_json)
+                            if not vb and vn is not None and fri_bag is not None:
+                                fri_bag[key_low] = (vn, ln_i)
+                            if vb or vn is None or vn < 28:
+                                _emit_b24(ln_i, "CRITICAL", "Ben-Sasson FRI / Plonky3 / WHIR / Plan B Wave B2.4",
+                                          f"Plonky3/WHIR policy sets insufficient/invalid `num_queries_min: {raw_val}` (must be integer >= 28).",
+                                          "Set `num_queries_min: 56` with `log_blowup_min: 3` & `pow_grinding_bits_min: 16` (100b proven Johnson / 124b classical) (`plonky3_fri_whir_security_policy.yaml`).",
+                                          "zk-fri-weak-blowup-or-queries", key_low=key_low)
+                        elif key_low == "pow_grinding_bits_min":
+                            vn, vb = _parse_b24_int(raw_val, strict_json=strict_json)
+                            if not vb and vn is not None and fri_bag is not None:
+                                fri_bag[key_low] = (vn, ln_i)
+                            if vb or vn is None or vn < 12:
+                                _emit_b24(ln_i, "HIGH", "ethSTARK / Plonky3 PoW Grinding / Plan B Wave B2.4",
+                                          f"Plonky3/WHIR policy sets weak/invalid `pow_grinding_bits_min: {raw_val}` (must be integer >= 12).",
+                                          "Set `pow_grinding_bits_min: 16` (`plonky3_fri_whir_security_policy.yaml`).",
+                                          "zk-fri-weak-blowup-or-queries", key_low=key_low)
+                        elif key_low == "extension_field_bits_min":
+                            vn, vb = _parse_b24_int(raw_val, strict_json=strict_json)
+                            if not vb and vn is not None and fri_bag is not None:
+                                fri_bag[key_low] = (vn, ln_i)
+                            if vb or vn is None or vn < 100:
+                                _emit_b24(ln_i, "CRITICAL", "Schwartz-Zippel Extension Field Floor / Plan B Wave B2.4",
+                                          f"Plonky3/WHIR policy sets weak/invalid `extension_field_bits_min: {raw_val}` (must be integer >= 100 bits).",
+                                          "Use a >=124-bit extension field (e.g. KoalaBear/BabyBear Ext4) (`plonky3_fri_whir_security_policy.yaml`).",
+                                          "zk-fri-weak-blowup-or-queries", key_low=key_low)
+                        elif key_low == "min_conjectured_bits":
+                            vn, vb = _parse_b24_int(raw_val, strict_json=strict_json)
+                            if not vb and vn is not None and fri_bag is not None:
+                                fri_bag[key_low] = (vn, ln_i)
+                            if vb or vn is None or vn < 100:
+                                _emit_b24(ln_i, "CRITICAL", "Plonky3 / WHIR Soundness Floor / Plan B Wave B2.4",
+                                          f"Plonky3/WHIR policy sets sub-100-bit or invalid `min_conjectured_bits: {raw_val}`.",
+                                          "Set `min_conjectured_bits: 124` (`plonky3_fri_whir_security_policy.yaml`).",
+                                          "zk-fri-weak-blowup-or-queries", key_low=key_low)
+                        elif key_low == "min_proven_johnson_bits":
+                            vn, vb = _parse_b24_int(raw_val, strict_json=strict_json)
+                            if not vb and vn is not None and fri_bag is not None:
+                                fri_bag[key_low] = (vn, ln_i)
+                            if vb or vn is None or vn < 80:
+                                _emit_b24(ln_i, "HIGH", "Johnson-Bound Proven FRI Floor / Plan B Wave B2.4",
+                                          f"Plonky3/WHIR policy sets weak/invalid `min_proven_johnson_bits: {raw_val}` (must be integer >= 80).",
+                                          "Set `min_proven_johnson_bits: 100` (`plonky3_fri_whir_security_policy.yaml`).",
+                                          "zk-fri-weak-blowup-or-queries", key_low=key_low)
+                        elif key_low == "forbid_pairing_snark_wrapper" and v_bool is not True:
+                            _emit_b24(ln_i, "CRITICAL", "Botrel ePrint 2026/2831 / NSA PP-26-4956 / Plan B Wave B2.4",
+                                      f"STARK policy fails to enforce `forbid_pairing_snark_wrapper: true` (got `{raw_val}`).",
+                                      "Set `forbid_pairing_snark_wrapper: true` (`plonky3_fri_whir_security_policy.yaml`).",
+                                      "zk-fri-weak-blowup-or-queries", key_low=key_low)
+
+                        # 2. Fiat-Shamir Transcript Hardening Policy (Frozen Heart defense)
+                        elif key_low == "require_domain_separation_tag" and v_bool is not True:
+                            _emit_b24(ln_i, "HIGH", "RFC 9380 / Fiat-Shamir Domain Separation / Plan B Wave B2.4",
+                                      f"Fiat-Shamir transcript policy fails to enforce `require_domain_separation_tag: true` (got `{raw_val}`).",
+                                      "Set `require_domain_separation_tag: true` (`fiat_shamir_transcript_hardening_policy.yaml`).",
+                                      "zk-fiat-shamir-weak-hash", key_low=key_low)
+                        elif key_low == "absorb_vk_and_public_inputs_first" and v_bool is not True:
+                            _emit_b24(ln_i, "CRITICAL", "Frozen Heart Disclosure / Fiat-Shamir / Plan B Wave B2.4",
+                                      f"Fiat-Shamir transcript policy fails to enforce `absorb_vk_and_public_inputs_first: true` (got `{raw_val}`, enables Frozen Heart proof forgery!).",
+                                      "Set `absorb_vk_and_public_inputs_first: true` (`fiat_shamir_transcript_hardening_policy.yaml`).",
+                                      "zk-fiat-shamir-unabsorbed-inputs", key_low=key_low)
+                        elif key_low == "forbid_unabsorbed_public_inputs" and v_bool is not True:
+                            _emit_b24(ln_i, "CRITICAL", "Frozen Heart Disclosure / Fiat-Shamir / Plan B Wave B2.4",
+                                      f"Fiat-Shamir transcript policy fails to enforce `forbid_unabsorbed_public_inputs: true` (got `{raw_val}`).",
+                                      "Set `forbid_unabsorbed_public_inputs: true` (`fiat_shamir_transcript_hardening_policy.yaml`).",
+                                      "zk-fiat-shamir-unabsorbed-inputs", key_low=key_low)
+                        elif key_low == "forbid_legacy_or_truncated_hash" and v_bool is not True:
+                            _emit_b24(ln_i, "HIGH", "Fiat-Shamir Collision Resistance / Plan B Wave B2.4",
+                                      f"Fiat-Shamir transcript policy fails to enforce `forbid_legacy_or_truncated_hash: true` (got `{raw_val}`).",
+                                      "Set `forbid_legacy_or_truncated_hash: true` (`fiat_shamir_transcript_hardening_policy.yaml`).",
+                                      "zk-fiat-shamir-weak-hash", key_low=key_low)
+                        elif key_low == "sponge_capacity_bits_min":
+                            vn, vb = _parse_b24_int(raw_val, strict_json=strict_json)
+                            if vb or vn is None or vn < 256:
+                                _emit_b24(ln_i, "HIGH", "Fiat-Shamir Sponge Capacity / Plan B Wave B2.4",
+                                          f"Fiat-Shamir transcript sets weak/invalid `sponge_capacity_bits_min: {raw_val}` (must be integer >= 256 bits).",
+                                          "Set `sponge_capacity_bits_min: 256` (`fiat_shamir_transcript_hardening_policy.yaml`).",
+                                          "zk-fiat-shamir-weak-hash", key_low=key_low)
+                        elif key_low == "hash_function_allowlist":
+                            h_list: Optional[List[str]] = None
+                            h_inv = False
+                            if strict_json:
+                                if isinstance(raw_val, list) and all(isinstance(x, str) and x.strip() for x in raw_val):
+                                    h_list = [x.strip() for x in raw_val]
+                                else:
+                                    h_inv = True
+                            else:
+                                if isinstance(raw_val, list):
+                                    if all(isinstance(x, str) and x.strip().strip("\"'").strip() for x in raw_val):
+                                        h_list = [x.strip().strip("\"'").strip() for x in raw_val]
+                                    else:
+                                        h_inv = True
+                                elif isinstance(raw_val, str):
+                                    s_raw = raw_val.strip()
+                                    # RT-B24-H3: Reject quoted string masquerading as flow list (`"[BLAKE3]"`)!
+                                    if len(s_raw) >= 2 and s_raw[0] in ('"', "'") and s_raw[-1] == s_raw[0]:
+                                        inner_q = s_raw[1:-1].strip()
+                                        if not inner_q or inner_q.startswith("[") or inner_q.startswith("{"):
+                                            h_inv = True
+                                        else:
+                                            h_list = [inner_q]
+                                    elif s_raw.startswith("[") and s_raw.endswith("]"):
+                                        inner_fl = s_raw[1:-1].strip()
+                                        if not inner_fl:
+                                            h_list = []
+                                        else:
+                                            parts = [p.strip() for p in inner_fl.split(",")]
+                                            cleaned_parts: List[str] = []
+                                            for p_item in parts:
+                                                # Reject empty items (`[BLAKE3, "", SHA3-256]`) or nested brackets/braces!
+                                                if not p_item or p_item in ('""', "''") or "[" in p_item or "]" in p_item or "{" in p_item:
+                                                    h_inv = True
+                                                    break
+                                                pc = p_item.strip("\"'").strip()
+                                                if not pc:
+                                                    h_inv = True
+                                                    break
+                                                cleaned_parts.append(pc)
+                                            h_list = cleaned_parts
+                                    else:
+                                        sc = s_raw.strip("\"'").strip()
+                                        if sc.lower() in ("", "null", "none", "~") or sc.startswith("{"):
+                                            h_list = []
+                                        else:
+                                            h_list = [sc]
+                                elif raw_val is None:
+                                    h_list = []
+                                else:
+                                    h_inv = True
+                            if h_inv or h_list is None or len(h_list) == 0:
+                                _emit_b24(ln_i, "CRITICAL", "Fiat-Shamir Hash Allowlist / Plan B Wave B2.4",
+                                          f"Fiat-Shamir policy defines empty or malformed `hash_function_allowlist` ({raw_val!r}).",
+                                          'Restrict `hash_function_allowlist` to `["BLAKE3", "SHA3-256", "SHA-384", "POSEIDON2-256"]` (`fiat_shamir_transcript_hardening_policy.yaml`).',
+                                          "zk-fiat-shamir-weak-hash", key_low=key_low, detail_key="EMPTY_OR_INVALID")
+                            else:
+                                for h_item in h_list:
+                                    hu = h_item.upper()
+                                    if hu not in _ZK_SAFE_HASHES:
+                                        _emit_b24(ln_i, "CRITICAL", "Fiat-Shamir Hash Allowlist / Plan B Wave B2.4",
+                                                  f"Fiat-Shamir transcript allows weak/unapproved hash `{h_item}`.",
+                                                  'Restrict `hash_function_allowlist` to 256/384-bit collision-resistant hashes (`fiat_shamir_transcript_hardening_policy.yaml`).',
+                                                  "zk-fiat-shamir-weak-hash", key_low=key_low, detail_key=hu)
+
+                        # 3. L2 ZK-Rollup Multi-Prover & Verifier Timelock Policy
+                        elif key_low == "require_multi_prover_diversity" and v_bool is not True:
+                            _emit_b24(ln_i, "HIGH", "L2 ZK-Rollup Multi-Prover Defense / Plan B Wave B2.4",
+                                      f"ZK-Rollup settlement gate disables `require_multi_prover_diversity: {raw_val}`.",
+                                      "Set `require_multi_prover_diversity: true` (`zk_rollup_proof_aggregation_gate.yaml`).",
+                                      "zk-rollup-single-prover-or-timelock", key_low=key_low)
+                        elif key_low == "min_independent_prover_families":
+                            vn, vb = _parse_b24_int(raw_val, strict_json=strict_json)
+                            if vb or vn is None or vn < 2:
+                                _emit_b24(ln_i, "HIGH", "L2 ZK-Rollup Multi-Prover Defense / Plan B Wave B2.4",
+                                          f"ZK-Rollup gate sets `min_independent_prover_families: {raw_val}` (must be integer >= 2).",
+                                          "Set `min_independent_prover_families: 2` (`zk_rollup_proof_aggregation_gate.yaml`).",
+                                          "zk-rollup-single-prover-or-timelock", key_low=key_low)
+                        elif key_low == "forbid_single_pairing_settlement" and v_bool is not True:
+                            _emit_b24(ln_i, "CRITICAL", "Botrel ePrint 2026/2831 / L2 Settlement / Plan B Wave B2.4",
+                                      f"ZK-Rollup gate fails to enforce `forbid_single_pairing_settlement: true` (got `{raw_val}`).",
+                                      "Set `forbid_single_pairing_settlement: true` (`zk_rollup_proof_aggregation_gate.yaml`).",
+                                      "zk-rollup-single-prover-or-timelock", key_low=key_low)
+                        elif key_low == "require_onchain_vk_hash_pinning" and v_bool is not True:
+                            _emit_b24(ln_i, "CRITICAL", "On-Chain Verifier Key Integrity / Plan B Wave B2.4",
+                                      f"ZK-Rollup gate fails to enforce `require_onchain_vk_hash_pinning: true` (got `{raw_val}`).",
+                                      "Set `require_onchain_vk_hash_pinning: true` (`zk_rollup_proof_aggregation_gate.yaml`).",
+                                      "zk-rollup-instant-verifier-upgrade", key_low=key_low)
+                        elif key_low == "forbid_instant_admin_verifier_upgrade" and v_bool is not True:
+                            _emit_b24(ln_i, "CRITICAL", "L2BEAT Stage-2 / Verifier Timelock / Plan B Wave B2.4",
+                                      f"ZK-Rollup gate allows instant admin verifier swap (`forbid_instant_admin_verifier_upgrade: {raw_val}`).",
+                                      "Set `forbid_instant_admin_verifier_upgrade: true` with >=7d timelock (`zk_rollup_proof_aggregation_gate.yaml`).",
+                                      "zk-rollup-instant-verifier-upgrade", key_low=key_low)
+                        elif key_low == "challenge_window_seconds_min":
+                            vn, vb = _parse_b24_int(raw_val, strict_json=strict_json)
+                            if vb or vn is None or vn < 43200:
+                                _emit_b24(ln_i, "HIGH", "L2 Settlement Challenge Window / Plan B Wave B2.4",
+                                          f"ZK-Rollup gate sets short/invalid `challenge_window_seconds_min: {raw_val}` (must be integer >= 43200s / 12h).",
+                                          "Set `challenge_window_seconds_min: 86400` (`zk_rollup_proof_aggregation_gate.yaml`).",
+                                          "zk-rollup-single-prover-or-timelock", key_low=key_low)
+                        elif key_low == "require_timelock_verifier_upgrade_seconds_min":
+                            vn, vb = _parse_b24_int(raw_val, strict_json=strict_json)
+                            if vb or vn is None or vn < 86400:
+                                _emit_b24(ln_i, "HIGH", "Verifier Upgrade Timelock / Plan B Wave B2.4",
+                                          f"ZK-Rollup gate sets short/invalid `require_timelock_verifier_upgrade_seconds_min: {raw_val}` (must be integer >= 86400s).",
+                                          "Set `require_timelock_verifier_upgrade_seconds_min: 604800` (7d) (`zk_rollup_proof_aggregation_gate.yaml`).",
+                                          "zk-rollup-single-prover-or-timelock", key_low=key_low)
+
+                        # 4. EIP-4844 / PeerDAS KZG DA Transition Policy
+                        elif key_low == "forbid_legacy_pairing_ceremony" and v_bool is not True:
+                            _emit_b24(ln_i, "CRITICAL", "EIP-4844 KZG Ceremony / Plan B Wave B2.4",
+                                      f"KZG DA transition policy fails to enforce `forbid_legacy_pairing_ceremony: true` (got `{raw_val}`).",
+                                      "Set `forbid_legacy_pairing_ceremony: true` (`eip4844_kzg_da_pqc_transition_policy.json`).",
+                                      "zk-kzg-da-ceremony-weak", key_low=key_low)
+                        elif key_low == "require_ceremony_transcript_verification" and v_bool is not True:
+                            _emit_b24(ln_i, "HIGH", "EIP-4844 KZG Ceremony Integrity / Plan B Wave B2.4",
+                                      f"KZG DA transition policy fails to enforce `require_ceremony_transcript_verification: true` (got `{raw_val}`).",
+                                      "Set `require_ceremony_transcript_verification: true` (`eip4844_kzg_da_pqc_transition_policy.json`).",
+                                      "zk-kzg-da-ceremony-weak", key_low=key_low)
+                        elif key_low == "require_da_hash_commitment_dual_anchor" and v_bool is not True:
+                            _emit_b24(ln_i, "HIGH", "EIP-4844 PQC Dual-Anchor DA / Plan B Wave B2.4",
+                                      f"KZG DA transition policy fails to enforce `require_da_hash_commitment_dual_anchor: true` (got `{raw_val}`).",
+                                      "Set `require_da_hash_commitment_dual_anchor: true` (`eip4844_kzg_da_pqc_transition_policy.json`).",
+                                      "zk-kzg-da-ceremony-weak", key_low=key_low)
+                        elif key_low == "max_blob_finality_trust_window_days":
+                            vn, vb = _parse_b24_int(raw_val, strict_json=strict_json)
+                            if vb or vn is None or vn <= 0 or vn > 30:
+                                _emit_b24(ln_i, "HIGH", "EIP-4844 Blob Pruning Window / Plan B Wave B2.4",
+                                          f"KZG DA policy sets invalid/excessive `max_blob_finality_trust_window_days: {raw_val}` (must be integer in [1, 30]).",
+                                          "Set `max_blob_finality_trust_window_days: 18` (`eip4844_kzg_da_pqc_transition_policy.json`).",
+                                          "zk-kzg-da-ceremony-weak", key_low=key_low)
+
+                    _B24_REQUIRED_BY_SCHEMA: Dict[str, Tuple[str, ...]] = {
+                        "plonky3friwhirsecuritypolicy": (
+                            "log_blowup_min",
+                            "num_queries_min",
+                            "pow_grinding_bits_min",
+                            "extension_field_bits_min",
+                            "min_conjectured_bits",
+                            "min_proven_johnson_bits",
+                            "forbid_pairing_snark_wrapper",
+                        ),
+                        "fiatshamirtranscriptpolicy": (
+                            "require_domain_separation_tag",
+                            "absorb_vk_and_public_inputs_first",
+                            "forbid_unabsorbed_public_inputs",
+                            "forbid_legacy_or_truncated_hash",
+                            "sponge_capacity_bits_min",
+                            "hash_function_allowlist",
+                        ),
+                        "zkrollupsettlementgatepolicy": (
+                            "require_multi_prover_diversity",
+                            "min_independent_prover_families",
+                            "forbid_single_pairing_settlement",
+                            "require_onchain_vk_hash_pinning",
+                            "forbid_instant_admin_verifier_upgrade",
+                            "challenge_window_seconds_min",
+                            "require_timelock_verifier_upgrade_seconds_min",
+                        ),
+                        "socrateai.eip4844_kzg_da_pqc_transition_policy/v1": (
+                            "forbid_legacy_pairing_ceremony",
+                            "require_ceremony_transcript_verification",
+                            "require_da_hash_commitment_dual_anchor",
+                            "max_blob_finality_trust_window_days",
+                        ),
+                    }
+
+                    def _check_fri_compound(fri_bag: Dict[str, Tuple[int, int]], anchor_ln: int) -> None:
+                        # RT-B24-H1: Cross-field FRI soundness & inverted threshold verification!
+                        if "min_proven_johnson_bits" in fri_bag and "min_conjectured_bits" in fri_bag:
+                            j_val, j_ln = fri_bag["min_proven_johnson_bits"]
+                            c_val, _c_ln = fri_bag["min_conjectured_bits"]
+                            if j_val > c_val:
+                                _emit_b24(
+                                    j_ln,
+                                    "HIGH",
+                                    "Ben-Sasson FRI / Johnson Bound Consistency / Plan B Wave B2.4",
+                                    f"Inverted FRI soundness thresholds: `min_proven_johnson_bits ({j_val})` > `min_conjectured_bits ({c_val})`.",
+                                    "Ensure `min_proven_johnson_bits <= min_conjectured_bits` (`plonky3_fri_whir_security_policy.yaml`).",
+                                    "zk-fri-weak-blowup-or-queries",
+                                    key_low="compound_fri_inverted",
+                                )
+                        if "log_blowup_min" in fri_bag and "num_queries_min" in fri_bag:
+                            lb_v, lb_ln = fri_bag["log_blowup_min"]
+                            nq_v, _nq_ln = fri_bag["num_queries_min"]
+                            pw_v = fri_bag["pow_grinding_bits_min"][0] if "pow_grinding_bits_min" in fri_bag else 0
+                            ext_v = fri_bag["extension_field_bits_min"][0] if "extension_field_bits_min" in fri_bag else 124
+                            req_c = max(100, fri_bag["min_conjectured_bits"][0] if "min_conjectured_bits" in fri_bag else 100)
+                            req_j = max(80, fri_bag["min_proven_johnson_bits"][0] if "min_proven_johnson_bits" in fri_bag else 80)
+                            # RT-B24-L2-H1: Pure exact integer arithmetic (zero float overflow possible!)
+                            actual_c_2x = min(2 * (nq_v * lb_v + pw_v), 2 * ext_v, 256)
+                            actual_j_2x = min(nq_v * lb_v + 2 * pw_v, 2 * ext_v, 256)
+                            if actual_c_2x < 2 * req_c or actual_j_2x < 2 * req_j:
+                                _emit_b24(
+                                    lb_ln or anchor_ln,
+                                    "CRITICAL",
+                                    "Ben-Sasson FRI / Johnson Bound Compound Soundness / Plan B Wave B2.4",
+                                    f"Compound FRI parameters (`log_blowup={lb_v}`, `queries={nq_v}`, `pow={pw_v}`) yield {actual_c_2x / 2:.1f}b classical / {actual_j_2x / 2:.1f}b proven Johnson (< required {req_c}b / {req_j}b).",
+                                    "Increase `num_queries_min` / `log_blowup_min` / `pow_grinding_bits_min` (e.g. `log_blowup_min: 3`, `num_queries_min: 56`, `pow_grinding_bits_min: 16`) (`plonky3_fri_whir_security_policy.yaml`).",
+                                    "zk-fri-weak-blowup-or-queries",
+                                    key_low="compound_fri_soundness",
+                                )
+
+                    if path.suffix.lower() in {".yml", ".yaml"}:
+                        _bare_or_flow_b24_re = re.compile(
+                            r'^(\s*(?:-\s+)?)["\']?(' + "|".join(sorted(_B24_POLICY_KEYS)) + r')["\']?\s*:\s*(\{.*\})?\s*$',
+                            re.IGNORECASE,
+                        )
+                        for b24_doc in b14_docs:
+                            # RT-B24-H5 & RT-B24-L2-M1: Strip YAML 1.2 block-scalar (`|` / `>` / `|2-` / `>-2`) prose lines before auditing!
+                            b24_clean_doc: List[Tuple[int, str]] = []
+                            bs_ind_24: Optional[int] = None
+                            for bln, bact in b24_doc:
+                                st_24 = bact.strip()
+                                if bs_ind_24 is not None:
+                                    if not st_24:
+                                        continue
+                                    ci_24 = len(bact) - len(bact.lstrip(" \t"))
+                                    if ci_24 > bs_ind_24:
+                                        continue
+                                    bs_ind_24 = None
+                                b24_clean_doc.append((bln, bact))
+                                if re.match(r"^\s*[^:#]+:\s*[|>](?:[+-]\d*|\d+[+-]?)?\s*$", bact):
+                                    bs_ind_24 = len(bact) - len(bact.lstrip(" \t"))
+
+                            if not _ZK_B24_MARKERS.search("\n".join(a for _, a in b24_clean_doc)):
+                                continue
+                            b24_evs = iter_yaml_key_path_events(b24_clean_doc)
+                            h_ev_lines = [bln for bln, ep, _ev, _ii in b24_evs if ep and ep[0] != "metadata" and ep[-1] == "hash_function_allowlist"]
+                            doc_seen_keys: set = set()
+                            doc_fri_bag: Dict[str, Tuple[int, int]] = {}
+                            doc_schema_id = ""
+                            doc_anchor_ln = b24_clean_doc[0][0] if b24_clean_doc else 1
+                            for bln, ep, ev, _ii in b24_evs:
+                                if ep in (("kind",), ("schema",)):
+                                    cand_s = ev.strip().strip("\"'").strip().lower()
+                                    if cand_s in _B24_REQUIRED_BY_SCHEMA:
+                                        doc_schema_id = cand_s
+                                        doc_anchor_ln = bln
+                                # RT-B24-L2-H2: Never let `metadata.labels` / `metadata.annotations` satisfy mandatory `spec:` keys!
+                                if ep and ep[0] != "metadata":
+                                    k_ep = ep[-1].lower()
+                                    if k_ep in _B24_POLICY_KEYS:
+                                        doc_seen_keys.add(k_ep)
+                                    _eval_b24_kv(k_ep, ev, bln, strict_json=False, fri_bag=doc_fri_bag)
+                            # RT-B24-C3 & RT-B24-L2-H2: Fail-closed catch bare YAML implicit-null, empty-list, AND flow-map `{...}` keys outside `metadata:`!
+                            in_meta_24 = False
+                            for d_idx, (bln, bact) in enumerate(b24_clean_doc):
+                                if bact.strip() and not bact.startswith((" ", "\t")):
+                                    in_meta_24 = bool(re.match(r'^["\']?metadata["\']?\s*:', bact, re.IGNORECASE))
+                                if in_meta_24:
+                                    continue
+                                m_b24 = _bare_or_flow_b24_re.match(bact)
+                                if not m_b24:
+                                    continue
+                                bk_low = m_b24.group(2).lower()
+                                flow_rhs = m_b24.group(3)
+                                doc_seen_keys.add(bk_low)
+                                if flow_rhs is not None:
+                                    _eval_b24_kv(bk_low, None, bln, strict_json=False, fri_bag=doc_fri_bag)
+                                elif bk_low in _B24_LIST_KEYS:
+                                    k_ind = len(m_b24.group(1))
+                                    end_ln = 10**9
+                                    for nxt_ln, nxt_act in b24_clean_doc[d_idx + 1 :]:
+                                        if not nxt_act.strip():
+                                            continue
+                                        nxt_ind = len(nxt_act) - len(nxt_act.lstrip(" "))
+                                        nxt_s = nxt_act.lstrip(" ")
+                                        if nxt_s.startswith("-") and nxt_ind >= k_ind:
+                                            continue
+                                        if nxt_ind <= k_ind:
+                                            end_ln = nxt_ln
+                                            break
+                                    if not any(bln < el < end_ln for el in h_ev_lines):
+                                        _eval_b24_kv(bk_low, [], bln, strict_json=False, fri_bag=doc_fri_bag)
+                                else:
+                                    _eval_b24_kv(bk_low, None, bln, strict_json=False, fri_bag=doc_fri_bag)
+                            # RT-B24-C3: Enforce missing mandatory keys for known Wave B2.4 policy schemas!
+                            if doc_schema_id in _B24_REQUIRED_BY_SCHEMA:
+                                for req_k in _B24_REQUIRED_BY_SCHEMA[doc_schema_id]:
+                                    if req_k not in doc_seen_keys:
+                                        _eval_b24_kv(req_k, None, doc_anchor_ln, strict_json=False, fri_bag=doc_fri_bag)
+                            _check_fri_compound(doc_fri_bag, doc_anchor_ln)
+                    else:
+                        try:
+                            j_root_b24 = json.loads(text, object_pairs_hook=list)
+                        except json.JSONDecodeError as j_exc:
+                            j_root_b24 = None
+                            _emit_b24(
+                                1,
+                                "CRITICAL",
+                                "Wave B2.4 Fail-Closed JSON Policy Parser",
+                                f"Malformed JSON in Wave B2.4 ZK policy (`{j_exc.msg}` at line {j_exc.lineno}) — failing closed.",
+                                "Fix JSON syntax so all ZK/KZG DA policy guardrails can be strictly verified (`eip4844_kzg_da_pqc_transition_policy.json`).",
+                                "zk-kzg-da-ceremony-weak",
+                                key_low="malformed_json",
+                            )
+                        if j_root_b24 is not None:
+                            k_occ_b24: Dict[str, List[int]] = {}
+                            for j_idx, j_ln in enumerate(all_lines, start=1):
+                                for mk in re.finditer(r'"((?:[^"\\]|\\.)*)"\s*:', j_ln):
+                                    k_occ_b24.setdefault(mk.group(1), []).append(j_idx)
+                            k_cur_b24: Dict[str, int] = {}
+
+                            def _next_j_ln_b24(kn: str) -> int:
+                                lns = k_occ_b24.get(kn)
+                                if not lns:
+                                    return 1
+                                ci = k_cur_b24.get(kn, 0)
+                                k_cur_b24[kn] = ci + 1
+                                return lns[ci] if ci < len(lns) else lns[-1]
+
+                            def _is_pl_b24(o: Any) -> bool:
+                                return isinstance(o, list) and all(
+                                    isinstance(e, tuple) and len(e) == 2 and isinstance(e[0], str)
+                                    for e in o
+                                )
+
+                            def _walk_j_b24(node: Any, in_metadata: bool = False) -> Tuple[set, Dict[str, Tuple[int, int]]]:
+                                if _is_pl_b24(node):
+                                    obj_seen_keys: set = set()
+                                    obj_fri_bag: Dict[str, Tuple[int, int]] = {}
+                                    obj_schema = ""
+                                    obj_anchor_ln = 1
+                                    for jk, jv in node:
+                                        ln_k = _next_j_ln_b24(jk)
+                                        key_low = jk.strip().lower()
+                                        if key_low == "metadata":
+                                            # RT-B24-L2-H2: Never let JSON `metadata` labels satisfy mandatory `spec` keys!
+                                            if isinstance(jv, list):
+                                                _walk_j_b24(jv, in_metadata=True)
+                                            continue
+                                        if not in_metadata and key_low in ("schema", "kind") and isinstance(jv, str):
+                                            cand_j = jv.strip().lower()
+                                            if cand_j in _B24_REQUIRED_BY_SCHEMA:
+                                                obj_schema = cand_j
+                                                obj_anchor_ln = ln_k
+                                        if key_low in _B24_POLICY_KEYS:
+                                            if not in_metadata:
+                                                obj_seen_keys.add(key_low)
+                                                _eval_b24_kv(key_low, jv, ln_k, strict_json=True, fri_bag=obj_fri_bag)
+                                            if _is_pl_b24(jv) and len(jv) > 0:
+                                                _walk_j_b24(jv, in_metadata=in_metadata)
+                                        elif key_low == "spec" and _is_pl_b24(jv):
+                                            # RT-B24-L2-H3: Aggregate K8s-style JSON `spec` keys & FRI parameters into parent CRD object!
+                                            spec_keys, spec_fri = _walk_j_b24(jv, in_metadata=in_metadata)
+                                            if not in_metadata:
+                                                obj_seen_keys.update(spec_keys)
+                                                obj_fri_bag.update(spec_fri)
+                                        elif isinstance(jv, list) and any(isinstance(x, list) for x in jv):
+                                            _walk_j_b24(jv, in_metadata=in_metadata)
+                                        elif _is_pl_b24(jv) and len(jv) > 0:
+                                            _walk_j_b24(jv, in_metadata=in_metadata)
+                                        elif not in_metadata:
+                                            _eval_b24_kv(key_low, jv, ln_k, strict_json=True, fri_bag=obj_fri_bag)
+                                    if not in_metadata:
+                                        if obj_schema in _B24_REQUIRED_BY_SCHEMA:
+                                            for req_k in _B24_REQUIRED_BY_SCHEMA[obj_schema]:
+                                                if req_k not in obj_seen_keys:
+                                                    _eval_b24_kv(req_k, None, obj_anchor_ln, strict_json=True, fri_bag=obj_fri_bag)
+                                        _check_fri_compound(obj_fri_bag, obj_anchor_ln)
+                                    return obj_seen_keys, obj_fri_bag
+                                elif isinstance(node, list):
+                                    for elem in node:
+                                        if isinstance(elem, list):
+                                            _walk_j_b24(elem, in_metadata=in_metadata)
+                                return set(), {}
+
+                            _walk_j_b24(j_root_b24)
+
+    # REX-002, RT-B33-08, RT-B53-05, RT-B63-H4, Wave B1.4 & Wave B2.4: Non-suppressible CRITICAL tokens!
     _NON_SUPPRESSIBLE_TOKENS = frozenset({
         "azure-vpn-hardcoded-shared-key",
         "gcp-vpn-hardcoded-shared-secret",
@@ -8677,6 +9251,8 @@ def audit_config_directory(target_dir: Path, ignore_dirs: Optional[Sequence[str]
         "psbt-xprv-leak",
         "intoto-unsigned-envelopes-allowed",
         "etcd-client-cert-auth-disabled",
+        "zk-fiat-shamir-unabsorbed-inputs",
+        "zk-rollup-instant-verifier-upgrade",
     })
     active_findings: List[AuditFinding] = []
     suppressed_findings: List[Dict[str, str]] = []
