@@ -1509,7 +1509,7 @@ class TestIndustryPlanBSolution(unittest.TestCase):
         with tempfile.TemporaryDirectory() as td:
             out = Path(td) / "plan_b"
             manifest = generate_industry_plan_b_kit(out)
-            self.assertEqual(manifest["file_count"], 72)
+            self.assertEqual(manifest["file_count"], 76)
             self.assertTrue((out / "b3_vpn_ipsec/gcp_ha_vpn_ikev2_p384.tf").is_file())
             self.assertTrue((out / "b3_vpn_ipsec/azure_vpn_gateway_ikev2_p384.tf").is_file())
             self.assertTrue((out / "b3_vpn_ipsec/linkerd_mtls_p384_policy.yaml").is_file())
@@ -10395,6 +10395,557 @@ class TestPlanBWaveB33MultiCloudVpnMeshZtna(unittest.TestCase):
             self.assertIn('+      ipsec_encryption = "GCMAES256"', dyn_diff)
             self.assertIn('+      ipsec_integrity  = "GCMAES256"', dyn_diff)
             self.assertNotIn("gcp_locals.tf", diffs, diffs.get("gcp_locals.tf"))
+
+
+class TestPlanBWaveB43CiOidcSupplyChainSigning(unittest.TestCase):
+    """Plan B Round 3 Wave B4.3: GitHub Actions SLSA/OIDC, SPIFFE/SPIRE P-384, Vault PKI/OIDC & Sigstore ClusterImagePolicy."""
+
+    def test_wave_b43_templates_self_audit_and_standard_matcher(self) -> None:
+        from socrate_crypto.industry_plan_b import generate_industry_plan_b_kit
+        from socrate_crypto.standard_matcher import match_standard_algorithm
+        from socrate_crypto.tls_pki_auditor import audit_config_directory
+
+        new_files = (
+            "github_actions_slsa_pqc_provenance.yml",
+            "spiffe_spire_server_p384.conf",
+            "hashicorp_vault_pki_p384_oidc.tf",
+            "sigstore_policy_controller_p384.yaml",
+        )
+        with tempfile.TemporaryDirectory() as td:
+            kit_dir = Path(td) / "kit"
+            manifest = generate_industry_plan_b_kit(kit_dir)
+            self.assertGreaterEqual(manifest["file_count"], 76)
+            self.assertIn("planb", manifest["kit_version"])
+
+            b4_dir = kit_dir / "b4_ssh_jwt_supplychain"
+            repo_b4_dir = ROOT / "patches" / "industry_plan_b" / "b4_ssh_jwt_supplychain"
+            for fn in new_files:
+                self.assertTrue((b4_dir / fn).is_file(), fn)
+                self.assertEqual(
+                    (b4_dir / fn).read_text(encoding="utf-8"),
+                    (repo_b4_dir / fn).read_text(encoding="utf-8"),
+                    f"Disk parity mismatch on {fn}",
+                )
+
+            # 0 self-audit findings across all 14 B4 templates
+            b4_rep = audit_config_directory(b4_dir)
+            self.assertEqual(b4_rep["finding_count"], 0, b4_rep["findings"])
+
+        # Standard Matcher verification
+        for alias in (
+            "gha-permissions-write-all",
+            "gha-pull-request-target-pwn-request",
+            "gha-cosign-unsafe-tlog-or-wildcard",
+            "gha-unpinned-cloud-oidc-action",
+            "sigstore-insecure-ignore-tlog",
+            "spire-weak-ca-key-type",
+            "spire-insecure-bootstrap",
+            "spire-excessive-svid-ttl",
+            "vault-pki-weak-key",
+            "vault-pki-overpermissive-role",
+            "vault-jwt-oidc-unbounded-role",
+        ):
+            m = match_standard_algorithm(alias)
+            self.assertIsNotNone(m, alias)
+            self.assertEqual(m["canonical_name"], "SUPPLYCHAIN-UNPINNED-SIGNING", alias)
+            self.assertEqual(m["plan_b_workstream"], "B4", alias)
+            for fn in new_files:
+                self.assertIn(f"patches/industry_plan_b/b4_ssh_jwt_supplychain/{fn}", m["patch_kit_artifacts"])
+
+        m_jwt = match_standard_algorithm("vault-jwt-weak-alg")
+        self.assertIsNotNone(m_jwt)
+        self.assertEqual(m_jwt["canonical_name"], "JWS-ES256-HS256-RS256")
+        self.assertEqual(m_jwt["plan_b_workstream"], "B4")
+        self.assertIn("patches/industry_plan_b/b4_ssh_jwt_supplychain/hashicorp_vault_pki_p384_oidc.tf", m_jwt["patch_kit_artifacts"])
+
+    def test_wave_b43_gha_spire_vault_sigstore_auditor_and_rule19_diffs(self) -> None:
+        from socrate_crypto.industry_plan_b import generate_industry_remediation_plan
+        from socrate_crypto.tls_pki_auditor import audit_config_directory
+
+        with tempfile.TemporaryDirectory() as td:
+            root = Path(td)
+            # 1. Vulnerable GitHub Actions workflow (write-all + pull_request_target pwn-request + unsafe cosign)
+            (root / "gha_bad.yml").write_text(
+                "name: Unsafe Release\n"
+                "on:\n"
+                "  pull_request_target:\n"
+                "permissions: write-all\n"
+                "jobs:\n"
+                "  release:\n"
+                "    runs-on: ubuntu-latest\n"
+                "    steps:\n"
+                "      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683\n"
+                "        with:\n"
+                "          ref: ${{ github.event.pull_request.head.sha }}\n"
+                "      - run: |\n"
+                "          cosign verify --insecure-ignore-tlog --certificate-identity-regexp '.*' ghcr.io/org/app:v1\n",
+                encoding="utf-8",
+            )
+            # 2. Unpinned cloud-OIDC action WITHOUT id-token: write
+            (root / "gha_cloud_oidc_unpinned.yml").write_text(
+                "name: Cloud Auth\n"
+                "on: [push]\n"
+                "jobs:\n"
+                "  deploy:\n"
+                "    runs-on: ubuntu-latest\n"
+                "    steps:\n"
+                "      - uses: aws-actions/configure-aws-credentials@v4\n",
+                encoding="utf-8",
+            )
+            # 3. Clean pull_request_target labeler (no head checkout!) -> 0 findings
+            (root / "gha_safe_labeler.yml").write_text(
+                "name: Labeler\n"
+                "on:\n"
+                "  pull_request_target:\n"
+                "permissions:\n"
+                "  pull-requests: write\n"
+                "jobs:\n"
+                "  label:\n"
+                "    runs-on: ubuntu-latest\n"
+                "    steps:\n"
+                "      - uses: actions/labeler@8558fd74291d67161a8a78ce36a881fa63b766a9\n",
+                encoding="utf-8",
+            )
+            # 4. Vulnerable SPIRE Server + Agent HCL
+            (root / "spire_bad.conf").write_text(
+                "server {\n"
+                '    trust_domain = "bad.internal"\n'
+                '    ca_key_type = "ec-p256"\n'
+                '    ca_ttl = "30d"\n'
+                '    default_x509_svid_ttl = "168h"\n'
+                '    default_jwt_svid_ttl = "2h"\n'
+                "}\n"
+                "agent {\n"
+                '    trust_domain = "bad.internal"\n'
+                "    insecure_bootstrap = true\n"
+                "}\n",
+                encoding="utf-8",
+            )
+            # 5. Compliant SPIRE Server (RSA-4096 interim floor + short TTLs) -> 0 findings
+            (root / "spire_ok_rsa4096.conf").write_text(
+                "server {\n"
+                '    trust_domain = "ok.internal"\n'
+                '    ca_key_type = "rsa-4096"\n'
+                '    ca_ttl = "24h"\n'
+                '    default_x509_svid_ttl = "1h"\n'
+                '    default_jwt_svid_ttl = "10m"\n'
+                "}\n",
+                encoding="utf-8",
+            )
+            # 6. Vulnerable HashiCorp Vault PKI & OIDC/JWT Terraform + compliant RSA-4096 + unrelated locals
+            (root / "vault_bad.tf").write_text(
+                'resource "vault_pki_secret_backend_root_cert" "weak_root" {\n'
+                '  backend        = "pki"\n'
+                '  type           = "internal"\n'
+                '  common_name    = "Weak Root"\n'
+                '  key_type       = "rsa"\n'
+                "  key_bits       = 2048\n"
+                "  signature_bits = 256\n"
+                "}\n"
+                'resource "vault_pki_secret_backend_role" "wide_role" {\n'
+                '  backend                     = "pki"\n'
+                '  name                        = "wide"\n'
+                '  key_type                    = "ec"\n'
+                "  allow_any_name              = true\n"
+                "  allow_wildcard_certificates = true\n"
+                "}\n"
+                'resource "vault_pki_secret_backend_root_cert" "ok_rsa4096" {\n'
+                '  backend        = "pki_rsa4096"\n'
+                '  type           = "internal"\n'
+                '  common_name    = "Interim RSA-4096 Root"\n'
+                '  key_type       = "rsa"\n'
+                "  key_bits       = 4096\n"
+                "  signature_bits = 384\n"
+                "}\n"
+                'resource "vault_jwt_auth_backend" "weak_jwt" {\n'
+                '  path               = "jwt"\n'
+                '  jwt_supported_algs = ["RS256"]\n'
+                "}\n"
+                'resource "vault_jwt_auth_backend_role" "open_role" {\n'
+                '  backend    = "jwt"\n'
+                '  role_name  = "open"\n'
+                '  user_claim = "sub"\n'
+                "}\n"
+                'resource "vault_jwt_auth_backend_role" "wildcard_role" {\n'
+                '  backend    = "jwt"\n'
+                '  role_name  = "wc"\n'
+                '  user_claim = "sub"\n'
+                "  bound_claims = {\n"
+                '    repository_owner = "*"\n'
+                "  }\n"
+                "}\n"
+                "locals {\n"
+                '  key_type       = "rsa"\n'
+                "  key_bits       = 2048\n"
+                "  allow_any_name = true\n"
+                "}\n",
+                encoding="utf-8",
+            )
+            # 7. Vulnerable Sigstore ClusterImagePolicy (warn + insecureIgnoreTlog/SCT)
+            (root / "sigstore_bad.yaml").write_text(
+                "apiVersion: policy.sigstore.dev/v1beta1\n"
+                "kind: ClusterImagePolicy\n"
+                "metadata:\n"
+                "  name: bad-cip\n"
+                "spec:\n"
+                "  mode: warn\n"
+                "  authorities:\n"
+                "    - key:\n"
+                '        kms: "gcpkms://projects/p/locations/global/keyRings/r/cryptoKeys/k/cryptoKeyVersions/1"\n'
+                "      ctlog:\n"
+                "        insecureIgnoreTlog: true\n"
+                "        insecureIgnoreSCT: true\n",
+                encoding="utf-8",
+            )
+
+            rep = audit_config_directory(root)
+            toks = {f["matched_token"] for f in rep["findings"]}
+            for expected_tok in (
+                "gha-permissions-write-all",
+                "gha-pull-request-target-pwn-request",
+                "gha-cosign-unsafe-tlog-or-wildcard",
+                "gha-unpinned-cloud-oidc-action",
+                "spire-weak-ca-key-type",
+                "spire-insecure-bootstrap",
+                "spire-excessive-svid-ttl",
+                "vault-pki-weak-key",
+                "vault-pki-overpermissive-role",
+                "vault-jwt-weak-alg",
+                "vault-jwt-oidc-unbounded-role",
+                "sigstore-policy-warn-only",
+                "sigstore-insecure-ignore-tlog",
+            ):
+                self.assertIn(expected_tok, toks, f"Missing expected token {expected_tok} in {toks}")
+
+            # Verify 0 FPs on safe labeler, RSA-4096 SPIRE, RSA-4096 Vault, and unrelated locals!
+            self.assertEqual([f for f in rep["findings"] if f["location"].startswith("gha_safe_labeler.yml:")], [])
+            self.assertEqual([f for f in rep["findings"] if f["location"].startswith("spire_ok_rsa4096.conf:")], [])
+            ok_rsa_hits = [f for f in rep["findings"] if "ok_rsa4096" in f["summary"]]
+            self.assertEqual(ok_rsa_hits, [], ok_rsa_hits)
+
+            # Verify Rule 19 safe dry-run diffs
+            plan = generate_industry_remediation_plan(root)
+            diffs = {d["file"]: d["unified_diff"] for d in plan["dry_run_patch_diffs"]}
+            self.assertIn("gha_bad.yml", diffs)
+            self.assertIn("+permissions: read-all", diffs["gha_bad.yml"])
+            self.assertIn("spire_bad.conf", diffs)
+            self.assertIn('+    ca_key_type = "ec-p384"', diffs["spire_bad.conf"])
+            self.assertIn("+    insecure_bootstrap = false", diffs["spire_bad.conf"])
+            self.assertIn("sigstore_bad.yaml", diffs)
+            self.assertIn("+  mode: enforce", diffs["sigstore_bad.yaml"])
+            self.assertIn("+        insecureIgnoreTlog: false", diffs["sigstore_bad.yaml"])
+            self.assertIn("+        insecureIgnoreSCT: false", diffs["sigstore_bad.yaml"])
+            self.assertIn("vault_bad.tf", diffs)
+            vdiff = diffs["vault_bad.tf"]
+            self.assertIn('+  key_type       = "ec"', vdiff)
+            self.assertIn("+  key_bits       = 384", vdiff)
+            self.assertIn("+  signature_bits = 384", vdiff)
+            self.assertIn("+  allow_any_name              = false", vdiff)
+            self.assertIn("+  allow_wildcard_certificates = false", vdiff)
+            # Compliant RSA-4096 resource & locals block MUST remain completely untouched!
+            self.assertNotIn("-  key_bits       = 4096", vdiff)
+            self.assertNotIn("-  allow_any_name = true", vdiff)
+
+    def test_wave_b43_redteam_loop1_regressions_c1_to_l1(self) -> None:
+        """Lock all 12 Wave B4.3 Red-Team Loop 1 findings (C1-C2, H1-H6, M1-M3, L1)."""
+        from socrate_crypto.industry_plan_b import generate_industry_remediation_plan
+        from socrate_crypto.tls_pki_auditor import audit_config_directory
+
+        # H5, H6, M3, L1: Verify all 4 schema/realism fixes directly on disk templates
+        b4_disk = ROOT / "patches" / "industry_plan_b" / "b4_ssh_jwt_supplychain"
+        sig_txt = (b4_disk / "sigstore_policy_controller_p384.yaml").read_text(encoding="utf-8")
+        self.assertIn("authorityMatches: {", sig_txt)
+        spire_txt = (b4_disk / "spiffe_spire_server_p384.conf").read_text(encoding="utf-8")
+        self.assertIn("k8s_auth {", spire_txt)
+        vault_txt = (b4_disk / "hashicorp_vault_pki_p384_oidc.tf").read_text(encoding="utf-8")
+        self.assertIn('oidc_discovery_url = "https://oidc.prod.example.internal"', vault_txt)
+        gha_txt = (b4_disk / "github_actions_slsa_pqc_provenance.yml").read_text(encoding="utf-8")
+        self.assertNotIn("\n      packages: write\n", gha_txt)
+
+        with tempfile.TemporaryDirectory() as td:
+            root = Path(td)
+            # C1: Partial Vault PKI resources must NEVER be corrupted into illegal RSA-384, EC-4096, or implicit EC P-256
+            (root / "vault_c1.tf").write_text(
+                'resource "vault_pki_secret_backend_root_cert" "implicit_rsa_2048" {\n'
+                '  backend     = "pki"\n'
+                '  type        = "internal"\n'
+                '  common_name = "Implicit RSA"\n'
+                "  key_bits    = 2048\n"
+                "}\n"
+                'resource "vault_pki_secret_backend_role" "any_4096" {\n'
+                '  backend            = "pki"\n'
+                '  name               = "any4096"\n'
+                '  key_type           = "any"\n'
+                "  key_bits           = 4096\n"
+                "  allow_glob_domains = true\n"
+                "}\n"
+                'resource "vault_pki_secret_backend_role" "rsa_no_bits" {\n'
+                '  backend  = "pki"\n'
+                '  name     = "rsa_default"\n'
+                '  key_type = "rsa"\n'
+                "}\n",
+                encoding="utf-8",
+            )
+            # C2: Multiline Vault JWT lists + inline/empty bound_claims + trailing attribute after bound_claims
+            (root / "vault_c2.tf").write_text(
+                'resource "vault_jwt_auth_backend" "none_only_ml" {\n'
+                '  path = "jwt"\n'
+                "  jwt_supported_algs = [\n"
+                '    "none",\n'
+                "  ]\n"
+                "}\n"
+                'resource "vault_jwt_auth_backend_role" "safe_ml_aud" {\n'
+                '  backend    = "jwt"\n'
+                '  role_name  = "safe-ml-aud"\n'
+                '  user_claim = "sub"\n'
+                "  bound_audiences = [\n"
+                '    "https://vault.example.internal",\n'
+                "  ]\n"
+                "}\n"
+                'resource "vault_jwt_auth_backend_role" "bypass_ml_aud_wc" {\n'
+                '  backend    = "jwt"\n'
+                '  role_name  = "bypass-ml-aud-wc"\n'
+                '  user_claim = "sub"\n'
+                "  bound_audiences = [\n"
+                '    "https://vault.example.internal",\n'
+                '    "*",\n'
+                "  ]\n"
+                "}\n"
+                'resource "vault_jwt_auth_backend_role" "bypass_inline_wc" {\n'
+                '  backend      = "jwt"\n'
+                '  role_name    = "bypass-inline-wc"\n'
+                '  user_claim   = "sub"\n'
+                '  bound_claims = { repository_owner = "*" }\n'
+                "}\n"
+                'resource "vault_jwt_auth_backend_role" "bypass_empty_ml" {\n'
+                '  backend    = "jwt"\n'
+                '  role_name  = "bypass-empty-ml"\n'
+                '  user_claim = "sub"\n'
+                "  bound_claims = {\n"
+                "  }\n"
+                "}\n"
+                'resource "vault_jwt_auth_backend_role" "fp_after_bc" {\n'
+                '  backend    = "jwt"\n'
+                '  role_name  = "fp-after-bc"\n'
+                '  user_claim = "sub"\n'
+                "  bound_claims = {\n"
+                '    repository = "org/repo"\n'
+                "  }\n"
+                '  custom_label = "*"\n'
+                "}\n",
+                encoding="utf-8",
+            )
+            # H1 + H2 + H3: Quoted "on":, refs/pull/.../merge, folded run: >, quoted --tlog-upload="false", trailing ;, AND safe =false no-FP
+            (root / "gha_h123.yml").write_text(
+                'name: Quoted On & Folded Run\n'
+                '"on":\n'
+                "  pull_request_target:\n"
+                "    types: [opened, synchronize]\n"
+                "permissions: write-all\n"
+                "jobs:\n"
+                "  build:\n"
+                "    runs-on: ubuntu-latest\n"
+                "    steps:\n"
+                "      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683\n"
+                "        with:\n"
+                "          ref: refs/pull/${{ github.event.pull_request.number }}/merge\n"
+                "      - run: >\n"
+                "          cosign verify\n"
+                "          --insecure-ignore-tlog\n"
+                "          ghcr.io/org/app:v1\n"
+                '      - run: cosign sign-blob --tlog-upload="false" artifact.tar.gz\n'
+                '      - run: cosign verify --certificate-identity-regexp=".*"; echo done\n',
+                encoding="utf-8",
+            )
+            (root / "gha_safe_cosign_false.yml").write_text(
+                "name: Safe Cosign Explicit False\n"
+                "on:\n"
+                "  push:\n"
+                "jobs:\n"
+                "  verify:\n"
+                "    runs-on: ubuntu-latest\n"
+                "    steps:\n"
+                "      - run: cosign verify --insecure-ignore-tlog=false --insecure-ignore-sct=false ghcr.io/org/app:v1\n",
+                encoding="utf-8",
+            )
+            # H1 FP check: K8s ConfigMap with indented on:/jobs:/permissions: write-all MUST NOT be flagged or mutated!
+            (root / "k8s_cm_h1.yaml").write_text(
+                "apiVersion: v1\n"
+                "kind: ConfigMap\n"
+                "metadata:\n"
+                "  name: app-cfg\n"
+                "data:\n"
+                "  config:\n"
+                "    on: true\n"
+                "    jobs:\n"
+                "      permissions: write-all\n",
+                encoding="utf-8",
+            )
+            # H4: SPIRE .conf with /* ... */ comment and <<EOF heredoc + unrelated nginx .conf with comments
+            (root / "spire_h4.conf").write_text(
+                "server {\n"
+                '    trust_domain = "h4.internal"\n'
+                '    ca_key_type = "ec-p384"\n'
+                "    /*\n"
+                '    ca_key_type = "ec-p256"\n'
+                "    insecure_bootstrap = true\n"
+                "    */\n"
+                "    notes = <<EOF\n"
+                '    ca_key_type = "rsa-2048"\n'
+                "    insecure_bootstrap = true\n"
+                "EOF\n"
+                "}\n",
+                encoding="utf-8",
+            )
+            (root / "nginx_unrelated_h4.conf").write_text(
+                "server {\n"
+                "    // trust_domain\n"
+                '    /* ca_key_type = "ec-p256" */\n'
+                "    insecure_bootstrap = true\n"
+                "}\n",
+                encoding="utf-8",
+            )
+            # M1: SPIRE duration bypasses (ms, leading +, weeks, deprecated default_svid_ttl)
+            (root / "spire_m1.conf").write_text(
+                "server {\n"
+                '    trust_domain = "m1.internal"\n'
+                '    ca_key_type = "ec-p384"\n'
+                '    ca_ttl = "2w"\n'
+                '    default_x509_svid_ttl = "999h1ms"\n'
+                '    default_jwt_svid_ttl = "+48h"\n'
+                '    default_svid_ttl = "200h"\n'
+                "}\n",
+                encoding="utf-8",
+            )
+
+            rep = audit_config_directory(root)
+            plan = generate_industry_remediation_plan(root)
+            diffs = {d["file"]: d["unified_diff"] for d in plan["dry_run_patch_diffs"]}
+
+            # C1 + M2 assertions
+            self.assertIn("vault_c1.tf", diffs)
+            c1_diff = diffs["vault_c1.tf"]
+            # implicit_rsa_2048 -> upgraded to valid RSA-3072 (NOT illegal RSA-384!)
+            self.assertIn("+  key_bits    = 3072", c1_diff)
+            # any_4096 -> atomically upgraded to ec + 384 + allow_glob_domains = false
+            self.assertIn('+  key_type           = "ec"', c1_diff)
+            self.assertIn("+  key_bits           = 384", c1_diff)
+            self.assertIn("+  allow_glob_domains = false", c1_diff)
+            # rsa_no_bits -> NOT mutated to key_type = "ec" without key_bits!
+            self.assertNotIn('-  key_type = "rsa"', c1_diff)
+            self.assertTrue(any("allow_glob_domains" in f["summary"] for f in rep["findings"]))
+
+            # C2 assertions
+            c2_hits = [f for f in rep["findings"] if f["location"].startswith("vault_c2.tf:")]
+            c2_summaries = " | ".join(f["summary"] for f in c2_hits)
+            self.assertIn("none_only_ml", c2_summaries)
+            self.assertIn("bypass_ml_aud_wc", c2_summaries)
+            self.assertIn("bypass_inline_wc", c2_summaries)
+            self.assertIn("bypass_empty_ml", c2_summaries)
+            self.assertNotIn("safe_ml_aud", c2_summaries)
+            self.assertNotIn("fp_after_bc", c2_summaries)
+
+            # H1 + H2 + H3 assertions
+            h123_toks = [f["matched_token"] for f in rep["findings"] if f["location"].startswith("gha_h123.yml:")]
+            self.assertIn("gha-permissions-write-all", h123_toks)
+            self.assertIn("gha-pull-request-target-pwn-request", h123_toks)
+            self.assertEqual(h123_toks.count("gha-cosign-unsafe-tlog-or-wildcard"), 3, h123_toks)
+            self.assertIn("gha_h123.yml", diffs)
+            self.assertIn("+permissions: read-all", diffs["gha_h123.yml"])
+            self.assertEqual([f for f in rep["findings"] if f["location"].startswith("gha_safe_cosign_false.yml:")], [])
+            self.assertEqual([f for f in rep["findings"] if f["location"].startswith("k8s_cm_h1.yaml:")], [])
+            self.assertNotIn("k8s_cm_h1.yaml", diffs)
+
+            # H4 assertions: comments/heredocs & unrelated nginx conf untouched by SPIRE auditor & Rule 19
+            self.assertNotIn("spire_h4.conf", diffs)
+            self.assertNotIn("nginx_unrelated_h4.conf", diffs)
+            self.assertEqual(
+                [f for f in rep["findings"] if f["location"].startswith("spire_h4.conf:") and f["rule_id"] == "workload-identity-pki-weak"],
+                [],
+            )
+            self.assertEqual(
+                [f for f in rep["findings"] if f["location"].startswith("nginx_unrelated_h4.conf:") and f["rule_id"] == "workload-identity-pki-weak"],
+                [],
+            )
+
+            # M1 assertions: all 4 duration bypasses caught
+            m1_hits = [f for f in rep["findings"] if f["location"].startswith("spire_m1.conf:") and f["matched_token"] == "spire-excessive-svid-ttl"]
+            self.assertEqual(len(m1_hits), 4, m1_hits)
+
+    def test_wave_b43_redteam_loop2_regressions_l2_h1_m1_m2(self) -> None:
+        """Lock all 3 Wave B4.3 Red-Team Loop 2 findings (L2-H1, L2-M1, L2-M2)."""
+        from socrate_crypto.industry_plan_b import generate_industry_remediation_plan
+        from socrate_crypto.tls_pki_auditor import audit_config_directory
+
+        with tempfile.TemporaryDirectory() as td:
+            root = Path(td)
+            # L2-H1: HCL2 colon-syntax bound_claims (safe vs wildcard, incl. colon-containing URL key)
+            (root / "vault_l2_h1.tf").write_text(
+                'resource "vault_jwt_auth_backend_role" "safe_colon" {\n'
+                '  backend    = "jwt"\n'
+                '  role_name  = "safe-colon"\n'
+                '  user_claim = "sub"\n'
+                "  bound_claims = {\n"
+                '    "repository_owner": "example-org"\n'
+                "  }\n"
+                "}\n"
+                'resource "vault_jwt_auth_backend_role" "wildcard_colon" {\n'
+                '  backend         = "jwt"\n'
+                '  role_name       = "wc-colon"\n'
+                '  user_claim      = "sub"\n'
+                '  bound_audiences = ["https://vault.internal"]\n'
+                "  bound_claims = {\n"
+                '    "https://example.com/org": "*"\n'
+                "  }\n"
+                "}\n",
+                encoding="utf-8",
+            )
+            # L2-M1: Split opening line with key_type = "rsa" must NEVER mutate key_bits = 2048 -> 384 (illegal RSA-384!)
+            (root / "vault_l2_m1.tf").write_text(
+                'resource "vault_pki_secret_backend_root_cert" "split_open" { key_type = "rsa"\n'
+                '  backend  = "pki"\n'
+                "  key_bits = 2048\n"
+                "}\n",
+                encoding="utf-8",
+            )
+            # L2-M2: YAML explicit indentation indicator `run: >2` / `run: >-2` / `run: >2-`
+            (root / "gha_l2_m2.yml").write_text(
+                "name: Folded Indent Indicator\n"
+                "on: [push]\n"
+                "jobs:\n"
+                "  verify:\n"
+                "    runs-on: ubuntu-latest\n"
+                "    steps:\n"
+                "      - run: >2\n"
+                "          cosign verify\n"
+                "          --insecure-ignore-tlog=true\n"
+                "          ghcr.io/org/app:v1\n"
+                "      - run: >-2\n"
+                "          cosign verify\n"
+                "          --insecure-ignore-sct\n"
+                "          ghcr.io/org/app:v1\n",
+                encoding="utf-8",
+            )
+
+            rep = audit_config_directory(root)
+            plan = generate_industry_remediation_plan(root)
+            diffs = {d["file"]: d["unified_diff"] for d in plan["dry_run_patch_diffs"]}
+
+            # L2-H1 assertions
+            h1_hits = [f for f in rep["findings"] if f["location"].startswith("vault_l2_h1.tf:")]
+            h1_sum = " | ".join(f["summary"] for f in h1_hits)
+            self.assertNotIn("safe_colon", h1_sum)
+            self.assertIn("wildcard_colon", h1_sum)
+
+            # L2-M1 assertion: NO illegal RSA-384 diff emitted on split_open
+            self.assertNotIn("vault_l2_m1.tf", diffs, diffs.get("vault_l2_m1.tf"))
+
+            # L2-M2 assertion: both >2 and >-2 folded cosign bypasses caught
+            m2_hits = [
+                f for f in rep["findings"]
+                if f["location"].startswith("gha_l2_m2.yml:") and f["matched_token"] == "gha-cosign-unsafe-tlog-or-wildcard"
+            ]
+            self.assertEqual(len(m2_hits), 2, m2_hits)
 
 
 class TestSkillSelftests(unittest.TestCase):

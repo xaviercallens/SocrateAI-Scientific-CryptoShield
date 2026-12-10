@@ -1,0 +1,61 @@
+# Plan B [P1.2 / Wave B4.3] — Hardened GitHub Actions SLSA Level 3 & Dual-Signed Release Provenance
+# Epistemic basis: OFFICIAL_POLICY (SLSA v1.0, NSA PP-26-4956, Sigstore Rekor/Fulcio + P-384 KMS dual anchor).
+# Security invariants:
+#   - Top-level `permissions: {}` (deny-by-default); minimal per-job permissions only.
+#   - Triggered ONLY on immutable release tags (NEVER `pull_request_target` with PR head checkout).
+#   - Every third-party Action pinned to a verified 40-char commit SHA with `persist-credentials: false`.
+#   - Fail-closed dual signing (Sigstore OIDC + mandatory secondary P-384 KMS `--key` signature) with Rekor tlog enabled.
+name: Plan B SLSA L3 & Dual-Signed Release Provenance
+
+on:
+  push:
+    tags:
+      - "v*.*.*"
+
+permissions: {}
+
+jobs:
+  build-attest-sign:
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+      id-token: write
+      attestations: write
+      # Add `packages: write` ONLY in workflows that push signed container images to GHCR.
+    steps:
+      - name: Checkout tagged release (SHA-pinned, no persisted credentials)
+        # PLACEHOLDER: Verify commit SHA for actions/checkout v4 before enabling in production
+        uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          persist-credentials: false
+
+      - name: Install Cosign (SHA-pinned)
+        # PLACEHOLDER: Verify commit SHA for sigstore/cosign-installer v3 before enabling in production
+        uses: sigstore/cosign-installer@3454372f433991f58a515948a891d04623338f73
+
+      - name: Build deterministic release artifact & SHA-384 digest
+        run: |
+          set -euo pipefail
+          mkdir -p dist
+          printf 'release=%s\n' "${GITHUB_REF_NAME}" > dist/release-manifest.txt
+          sha384sum dist/release-manifest.txt > dist/release-manifest.sha384
+
+      - name: Generate SLSA v1.0 Build Provenance Attestation (SHA-pinned)
+        # PLACEHOLDER: Verify commit SHA for actions/attest-build-provenance v2 before enabling in production
+        uses: actions/attest-build-provenance@c074443f1aee8d4aeeae555aebba3282517141b2
+        with:
+          subject-path: "dist/release-manifest.txt"
+
+      - name: Fail-Closed Dual Cosign Signature (Keyless Rekor OIDC + Mandatory P-384 KMS Anchor)
+        env:
+          ARTIFACT: "dist/release-manifest.txt"
+          KMS_P384_KEY_URI: "${{ secrets.COSIGN_KMS_P384_URI }}"
+        run: |
+          set -euo pipefail
+          test -f "$ARTIFACT"
+          # Fail closed if secondary P-384 HSM/KMS key URI is absent (never downgrade to keyless-only)
+          test -n "$KMS_P384_KEY_URI"
+          # 1. Keyless Fulcio/Rekor OIDC signature (tlog upload enforced by default)
+          cosign sign-blob --yes --bundle "${ARTIFACT}.sigstore.bundle" "$ARTIFACT"
+          # 2. Mandatory secondary P-384 KMS signature anchor (CNSA 2.0 / NSA PP-26-4956 interim)
+          cosign sign-blob --yes --key "$KMS_P384_KEY_URI" --output-signature "${ARTIFACT}.p384.sig" "$ARTIFACT"

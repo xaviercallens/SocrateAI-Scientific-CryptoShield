@@ -5738,6 +5738,289 @@ namespace SocrateAI.CryptoShield.PlanB
 """
 
 # ---------------------------------------------------------------------------
+# Plan B Round 3 — Wave B4.3: CI/CD SLSA Provenance, SPIFFE/SPIRE P-384,
+# HashiCorp Vault PKI P-384 + OIDC Terraform & Sigstore ClusterImagePolicy
+# ---------------------------------------------------------------------------
+
+GITHUB_ACTIONS_SLSA_PQC_PROVENANCE_YML = """# Plan B [P1.2 / Wave B4.3] — Hardened GitHub Actions SLSA Level 3 & Dual-Signed Release Provenance
+# Epistemic basis: OFFICIAL_POLICY (SLSA v1.0, NSA PP-26-4956, Sigstore Rekor/Fulcio + P-384 KMS dual anchor).
+# Security invariants:
+#   - Top-level `permissions: {}` (deny-by-default); minimal per-job permissions only.
+#   - Triggered ONLY on immutable release tags (NEVER `pull_request_target` with PR head checkout).
+#   - Every third-party Action pinned to a verified 40-char commit SHA with `persist-credentials: false`.
+#   - Fail-closed dual signing (Sigstore OIDC + mandatory secondary P-384 KMS `--key` signature) with Rekor tlog enabled.
+name: Plan B SLSA L3 & Dual-Signed Release Provenance
+
+on:
+  push:
+    tags:
+      - "v*.*.*"
+
+permissions: {}
+
+jobs:
+  build-attest-sign:
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+      id-token: write
+      attestations: write
+      # Add `packages: write` ONLY in workflows that push signed container images to GHCR.
+    steps:
+      - name: Checkout tagged release (SHA-pinned, no persisted credentials)
+        # PLACEHOLDER: Verify commit SHA for actions/checkout v4 before enabling in production
+        uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          persist-credentials: false
+
+      - name: Install Cosign (SHA-pinned)
+        # PLACEHOLDER: Verify commit SHA for sigstore/cosign-installer v3 before enabling in production
+        uses: sigstore/cosign-installer@3454372f433991f58a515948a891d04623338f73
+
+      - name: Build deterministic release artifact & SHA-384 digest
+        run: |
+          set -euo pipefail
+          mkdir -p dist
+          printf 'release=%s\\n' "${GITHUB_REF_NAME}" > dist/release-manifest.txt
+          sha384sum dist/release-manifest.txt > dist/release-manifest.sha384
+
+      - name: Generate SLSA v1.0 Build Provenance Attestation (SHA-pinned)
+        # PLACEHOLDER: Verify commit SHA for actions/attest-build-provenance v2 before enabling in production
+        uses: actions/attest-build-provenance@c074443f1aee8d4aeeae555aebba3282517141b2
+        with:
+          subject-path: "dist/release-manifest.txt"
+
+      - name: Fail-Closed Dual Cosign Signature (Keyless Rekor OIDC + Mandatory P-384 KMS Anchor)
+        env:
+          ARTIFACT: "dist/release-manifest.txt"
+          KMS_P384_KEY_URI: "${{ secrets.COSIGN_KMS_P384_URI }}"
+        run: |
+          set -euo pipefail
+          test -f "$ARTIFACT"
+          # Fail closed if secondary P-384 HSM/KMS key URI is absent (never downgrade to keyless-only)
+          test -n "$KMS_P384_KEY_URI"
+          # 1. Keyless Fulcio/Rekor OIDC signature (tlog upload enforced by default)
+          cosign sign-blob --yes --bundle "${ARTIFACT}.sigstore.bundle" "$ARTIFACT"
+          # 2. Mandatory secondary P-384 KMS signature anchor (CNSA 2.0 / NSA PP-26-4956 interim)
+          cosign sign-blob --yes --key "$KMS_P384_KEY_URI" --output-signature "${ARTIFACT}.p384.sig" "$ARTIFACT"
+"""
+
+SPIFFE_SPIRE_SERVER_P384_CONF = """# Plan B [P1.2 / Wave B4.3] — Hardened CNCF SPIFFE/SPIRE Server & Agent Config (P-384 CA + Short-Lived SVIDs)
+# Epistemic basis: OFFICIAL_POLICY (NSA PP-26-4956 Action 3, Chrome 164 P-384 CA floor, NIST SP 800-207 Zero Trust).
+# Enforces `ca_key_type = "ec-p384"`, 24h CA TTL, 1h X.509 SVID TTL, 5m JWT-SVID TTL, and zero insecure bootstrap.
+server {
+    bind_address = "0.0.0.0"
+    bind_port = "8081"
+    socket_path = "/tmp/spire-server/private/api.sock"
+    trust_domain = "prod.example.internal"
+    data_dir = "/opt/spire/data/server"
+    log_level = "INFO"
+
+    # NSA PP-26-4956 / Chrome 164 compliant P-384 CA key (ban ec-p256 and rsa-2048)
+    ca_key_type = "ec-p384"
+
+    # Short-lived rotation floors limiting blast radius & HNDL exposure
+    ca_ttl = "24h"
+    default_x509_svid_ttl = "1h"
+    default_jwt_svid_ttl = "5m"
+    jwt_issuer = "https://oidc.prod.example.internal"
+
+    ca_subject {
+        country = ["US"]
+        organization = ["Example Zero-Trust Platform"]
+        common_name = "prod.example.internal-ca-p384"
+    }
+}
+
+plugins {
+    DataStore "sql" {
+        plugin_data {
+            database_type = "postgres"
+            # Configure TLS 1.3 verify-full DSN via environment/secret injection in production
+            connection_string = "host=spire-db.internal port=5432 dbname=spire sslmode=verify-full"
+        }
+    }
+
+    NodeAttestor "k8s_psat" {
+        plugin_data {
+            clusters = {
+                "prod-cluster" = {
+                    service_account_allow_list = ["spire:spire-agent"]
+                }
+            }
+        }
+    }
+
+    KeyManager "disk" {
+        plugin_data {
+            keys_path = "/opt/spire/data/server/keys.json"
+        }
+    }
+
+    UpstreamAuthority "vault" {
+        plugin_data {
+            vault_addr = "https://vault.example.internal:8200"
+            pki_mount_point = "pki_int_p384"
+            ca_cert_path = "/etc/spire/certs/vault-ca-p384.pem"
+            k8s_auth {
+                k8s_auth_mount_point = "kubernetes"
+                k8s_auth_role_name = "spire-server"
+                token_path = "/var/run/secrets/kubernetes.io/serviceaccount/token"
+            }
+        }
+    }
+}
+
+health_checks {
+    listener_enabled = true
+    bind_address = "127.0.0.1"
+    bind_port = "8080"
+    live_path = "/live"
+    ready_path = "/ready"
+}
+"""
+
+HASHICORP_VAULT_PKI_P384_OIDC_TF = """# Plan B [P1.2 / Wave B4.3] — Terraform HashiCorp Vault PKI (ECDSA P-384) & Pinned OIDC/JWT Auth
+# Epistemic basis: OFFICIAL_POLICY (NSA PP-26-4956 Action 3, Chrome 164 Mar 15 2027 P-256 CA cutoff, RFC 8725).
+# Enforces P-384 (`key_type = "ec"`, `key_bits = 384`, `signature_bits = 384`), 24h short-lived leaf roles,
+# `allow_any_name = false`, `allow_wildcard_certificates = false`, and pinned OIDC/JWT `ES384`/`PS384` roles.
+
+resource "vault_mount" "pki_root_p384" {
+  path                      = "pki_root_p384"
+  type                      = "pki"
+  description               = "Plan B Wave B4.3 Offline-Equivalent P-384 Root PKI"
+  default_lease_ttl_seconds = 3600
+  max_lease_ttl_seconds     = 315360000
+}
+
+resource "vault_pki_secret_backend_root_cert" "root_p384" {
+  backend        = vault_mount.pki_root_p384.path
+  type           = "internal"
+  common_name    = "Example Enterprise Root CA P-384"
+  ttl            = "315360000"
+  key_type       = "ec"
+  key_bits       = 384
+  signature_bits = 384
+}
+
+resource "vault_mount" "pki_int_p384" {
+  path                      = "pki_int_p384"
+  type                      = "pki"
+  description               = "Plan B Wave B4.3 Issuing Intermediate P-384 PKI"
+  default_lease_ttl_seconds = 3600
+  max_lease_ttl_seconds     = 86400
+}
+
+resource "vault_pki_secret_backend_intermediate_cert_request" "int_p384_csr" {
+  backend     = vault_mount.pki_int_p384.path
+  type        = "internal"
+  common_name = "Example Enterprise Issuing CA P-384"
+  key_type    = "ec"
+  key_bits    = 384
+}
+
+resource "vault_pki_secret_backend_root_sign_intermediate" "int_p384_signed" {
+  backend        = vault_mount.pki_root_p384.path
+  csr            = vault_pki_secret_backend_intermediate_cert_request.int_p384_csr.csr
+  common_name    = "Example Enterprise Issuing CA P-384"
+  ttl            = "31536000"
+  signature_bits = 384
+  format         = "pem_bundle"
+}
+
+resource "vault_pki_secret_backend_intermediate_set_signed" "int_p384_bundle" {
+  backend     = vault_mount.pki_int_p384.path
+  certificate = vault_pki_secret_backend_root_sign_intermediate.int_p384_signed.certificate
+}
+
+resource "vault_pki_secret_backend_role" "workload_leaf_p384" {
+  backend                     = vault_mount.pki_int_p384.path
+  name                        = "workload-leaf-p384"
+  allowed_domains             = ["svc.example.internal"]
+  allow_subdomains            = true
+  allow_any_name              = false
+  allow_glob_domains          = false
+  allow_wildcard_certificates = false
+  enforce_hostnames           = true
+  require_cn                  = false
+  key_type                    = "ec"
+  key_bits                    = 384
+  signature_bits              = 384
+  ttl                         = 3600
+  max_ttl                     = 86400
+}
+
+resource "vault_jwt_auth_backend" "spire_or_enterprise_oidc" {
+  path               = "jwt_workload_oidc"
+  type               = "jwt"
+  # Point directly at an ES384/PS384-capable OIDC issuer (e.g., SPIRE OIDC Discovery matching
+  # `spiffe_spire_server_p384.conf` or enterprise IdP). Note: GitHub's native public OIDC
+  # (`token.actions.githubusercontent.com`) currently signs with RS256 and requires an ES384
+  # federation/token-exchange broker before enforcing `jwt_supported_algs = ["ES384", "PS384"]`.
+  oidc_discovery_url = "https://oidc.prod.example.internal"
+  bound_issuer       = "https://oidc.prod.example.internal"
+  # Strictly allow CNSA/PP-26-4956 interim-safe JWS algorithms (ban RS256/ES256/HS256/none)
+  jwt_supported_algs = ["ES384", "PS384"]
+}
+
+resource "vault_jwt_auth_backend_role" "ci_release_signer" {
+  backend         = vault_jwt_auth_backend.spire_or_enterprise_oidc.path
+  role_name       = "ci-release-signer"
+  role_type       = "jwt"
+  token_policies  = ["pki-int-p384-issue"]
+  user_claim      = "sub"
+  bound_audiences = ["https://vault.example.internal"]
+  bound_claims = {
+    sub = "spiffe://prod.example.internal/ns/release/sa/signer"
+  }
+  token_ttl     = 300
+  token_max_ttl = 900
+}
+"""
+
+SIGSTORE_POLICY_CONTROLLER_P384_YAML = """# Plan B [P1.2 / Wave B4.3] — Hardened CNCF Sigstore Policy Controller ClusterImagePolicy
+# Epistemic basis: OFFICIAL_POLICY (SLSA v1.0, NSA PP-26-4956, Sigstore policy.sigstore.dev/v1beta1).
+# Enforces fail-closed `mode: enforce`, Rekor transparency log verification (zero `insecureIgnoreTlog`),
+# and CUE policy requiring BOTH pinned GitHub OIDC keyless attestation AND secondary P-384 KMS signature.
+apiVersion: policy.sigstore.dev/v1beta1
+kind: ClusterImagePolicy
+metadata:
+  name: planb-dual-signed-p384-enforce
+spec:
+  mode: enforce
+  images:
+    - glob: "ghcr.io/example-org/**"
+  authorities:
+    - name: keyless-github-oidc
+      keyless:
+        url: https://fulcio.sigstore.dev
+        identities:
+          - issuer: https://token.actions.githubusercontent.com
+            subjectRegExp: "^https://github\\\\.com/example-org/[^/]+/\\\\.github/workflows/release\\\\.yml@refs/tags/v[0-9]+\\\\.[0-9]+\\\\.[0-9]+$"
+      ctlog:
+        url: https://rekor.sigstore.dev
+    - name: kms-p384-release-anchor
+      key:
+        kms: "gcpkms://projects/example-prod/locations/global/keyRings/release-p384/cryptoKeys/cosign-p384/cryptoKeyVersions/1"
+        hashAlgorithm: sha384
+      ctlog:
+        url: https://rekor.sigstore.dev
+  policy:
+    type: cue
+    includeSpec: false
+    data: |
+      package sigstore
+      authorityMatches: {
+        "keyless-github-oidc": {
+          signatures: [_, ...]
+        }
+        "kms-p384-release-anchor": {
+          signatures: [_, ...]
+        }
+      }
+"""
+
+# ---------------------------------------------------------------------------
 # Industry Patch Kit Generator (`patches/industry_plan_b/`)
 # ---------------------------------------------------------------------------
 
@@ -5803,6 +6086,10 @@ def generate_industry_plan_b_kit(out_dir: Path) -> Dict[str, Any]:
         "b4_ssh_jwt_supplychain/git_ssh_p384_signing.gitconfig": GIT_SSH_P384_SIGNING_GITCONFIG,
         "b4_ssh_jwt_supplychain/kyverno_cosign_dual_verify_policy.yaml": KYVERNO_COSIGN_DUAL_VERIFY_POLICY_YAML,
         "b4_ssh_jwt_supplychain/gitlab_ci_cosign_p384_dual_sign.yml": GITLAB_CI_COSIGN_P384_DUAL_SIGN_YML,
+        "b4_ssh_jwt_supplychain/github_actions_slsa_pqc_provenance.yml": GITHUB_ACTIONS_SLSA_PQC_PROVENANCE_YML,
+        "b4_ssh_jwt_supplychain/spiffe_spire_server_p384.conf": SPIFFE_SPIRE_SERVER_P384_CONF,
+        "b4_ssh_jwt_supplychain/hashicorp_vault_pki_p384_oidc.tf": HASHICORP_VAULT_PKI_P384_OIDC_TF,
+        "b4_ssh_jwt_supplychain/sigstore_policy_controller_p384.yaml": SIGSTORE_POLICY_CONTROLLER_P384_YAML,
         "b5_secp256k1_custody/btc_bip360_p2mr_readiness_checklist.yaml": BTC_BIP360_P2MR_READINESS_CHECKLIST_YAML,
         "b5_secp256k1_custody/safe_multisig_commit_reveal_policy.json": SAFE_MULTISIG_COMMIT_REVEAL_POLICY_JSON,
         "b5_secp256k1_custody/secp256k1_custody_sweep_dryrun.sh": SECP256K1_CUSTODY_SWEEP_DRYRUN_SH,
@@ -5828,7 +6115,7 @@ def generate_industry_plan_b_kit(out_dir: Path) -> Dict[str, Any]:
         written.append(rel)
 
     manifest = {
-        "kit_version": "2.17.0-planb-wave-b3-multi-cloud-vpn-mesh-ztna",
+        "kit_version": "2.18.0-planb-wave-b4-ci-oidc-supplychain-signing",
         "scope": "Plan B General Industry Quick-Win Non-PQC & Hybrid Protection Suite (Workstreams B1-B6)",
         "epistemic_basis": "OFFICIAL_POLICY (Chrome 164 Mar 15 2027, NSA PP-26-4956, NIST IR 8547, RFC 8784, RFC 8725, RFC 10024, EIP-2537, BIP-360 P2MR)",
         "workstreams": {
@@ -5894,6 +6181,10 @@ def generate_industry_plan_b_kit(out_dir: Path) -> Dict[str, Any]:
                 "Git SSH P-384 Commit/Tag Signing & Object Integrity (.gitconfig)",
                 "Kyverno Fail-Closed Container Image Dual-Signature Admission Policy",
                 "GitLab CI SHA-Pinned Cosign Dual-Sign Pipeline (OIDC + P-384 KMS)",
+                "GitHub Actions SLSA Level 3 & Dual-Signed P-384 Release Provenance Workflow",
+                "CNCF SPIFFE/SPIRE Server P-384 CA & Short-Lived SVID HCL Config",
+                "HashiCorp Vault PKI P-384 & Pinned OIDC/JWT Auth Terraform Module",
+                "CNCF Sigstore Policy Controller ClusterImagePolicy Dual-Authority Enforce YAML",
             ],
             "B5_P1_secp256k1_Custody": [
                 "Bitcoin Zero-Hardfork & BIP-360 P2MR Readiness Checklist YAML",
@@ -6225,7 +6516,9 @@ _RULE_TO_WORKSTREAM: Dict[str, Tuple[str, str, str]] = {
     "ssh-client-mitm-or-weak-policy": ("B4", "P0", "Enforce OpenSSH `StrictHostKeyChecking yes`, `ForwardAgent no`, `RequiredRSASize 3072`, and P-384 host/pubkey algorithms (`ssh_client_pqc_hybrid_p384.conf`)"),
     "supplychain-unpinned-crypto-action": ("B4", "P1", "Pin all signing/release GitHub Actions to full 40-char commit SHAs (see cosign_dual_sign_workflow.yml)"),
     "supplychain-cosign-missing-secondary-kms": ("B4", "P1", "Add mandatory secondary P-384 HSM/KMS `--key` signature alongside keyless Sigstore OIDC"),
-    "supplychain-container-policy-weak": ("B4", "P1", "Enforce Kyverno/Sigstore fail-closed dual image verification (`kyverno_cosign_dual_verify_policy.yaml`) and immutable `@sha256:` digests in GitLab CI (`gitlab_ci_cosign_p384_dual_sign.yml`)"),
+    "supplychain-container-policy-weak": ("B4", "P1", "Enforce Kyverno/Sigstore fail-closed dual image verification (`kyverno_cosign_dual_verify_policy.yaml`, `sigstore_policy_controller_p384.yaml`) and immutable `@sha256:` digests in GitLab CI (`gitlab_ci_cosign_p384_dual_sign.yml`)"),
+    "ci-oidc-supplychain-policy-weak": ("B4", "P0", "Eliminate GitHub Actions `permissions: write-all`, `pull_request_target` head checkout, unpinned cloud-OIDC actions, and unsafe Cosign tlog/wildcard flags (`github_actions_slsa_pqc_provenance.yml`)"),
+    "workload-identity-pki-weak": ("B4", "P1", "Enforce SPIRE `ca_key_type = \"ec-p384\"` & short SVID TTLs (`spiffe_spire_server_p384.conf`) and HashiCorp Vault PKI P-384 + pinned OIDC/JWT roles (`hashicorp_vault_pki_p384_oidc.tf`)"),
     "git-signing-policy-weak": ("B4", "P1", "Enforce Git SSH P-384 commit/tag signing, `fsckObjects = true`, `http.sslVerify = true`, and SHA-384/512 + AES256 GnuPG prefs (`git_ssh_p384_signing.gitconfig`)"),
     "crypto-weak-hash": ("B4", "P1", "Upgrade MD5/SHA-1 to SHA-384/SHA-512 (CNSA 2.0)"),
     "sec-hardcoded-private-key": ("B4", "P1", "Revoke exposed key immediately; move signing to KMS/HSM/step-ca/Cosign"),
@@ -6422,6 +6715,11 @@ def _rewrite_config_line_safely(
     cloud_vpn_res_type: Optional[str] = None,
     is_yaml_file: bool = False,
     yaml_doc_is_linkerd: bool = False,
+    yaml_doc_is_sigstore: bool = False,
+    is_gha_workflow_file: bool = False,
+    is_spire_conf: bool = False,
+    vault_pki_res_type: str = "",
+    vault_pki_key_mode: str = "",
 ) -> Tuple[str, List[str]]:
     """Apply conservative, directive-anchored Plan B rewrites preserving comments, CRLF, and unrelated flags."""
     if is_go_file or is_rust_file:
@@ -7420,6 +7718,157 @@ def _rewrite_config_line_safely(
                     flags=re.IGNORECASE,
                 )
                 notes.append("Enforce Linkerd Server spec.accessPolicy all-authenticated (Wave B3.3)")
+            # Rule 19 (Wave B4.3): Sigstore ClusterImagePolicy fail-closed mode & tlog/SCT enforcement
+            elif (
+                (yaml_doc_kind == "clusterimagepolicy" or yaml_doc_is_sigstore)
+                and ev_path == ("spec", "mode")
+                and ev_val_low == "warn"
+            ):
+                updated = re.sub(
+                    r"(\bmode\s*:\s*['\"]?)warn(['\"]?)(?![A-Za-z0-9_-])",
+                    r"\g<1>enforce\g<2>",
+                    updated,
+                    count=1,
+                    flags=re.IGNORECASE,
+                )
+                notes.append("Enforce Sigstore ClusterImagePolicy spec.mode enforce (Wave B4.3)")
+            elif (
+                (yaml_doc_kind == "clusterimagepolicy" or yaml_doc_is_sigstore)
+                and len(ev_path) >= 1
+                and ev_path[-1] in ("insecureignoretlog", "insecureignoresct")
+                and ev_val_low in ("true", "yes", "1")
+            ):
+                updated = re.sub(
+                    r"(\b(?:insecureIgnoreTlog|insecureIgnoreSCT)\s*:\s*['\"]?)(?:true|yes|1)(['\"]?)(?![A-Za-z0-9_-])",
+                    r"\g<1>false\g<2>",
+                    updated,
+                    count=1,
+                    flags=re.IGNORECASE,
+                )
+                notes.append("Disable Sigstore ClusterImagePolicy insecureIgnoreTlog/insecureIgnoreSCT (Wave B4.3)")
+            # Rule 19 (Wave B4.3): GitHub Actions `permissions: write-all` -> fail-closed `read-all`
+            elif (
+                is_gha_workflow_file
+                and len(ev_path) >= 1
+                and ev_path[-1] == "permissions"
+                and ev_val_low == "write-all"
+            ):
+                updated = re.sub(
+                    r"(\bpermissions\s*:\s*['\"]?)write-all(['\"]?)(?![A-Za-z0-9_-])",
+                    r"\g<1>read-all\g<2>",
+                    updated,
+                    count=1,
+                    flags=re.IGNORECASE,
+                )
+                notes.append("Replace GitHub Actions permissions: write-all with least-privilege read-all (Wave B4.3)")
+
+    # Rule 19 (Wave B4.3): SPIRE Server/Agent HCL P-384 CA key & bootstrap hardening
+    if is_spire_conf:
+        if re.match(r'^\s*ca_key_type\s*=\s*"(?:rsa-2048|ec-p256)"\s*$', updated, re.IGNORECASE):
+            updated = re.sub(
+                r'(\bca_key_type\s*=\s*")(?:rsa-2048|ec-p256)(")',
+                r'\g<1>ec-p384\g<2>',
+                updated,
+                count=1,
+                flags=re.IGNORECASE,
+            )
+            notes.append('Upgrade SPIRE server ca_key_type to "ec-p384" (Wave B4.3)')
+        elif re.match(r"^\s*insecure_bootstrap\s*=\s*true\s*$", updated, re.IGNORECASE):
+            updated = re.sub(
+                r"(\binsecure_bootstrap\s*=\s*)true\b",
+                r"\g<1>false",
+                updated,
+                count=1,
+                flags=re.IGNORECASE,
+            )
+            notes.append("Disable SPIRE agent insecure_bootstrap (Wave B4.3)")
+
+    # Rule 19 (Wave B4.3): Per-resource atomic HashiCorp Vault PKI P-384 & role guardrails (C1 + M2)
+    if vault_pki_res_type in (
+        "vault_pki_secret_backend_root_cert",
+        "vault_pki_secret_backend_intermediate_cert_request",
+        "vault_pki_secret_backend_root_sign_intermediate",
+        "vault_pki_secret_backend_role",
+    ):
+        m_vp_lead = re.match(r"^(\s*(?:/\*.*?\*/\s*)+)(.*)$", updated)
+        vp_lead = m_vp_lead.group(1) if m_vp_lead else ""
+        vp_body = m_vp_lead.group(2) if m_vp_lead else updated
+        if vault_pki_key_mode == "ec_384" and re.match(r'^\s*key_type\s*=\s*"(?:rsa|any)"\s*$', vp_body, re.IGNORECASE):
+            vp_body = re.sub(
+                r'(\bkey_type\s*=\s*")(?:rsa|any)(")',
+                r'\g<1>ec\g<2>',
+                vp_body,
+                count=1,
+                flags=re.IGNORECASE,
+            )
+            updated = f"{vp_lead}{vp_body}"
+            notes.append('Upgrade HashiCorp Vault PKI key_type to "ec" P-384 (Wave B4.3)')
+        elif vault_pki_key_mode == "ec_384" and re.match(r"^\s*key_bits\s*=\s*(?!384\b)\d+\s*$", vp_body, re.IGNORECASE):
+            vp_body = re.sub(
+                r"(\bkey_bits\s*=\s*)\d+\b",
+                r"\g<1>384",
+                vp_body,
+                count=1,
+                flags=re.IGNORECASE,
+            )
+            updated = f"{vp_lead}{vp_body}"
+            notes.append("Upgrade HashiCorp Vault PKI key_bits to 384 (Wave B4.3)")
+        elif vault_pki_key_mode == "rsa_3072" and re.match(r"^\s*key_bits\s*=\s*(?:224|256|512|1024|2048)\s*$", vp_body, re.IGNORECASE):
+            vp_body = re.sub(
+                r"(\bkey_bits\s*=\s*)(?:224|256|512|1024|2048)\b",
+                r"\g<1>3072",
+                vp_body,
+                count=1,
+                flags=re.IGNORECASE,
+            )
+            updated = f"{vp_lead}{vp_body}"
+            notes.append("Upgrade implicit-RSA HashiCorp Vault PKI key_bits to 3072 interim floor (Wave B4.3)")
+        elif re.match(r"^\s*signature_bits\s*=\s*(?:224|256)\s*$", vp_body, re.IGNORECASE):
+            vp_body = re.sub(
+                r"(\bsignature_bits\s*=\s*)(?:224|256)\b",
+                r"\g<1>384",
+                vp_body,
+                count=1,
+                flags=re.IGNORECASE,
+            )
+            updated = f"{vp_lead}{vp_body}"
+            notes.append("Upgrade HashiCorp Vault PKI signature_bits to 384 (Wave B4.3)")
+        elif vault_pki_res_type == "vault_pki_secret_backend_role" and re.match(
+            r"^\s*allow_any_name\s*=\s*true\s*$", vp_body, re.IGNORECASE
+        ):
+            vp_body = re.sub(
+                r"(\ballow_any_name\s*=\s*)true\b",
+                r"\g<1>false",
+                vp_body,
+                count=1,
+                flags=re.IGNORECASE,
+            )
+            updated = f"{vp_lead}{vp_body}"
+            notes.append("Disable HashiCorp Vault PKI role allow_any_name (Wave B4.3)")
+        elif vault_pki_res_type == "vault_pki_secret_backend_role" and re.match(
+            r"^\s*allow_wildcard_certificates\s*=\s*true\s*$", vp_body, re.IGNORECASE
+        ):
+            vp_body = re.sub(
+                r"(\ballow_wildcard_certificates\s*=\s*)true\b",
+                r"\g<1>false",
+                vp_body,
+                count=1,
+                flags=re.IGNORECASE,
+            )
+            updated = f"{vp_lead}{vp_body}"
+            notes.append("Disable HashiCorp Vault PKI role allow_wildcard_certificates (Wave B4.3)")
+        elif vault_pki_res_type == "vault_pki_secret_backend_role" and re.match(
+            r"^\s*allow_glob_domains\s*=\s*true\s*$", vp_body, re.IGNORECASE
+        ):
+            vp_body = re.sub(
+                r"(\ballow_glob_domains\s*=\s*)true\b",
+                r"\g<1>false",
+                vp_body,
+                count=1,
+                flags=re.IGNORECASE,
+            )
+            updated = f"{vp_lead}{vp_body}"
+            notes.append("Disable HashiCorp Vault PKI role allow_glob_domains (Wave B4.3)")
 
     return f"{updated}{trail_ws}{comment}{eol}", notes
 
@@ -7459,6 +7908,8 @@ _RULE_TO_STANDARD_FALLBACK: Dict[str, str] = {
     "supplychain-unpinned-crypto-action": "unpinned-crypto-action",
     "supplychain-cosign-missing-secondary-kms": "cosign-keyless-only",
     "supplychain-container-policy-weak": "kyverno-verify-images-audit-only",
+    "ci-oidc-supplychain-policy-weak": "gha-permissions-write-all",
+    "workload-identity-pki-weak": "spire-weak-ca-key-type",
     "git-signing-policy-weak": "git-commit-signing-disabled",
     "crypto-weak-hash": "sha-1",
     "sec-hardcoded-private-key": "compromised-private-key",
@@ -7734,6 +8185,8 @@ def generate_industry_remediation_plan(
         yaml_doc_kind_by_lineno: Dict[int, str] = {}
         yaml_doc_has_vi_by_lineno: Dict[int, bool] = {}
         yaml_doc_is_linkerd_by_lineno: Dict[int, bool] = {}
+        yaml_doc_is_sigstore_by_lineno: Dict[int, bool] = {}
+        yaml_doc_is_gha_by_lineno: Dict[int, bool] = {}
         if path.suffix.lower() in {".yml", ".yaml"}:
             active_for_yaml = [
                 (idx + 1, _split_line_and_comment(ln, is_properties=False)[0])
@@ -7756,19 +8209,36 @@ def generate_industry_remediation_plan(
                 doc_kind = ""
                 doc_has_vi = False
                 doc_is_linkerd = False
+                doc_is_sigstore = False
+                doc_has_k8s_meta = False
                 for _el, ep, ev, _ei in doc_evs:
                     if ep == ("kind",):
                         doc_kind = ev.strip().strip("\"'").strip().lower()
+                        doc_has_k8s_meta = True
                     elif ep == ("apiversion",):
-                        if ev.strip().strip("\"'").strip().lower().startswith("policy.linkerd.io/"):
+                        doc_has_k8s_meta = True
+                        api_l = ev.strip().strip("\"'").strip().lower()
+                        if api_l.startswith("policy.linkerd.io/"):
                             doc_is_linkerd = True
+                        if "policy.sigstore.dev" in api_l:
+                            doc_is_sigstore = True
                     if "verifyimages" in ep:
                         doc_has_vi = True
+                # H1: Strictly require column-0 top-level `on:` (incl. quoted `"on":`/`'on':`) and `jobs:`, and exclude K8s manifests!
+                doc_text_rw = "\n".join(a for _, a in doc_slice)
+                doc_is_gha = (
+                    "gitlab" not in pname_l
+                    and not doc_has_k8s_meta
+                    and bool(re.search(r"^['\"]?on['\"]?\s*:", doc_text_rw, re.IGNORECASE | re.MULTILINE))
+                    and bool(re.search(r"^['\"]?jobs['\"]?\s*:", doc_text_rw, re.IGNORECASE | re.MULTILINE))
+                )
                 for ev_lineno, ev_path, ev_val, ev_is_item in doc_evs:
                     yaml_events_by_lineno.setdefault(ev_lineno, []).append((ev_path, ev_val, ev_is_item))
                     yaml_doc_kind_by_lineno[ev_lineno] = doc_kind
                     yaml_doc_has_vi_by_lineno[ev_lineno] = doc_has_vi
                     yaml_doc_is_linkerd_by_lineno[ev_lineno] = doc_is_linkerd
+                    yaml_doc_is_sigstore_by_lineno[ev_lineno] = doc_is_sigstore
+                    yaml_doc_is_gha_by_lineno[ev_lineno] = doc_is_gha
                     if ev_is_item and ev_val.strip().strip("\"'").strip().lower() == "tlsv1.3":
                         yaml_paths_with_tls13.add(ev_path)
         is_ovpn_file = (
@@ -7788,6 +8258,32 @@ def generate_industry_remediation_plan(
         hcl_res_by_lineno: Dict[int, str] = {}
         az_vpn_sync_p2_gcm_lines: set = set()
         az_vpn_sync_p1_sha384_lines: set = set()
+        vault_pki_key_mode_by_lineno: Dict[int, str] = {}
+        is_spire_conf = False
+        spire_skip_lines: set = set()
+        if path.suffix.lower() in {".conf", ".hcl"}:
+            # H4: Strip HCL /* ... */ comments, // comments, and <<EOF heredocs BEFORE checking SPIRE context or rewriting!
+            spire_parsed_rw = strip_hcl_comments_and_heredocs(orig_lines)
+            spire_active_rw = "\n".join(c for _, c, sk in spire_parsed_rw if not sk and c)
+            is_spire_conf = (
+                (
+                    bool(re.search(r"\b(?:server|agent)\s*\{", spire_active_rw, re.IGNORECASE))
+                    and bool(
+                        re.search(
+                            r"\b(?:trust_domain|ca_key_type|default_x509_svid_ttl|default_jwt_svid_ttl|default_svid_ttl|NodeAttestor|WorkloadAttestor)\b",
+                            spire_active_rw,
+                        )
+                    )
+                )
+                or (
+                    bool(re.search(r"\bagent\s*\{", spire_active_rw, re.IGNORECASE))
+                    and bool(re.search(r"\binsecure_bootstrap\s*=", spire_active_rw, re.IGNORECASE))
+                )
+            )
+            if is_spire_conf:
+                for ln_sp, code_sp, skip_sp in spire_parsed_rw:
+                    if skip_sp or not code_sp:
+                        spire_skip_lines.add(ln_sp)
         if path.suffix.lower() in {".tf", ".hcl"}:
             hcl_parsed = strip_hcl_comments_and_heredocs(orig_lines)
             hcl_active_text = "\n".join(code_h for _ln_h, code_h, _skip_h in hcl_parsed if code_h)
@@ -7806,6 +8302,44 @@ def generate_industry_remediation_plan(
             ipsec_p2_enc = ""
             ipsec_p2_int = ""
             ipsec_p1_enc = ""
+            _VAULT_PKI_RES_TYPES = {
+                "vault_pki_secret_backend_root_cert",
+                "vault_pki_secret_backend_intermediate_cert_request",
+                "vault_pki_secret_backend_root_sign_intermediate",
+                "vault_pki_secret_backend_role",
+            }
+            vp_lines: List[int] = []
+            vp_key_type = ""
+            vp_key_bits: Optional[int] = None
+            vp_kt_standalone = False
+            vp_kb_standalone = False
+
+            def _flush_vault_pki() -> None:
+                nonlocal vp_lines, vp_key_type, vp_key_bits, vp_kt_standalone, vp_kb_standalone
+                if vp_lines:
+                    kt = vp_key_type.lower()
+                    # C1 + L2-M1: Atomic Terraform key consistency:
+                    # - Upgrade to `ec` + `384` ONLY when both attributes can actually be rewritten standalone
+                    #   (or `key_type` is already `"ec"` and `key_bits` is standalone), so we NEVER emit illegal
+                    #   RSA-384, illegal EC-4096, or `key_type = "ec"` with omitted P-256 default!
+                    # - When `key_type` is omitted (implicit RSA) and standalone `key_bits <= 2048`, upgrade to `3072`.
+                    mode = ""
+                    if kt == "ec" and vp_kb_standalone and vp_key_bits is not None and vp_key_bits <= 256:
+                        mode = "ec_384"
+                    elif kt == "rsa" and vp_kt_standalone and vp_kb_standalone and vp_key_bits is not None and vp_key_bits <= 2048:
+                        mode = "ec_384"
+                    elif kt == "any" and vp_kt_standalone and vp_kb_standalone and vp_key_bits is not None:
+                        mode = "ec_384"
+                    elif kt == "" and vp_kb_standalone and vp_key_bits is not None and vp_key_bits <= 2048:
+                        mode = "rsa_3072"
+                    if mode:
+                        for v_ln in vp_lines:
+                            vault_pki_key_mode_by_lineno[v_ln] = mode
+                vp_lines = []
+                vp_key_type = ""
+                vp_key_bits = None
+                vp_kt_standalone = False
+                vp_kb_standalone = False
 
             def _flush_ipsec_pol() -> None:
                 nonlocal in_ipsec_pol, ipsec_pol_depth, ipsec_pol_lines, ipsec_p2_enc, ipsec_p2_int, ipsec_p1_enc
@@ -7834,11 +8368,34 @@ def generate_industry_remediation_plan(
                         cur_hcl_depth = hcl_brace_delta(code_h)
                         cur_hcl_seen_open = hcl_has_unquoted_open_brace(code_h)
                         hcl_res_by_lineno[ln_h] = cur_hcl_res
+                        if cur_hcl_res in _VAULT_PKI_RES_TYPES:
+                            vp_lines = [ln_h]
+                            vp_kt_standalone = False
+                            vp_kb_standalone = False
+                            m_vkt = re.search(r'\bkey_type\s*=\s*"([^"]+)"', code_h, re.IGNORECASE)
+                            if m_vkt:
+                                vp_key_type = m_vkt.group(1).strip()
+                            m_vkb = re.search(r"\bkey_bits\s*=\s*(\d+)\b", code_h, re.IGNORECASE)
+                            if m_vkb:
+                                vp_key_bits = int(m_vkb.group(1))
                         if cur_hcl_seen_open and cur_hcl_depth <= 0:
+                            if cur_hcl_res in _VAULT_PKI_RES_TYPES:
+                                _flush_vault_pki()
                             cur_hcl_res = ""
                             cur_hcl_seen_open = False
                 else:
                     hcl_res_by_lineno[ln_h] = cur_hcl_res
+                    if cur_hcl_res in _VAULT_PKI_RES_TYPES:
+                        vp_lines.append(ln_h)
+                        if cur_hcl_depth == 1:
+                            m_vkt = re.search(r'\bkey_type\s*=\s*"([^"]+)"', code_h, re.IGNORECASE)
+                            if m_vkt:
+                                vp_key_type = m_vkt.group(1).strip()
+                                vp_kt_standalone = bool(re.match(r'^\s*key_type\s*=\s*"[^"]+"\s*$', code_h, re.IGNORECASE))
+                            m_vkb = re.search(r"\bkey_bits\s*=\s*(\d+)\b", code_h, re.IGNORECASE)
+                            if m_vkb:
+                                vp_key_bits = int(m_vkb.group(1))
+                                vp_kb_standalone = bool(re.match(r"^\s*key_bits\s*=\s*\d+\s*$", code_h, re.IGNORECASE))
                     if cur_hcl_res == "azurerm_virtual_network_gateway_connection":
                         if not in_ipsec_pol and re.search(r'(?:\bipsec_policy\s*\{|\bdynamic\s+"ipsec_policy"\s*\{)', code_h):
                             in_ipsec_pol = True
@@ -7866,10 +8423,14 @@ def generate_industry_remediation_plan(
                     if cur_hcl_seen_open and cur_hcl_depth <= 0:
                         if in_ipsec_pol:
                             _flush_ipsec_pol()
+                        if cur_hcl_res in _VAULT_PKI_RES_TYPES:
+                            _flush_vault_pki()
                         cur_hcl_res = ""
                         cur_hcl_seen_open = False
             if in_ipsec_pol:
                 _flush_ipsec_pol()
+            if vp_lines:
+                _flush_vault_pki()
         else:
             is_cloud_vpn_tf = False
         is_kong_file = (
@@ -7920,6 +8481,9 @@ def generate_industry_remediation_plan(
             if (is_cloud_vpn_tf or path.suffix.lower() in {".tf", ".hcl"}) and (idx + 1) in hcl_skip_lines:
                 new_lines.append(line)
                 continue
+            if is_spire_conf and (idx + 1) in spire_skip_lines:
+                new_lines.append(line)
+                continue
             rewritten, line_notes = _rewrite_config_line_safely(
                 line,
                 is_swanctl_file=is_swanctl,
@@ -7954,6 +8518,11 @@ def generate_industry_remediation_plan(
                 cloud_vpn_res_type=line_hcl_res,
                 is_yaml_file=(path.suffix.lower() in {".yml", ".yaml"}),
                 yaml_doc_is_linkerd=yaml_doc_is_linkerd_by_lineno.get(idx + 1, False),
+                yaml_doc_is_sigstore=yaml_doc_is_sigstore_by_lineno.get(idx + 1, False),
+                is_gha_workflow_file=yaml_doc_is_gha_by_lineno.get(idx + 1, False),
+                is_spire_conf=is_spire_conf,
+                vault_pki_res_type=line_hcl_res,
+                vault_pki_key_mode=vault_pki_key_mode_by_lineno.get(idx + 1, ""),
             )
             new_lines.append(rewritten)
             for n in line_notes:
