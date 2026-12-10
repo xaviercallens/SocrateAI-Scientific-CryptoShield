@@ -1502,13 +1502,18 @@ class TestIndustryPlanBSolution(unittest.TestCase):
             "zkvm-bn254-wrapper-downgrade",
             "zkvm-dev-mode-or-weak-fri",
             "zkvm-stark-wrapper-or-devmode",
+            "ztna-or-linkerd-policy-weak",
         ):
             self.assertIn(bn_rule, _RULE_TO_WORKSTREAM)
 
         with tempfile.TemporaryDirectory() as td:
             out = Path(td) / "plan_b"
             manifest = generate_industry_plan_b_kit(out)
-            self.assertEqual(manifest["file_count"], 68)
+            self.assertEqual(manifest["file_count"], 72)
+            self.assertTrue((out / "b3_vpn_ipsec/gcp_ha_vpn_ikev2_p384.tf").is_file())
+            self.assertTrue((out / "b3_vpn_ipsec/azure_vpn_gateway_ikev2_p384.tf").is_file())
+            self.assertTrue((out / "b3_vpn_ipsec/linkerd_mtls_p384_policy.yaml").is_file())
+            self.assertTrue((out / "b3_vpn_ipsec/tailscale_headscale_ztna_acl.json").is_file())
             self.assertTrue((out / "b2_bn254_zk/sp1_hash_stark_prover_policy.rs").is_file())
             self.assertTrue((out / "b2_bn254_zk/risc0_stark_verifier_policy.rs").is_file())
             self.assertTrue((out / "b2_bn254_zk/noir_barretenberg_migration_policy.yaml").is_file())
@@ -9097,7 +9102,7 @@ class TestPlanBWaveB23ZkVmStarkMigration(unittest.TestCase):
             kit_dir = Path(td) / "kit"
             manifest = generate_industry_plan_b_kit(kit_dir)
             self.assertGreaterEqual(manifest["file_count"], 68)
-            self.assertIn("b2-zkvm-stark", manifest["kit_version"])
+            self.assertIn("planb", manifest["kit_version"])
 
             b2_dir = kit_dir / "b2_bn254_zk"
             for fn in new_files:
@@ -9832,6 +9837,564 @@ fn main() {
             self.assertIn("+RISC0_DEV_MODE=0", diffs.get(".env.off_trap", ""))
             self.assertIn('+      - "RISC0_DEV_MODE=0"', diffs.get("compose_quoted.yaml", ""))
             self.assertIn('+      - "SP1_PROVER=cpu"', diffs.get("compose_quoted.yaml", ""))
+
+
+class TestPlanBWaveB33MultiCloudVpnMeshZtna(unittest.TestCase):
+    """Plan B Wave B3.3: GCP HA VPN, Azure VPN Gateway, Linkerd P-384 mTLS & Tailscale/Headscale ZTNA."""
+
+    def test_wave_b33_templates_self_audit_and_standard_matcher(self) -> None:
+        from socrate_crypto.industry_plan_b import generate_industry_plan_b_kit
+        from socrate_crypto.standard_matcher import match_standard_algorithm
+        from socrate_crypto.tls_pki_auditor import audit_config_directory
+
+        with tempfile.TemporaryDirectory() as td:
+            kit_dir = Path(td) / "kit"
+            manifest = generate_industry_plan_b_kit(kit_dir)
+            self.assertGreaterEqual(manifest["file_count"], 72)
+            self.assertIn("planb", manifest["kit_version"])
+
+            b3_dir = kit_dir / "b3_vpn_ipsec"
+            for fn in (
+                "gcp_ha_vpn_ikev2_p384.tf",
+                "azure_vpn_gateway_ikev2_p384.tf",
+                "linkerd_mtls_p384_policy.yaml",
+                "tailscale_headscale_ztna_acl.json",
+            ):
+                self.assertTrue((b3_dir / fn).is_file(), fn)
+
+            # Strict JSON parse on Tailscale/Headscale ACL template (RT-B33-02: defaultSrcPosture wired, zero invalid funnel:off!)
+            acl = json.loads((b3_dir / "tailscale_headscale_ztna_acl.json").read_text(encoding="utf-8"))
+            self.assertIn("acls", acl)
+            self.assertIn("ssh", acl)
+            self.assertIn("defaultSrcPosture", acl)
+            self.assertNotIn("funnel:off", (b3_dir / "tailscale_headscale_ztna_acl.json").read_text(encoding="utf-8"))
+            # RT-B33-06: GCP HA VPN template includes BGP router interfaces and peers
+            gcp_tf = (b3_dir / "gcp_ha_vpn_ikev2_p384.tf").read_text(encoding="utf-8")
+            self.assertIn("google_compute_router_interface", gcp_tf)
+            self.assertIn("google_compute_router_peer", gcp_tf)
+
+            # Zero findings across ALL 12 B3 templates!
+            rep = audit_config_directory(b3_dir)
+            self.assertEqual(rep["finding_count"], 0, rep["findings"])
+
+        # Standard Matcher verification
+        for alias in ("azure-vpn-missing-ipsec-policy", "azure-vpn-hardcoded-shared-key", "gcp-vpn-hardcoded-shared-secret"):
+            m = match_standard_algorithm(alias)
+            self.assertIsNotNone(m, alias)
+            self.assertEqual(m["canonical_name"], "LEGACY-DH-IKE-GROUPS-FORBIDDEN", alias)
+            self.assertEqual(m["plan_b_workstream"], "B3", alias)
+            self.assertIn("patches/industry_plan_b/b3_vpn_ipsec/gcp_ha_vpn_ikev2_p384.tf", m["patch_kit_artifacts"])
+            self.assertIn("patches/industry_plan_b/b3_vpn_ipsec/azure_vpn_gateway_ikev2_p384.tf", m["patch_kit_artifacts"])
+
+        for alias in (
+            "linkerd-unauthenticated-inbound",
+            "linkerd-wildcard-meshtls",
+            "linkerd-empty-authz",
+            "linkerd-network-only-authz",
+            "linkerd-p256-identity-issuer",
+            "tailscale-danger-all",
+            "tailscale-wildcard-acl",
+            "tailscale-disable-key-expiry",
+            "tailscale-ssh-root-accept",
+        ):
+            m = match_standard_algorithm(alias)
+            self.assertIsNotNone(m, alias)
+            self.assertEqual(m["canonical_name"], "Curve25519-X25519", alias)
+            self.assertEqual(m["plan_b_workstream"], "B3", alias)
+            self.assertIn("patches/industry_plan_b/b3_vpn_ipsec/linkerd_mtls_p384_policy.yaml", m["patch_kit_artifacts"])
+            self.assertIn("patches/industry_plan_b/b3_vpn_ipsec/tailscale_headscale_ztna_acl.json", m["patch_kit_artifacts"])
+
+    def test_wave_b33_cloud_vpn_linkerd_tailscale_auditor_and_rule18_diffs(self) -> None:
+        from socrate_crypto.industry_plan_b import generate_industry_remediation_plan
+        from socrate_crypto.tls_pki_auditor import audit_config_directory
+
+        with tempfile.TemporaryDirectory() as td:
+            root = Path(td)
+            # 1. Vulnerable Azure VPN Gateway (omitted ipsec_policy + hardcoded shared_key) + weak ipsec_policy + unrelated resource
+            (root / "azure_vpn_bad.tf").write_text(
+                'resource "azurerm_virtual_network_gateway_connection" "no_policy" {\n'
+                '  name       = "no-policy"\n'
+                '  type       = "IPsec"\n'
+                '  shared_key = "hardcoded-weak-key-12345"\n'
+                '}\n'
+                'resource "azurerm_virtual_network_gateway_connection" "weak_policy" {\n'
+                '  name                = "weak-policy"\n'
+                '  type                = "IPsec"\n'
+                '  connection_protocol = "IKEv1"\n'
+                '  shared_key          = var.vpn_key\n'
+                '  ipsec_policy {\n'
+                '    dh_group         = "DHGroup24"\n'
+                '    pfs_group        = "PFS24"\n'
+                '    ike_encryption   = "AES128"\n'
+                '    ike_integrity    = "SHA1"\n'
+                '    ipsec_encryption = "DES3"\n'
+                '    ipsec_integrity  = "SHA1"\n'
+                '  }\n'
+                '}\n'
+                'resource "azurerm_virtual_network_gateway_connection" "expressroute_ok" {\n'
+                '  name = "er-conn"\n'
+                '  type = "ExpressRoute"\n'
+                '}\n'
+                'resource "custom_non_vpn" "preserve" {\n'
+                '  dh_group = "DHGroup24"\n'
+                '}\n',
+                encoding="utf-8",
+            )
+            # 2. Vulnerable GCP VPN Tunnel (hardcoded shared_secret + ike_version = 1)
+            (root / "gcp_vpn_bad.tf").write_text(
+                'resource "google_compute_vpn_tunnel" "t0" {\n'
+                '  name          = "t0"\n'
+                '  ike_version   = 1\n'
+                '  shared_secret = "plaintext-secret-literal"\n'
+                '}\n',
+                encoding="utf-8",
+            )
+            # 3. Vulnerable Linkerd multi-doc YAML + unrelated non-Linkerd Server CRD
+            (root / "linkerd_bad.yaml").write_text(
+                "---\n"
+                "apiVersion: v1\n"
+                "kind: Namespace\n"
+                "metadata:\n"
+                "  name: payments\n"
+                "  annotations:\n"
+                "    config.linkerd.io/default-inbound-policy: all-unauthenticated\n"
+                "---\n"
+                "apiVersion: policy.linkerd.io/v1beta3\n"
+                "kind: Server\n"
+                "metadata:\n"
+                "  name: api\n"
+                "spec:\n"
+                "  accessPolicy: cluster-unauthenticated\n"
+                "---\n"
+                "apiVersion: policy.linkerd.io/v1alpha1\n"
+                "kind: MeshTLSAuthentication\n"
+                "metadata:\n"
+                "  name: any-mesh\n"
+                "spec:\n"
+                '  identities: ["*"]\n'
+                "---\n"
+                "apiVersion: policy.linkerd.io/v1alpha1\n"
+                "kind: AuthorizationPolicy\n"
+                "metadata:\n"
+                "  name: empty-authz\n"
+                "spec:\n"
+                "  requiredAuthenticationRefs: []\n"
+                "---\n"
+                "apiVersion: policy.linkerd.io/v1alpha1\n"
+                "kind: AuthorizationPolicy\n"
+                "metadata:\n"
+                "  name: ip-only\n"
+                "spec:\n"
+                "  requiredAuthenticationRefs:\n"
+                "    - group: policy.linkerd.io\n"
+                "      kind: NetworkAuthentication\n"
+                "      name: vpc-cidr\n"
+                "---\n"
+                "apiVersion: cert-manager.io/v1\n"
+                "kind: Certificate\n"
+                "metadata:\n"
+                "  name: linkerd-identity-issuer\n"
+                "spec:\n"
+                "  privateKey:\n"
+                "    algorithm: ECDSA\n"
+                "    size: 256\n"
+                "---\n"
+                "apiVersion: custom.example.io/v1\n"
+                "kind: Server\n"
+                "metadata:\n"
+                "  name: non-linkerd\n"
+                "spec:\n"
+                "  accessPolicy: cluster-unauthenticated\n",
+                encoding="utf-8",
+            )
+            # 4. Vulnerable Tailscale HuJSON ACL (with // comments & trailing commas!)
+            (root / "tailscale_bad.hujson").write_text(
+                "// Tailnet policy with HuJSON comments\n"
+                "{\n"
+                '  "acls": [\n'
+                '    {"action": "accept", "src": ["*"], "dst": ["*:*"]},\n'
+                '    {"action": "accept", "src": ["autogroup:danger-all"], "dst": ["tag:db:5432"]},\n'
+                "  ],\n"
+                '  "ssh": [\n'
+                '    {"action": "accept", "src": ["group:devs"], "dst": ["tag:prod"], "users": ["root"]},\n'
+                "  ],\n"
+                '  "nodeAttrs": [\n'
+                '    {"target": ["*"], "attr": ["disableKeyExpiry"]},\n'
+                "  ],\n"
+                "}\n",
+                encoding="utf-8",
+            )
+            # 5. Clean non-Tailscale package.json (0 findings!)
+            (root / "package.json").write_text(
+                '{"name": "demo-app", "version": "1.0.0", "scripts": {"test": "echo ok"}}\n',
+                encoding="utf-8",
+            )
+
+            rep = audit_config_directory(root)
+            by_tok = {}
+            for f in rep["findings"]:
+                by_tok.setdefault(f["matched_token"], []).append((f["rule_id"], f["severity"], f["location"]))
+
+            # Multi-cloud VPN checks
+            self.assertIn("azure-vpn-missing-ipsec-policy", by_tok)
+            self.assertIn("azure-vpn-hardcoded-shared-key", by_tok)
+            self.assertIn("gcp-vpn-hardcoded-shared-secret", by_tok)
+            # ExpressRoute omitted ipsec_policy MUST NOT fire!
+            self.assertEqual(len(by_tok["azure-vpn-missing-ipsec-policy"]), 1)
+
+            # Linkerd checks (all 5 weak patterns caught; non-Linkerd CRD untouched!)
+            self.assertEqual(len(by_tok.get("linkerd-unauthenticated-inbound", [])), 2, by_tok)
+            self.assertIn("linkerd-wildcard-meshtls", by_tok)
+            self.assertIn("linkerd-empty-authz", by_tok)
+            self.assertIn("linkerd-network-only-authz", by_tok)
+            self.assertIn("linkerd-p256-identity-issuer", by_tok)
+
+            # Tailscale HuJSON checks (all 4 weak patterns caught; package.json untouched!)
+            self.assertIn("tailscale-wildcard-acl", by_tok)
+            self.assertIn("tailscale-danger-all", by_tok)
+            self.assertIn("tailscale-ssh-root-accept", by_tok)
+            self.assertIn("tailscale-disable-key-expiry", by_tok)
+            self.assertFalse(any(f["location"].startswith("package.json:") for f in rep["findings"]))
+
+            # Rule 18 Safe Dry-Run Unified Diffs
+            plan = generate_industry_remediation_plan(root)
+            diffs = {d["file"]: d["unified_diff"] for d in plan["dry_run_patch_diffs"]}
+            az_diff = diffs.get("azure_vpn_bad.tf", "")
+            self.assertIn('+  connection_protocol = "IKEv2"', az_diff)
+            self.assertIn('+    dh_group         = "ECP384"', az_diff)
+            self.assertIn('+    pfs_group        = "ECP384"', az_diff)
+            self.assertIn('+    ike_encryption   = "GCMAES256"', az_diff)
+            self.assertIn('+    ike_integrity    = "SHA384"', az_diff)
+            self.assertIn('+    ipsec_encryption = "GCMAES256"', az_diff)
+            self.assertIn('+    ipsec_integrity  = "GCMAES256"', az_diff)
+            # Unrelated custom_non_vpn resource MUST NOT be rewritten!
+            self.assertNotIn('-  dh_group = "DHGroup24"', az_diff)
+
+            gcp_diff = diffs.get("gcp_vpn_bad.tf", "")
+            self.assertIn("+  ike_version   = 2", gcp_diff)
+
+            lk_diff = diffs.get("linkerd_bad.yaml", "")
+            self.assertIn("+    config.linkerd.io/default-inbound-policy: deny", lk_diff)
+            self.assertIn("+  accessPolicy: all-authenticated", lk_diff)
+            # Only the policy.linkerd.io Server (1 occurrence) rewritten, NOT custom.example.io Server!
+            self.assertEqual(lk_diff.count("+  accessPolicy: all-authenticated"), 1, lk_diff)
+
+    def test_wave_b33_redteam_loop1_regressions_rt_b33_01_to_08(self) -> None:
+        """Lock all 8 Wave B3.3 Red-Team Loop 1 findings (RT-B33-01..08)."""
+        from socrate_crypto.industry_plan_b import generate_industry_remediation_plan
+        from socrate_crypto.tls_pki_auditor import audit_config_directory
+
+        with tempfile.TemporaryDirectory() as td:
+            root = Path(td)
+            # RT-B33-01: Azure GCM symmetry (AES256 + SHA1 -> GCMAES256 + GCMAES256; AES128 + SHA256 -> GCMAES256 + GCMAES256; Phase 1 GCMAES256 integrity -> SHA384)
+            (root / "az_gcm_sym.tf").write_text(
+                'resource "azurerm_virtual_network_gateway_connection" "case1" {\n'
+                '  type = "IPsec"\n'
+                '  shared_key = var.k1\n'
+                '  ipsec_policy {\n'
+                '    dh_group         = "ECP384"\n'
+                '    pfs_group        = "ECP384"\n'
+                '    ike_encryption   = "GCMAES256"\n'
+                '    ike_integrity    = "GCMAES256"\n'
+                '    ipsec_encryption = "AES256"\n'
+                '    ipsec_integrity  = "SHA1"\n'
+                '  }\n'
+                '}\n'
+                'resource "azurerm_virtual_network_gateway_connection" "case2" {\n'
+                '  type = "IPsec"\n'
+                '  shared_key = var.k2\n'
+                '  ipsec_policy {\n'
+                '    dh_group         = "ECP384"\n'
+                '    pfs_group        = "ECP384"\n'
+                '    ike_encryption   = "GCMAES256"\n'
+                '    ike_integrity    = "SHA384"\n'
+                '    ipsec_encryption = "AES128"\n'
+                '    ipsec_integrity  = "SHA256"\n'
+                '  }\n'
+                '}\n',
+                encoding="utf-8",
+            )
+            # RT-B33-03 & RT-B33-08: Single-line blocks, Vnet2Vnet, heredoc & escaped $${ secrets, dynamic ipsec_policy FP, unscoped custom_non_vpn FP + non-suppressible VPN secret!
+            (root / ".cryptoshieldignore").write_text("bypasses.tf\n", encoding="utf-8")
+            (root / "bypasses.tf").write_text(
+                'resource "azurerm_virtual_network_gateway_connection" "one_line" { type = "IPsec"; shared_key = "super-secret-hardcoded-key-12345" }\n'
+                'resource "google_compute_vpn_tunnel" "gcp_one_line" { ike_version = 2; shared_secret = "gcp-hardcoded-secret-1234567890" }\n'
+                'resource "azurerm_virtual_network_gateway_connection" "v2v" {\n'
+                '  type       = "Vnet2Vnet"\n'
+                '  shared_key = "static-$${not-a-var}-0123456789"\n'
+                '}\n'
+                'resource "google_compute_vpn_tunnel" "gcp_hd" {\n'
+                '  ike_version   = 2\n'
+                '  shared_secret = <<-EOF\n'
+                '    hardcoded-heredoc-secret-value\n'
+                '  EOF\n'
+                '}\n',
+                encoding="utf-8",
+            )
+            (root / "clean_dyn_and_non_vpn.tf").write_text(
+                'resource "azurerm_virtual_network_gateway_connection" "dyn_ok" {\n'
+                '  type       = "IPsec"\n'
+                '  shared_key = var.vpn_key\n'
+                '  dynamic "ipsec_policy" {\n'
+                '    for_each = [1]\n'
+                '    content {\n'
+                '      dh_group = "ECP384"\n'
+                '    }\n'
+                '  }\n'
+                '}\n'
+                'resource "custom_non_vpn" "unrelated" {\n'
+                '  dh_group    = "DHGroup24"\n'
+                '  ike_version = 1\n'
+                '}\n',
+                encoding="utf-8",
+            )
+            # RT-B33-04 & RT-B33-07: Linkerd audit mode, multi-item/suffix MeshTLS wildcard, spaced/null AuthorizationPolicy, cert-manager defaults, & non-YAML app.conf
+            (root / "linkerd_bypasses.yaml").write_text(
+                "---\n"
+                "apiVersion: v1\n"
+                "kind: Namespace\n"
+                "metadata:\n"
+                "  name: ns-audit\n"
+                "  annotations:\n"
+                "    config.linkerd.io/default-inbound-policy: audit\n"
+                "---\n"
+                "apiVersion: policy.linkerd.io/v1beta3\n"
+                "kind: Server\n"
+                "metadata:\n"
+                "  name: srv-audit\n"
+                "spec:\n"
+                "  accessPolicy: audit\n"
+                "---\n"
+                "apiVersion: policy.linkerd.io/v1alpha1\n"
+                "kind: MeshTLSAuthentication\n"
+                "metadata:\n"
+                "  name: broad-mtls\n"
+                "spec:\n"
+                '  identities: ["frontend.ns.serviceaccount.identity.linkerd.cluster.local", "*"]\n'
+                "---\n"
+                "apiVersion: policy.linkerd.io/v1alpha1\n"
+                "kind: MeshTLSAuthentication\n"
+                "metadata:\n"
+                "  name: suffix-mtls\n"
+                "spec:\n"
+                '  identities: ["*.serviceaccount.identity.linkerd.cluster.local"]\n'
+                "---\n"
+                "apiVersion: policy.linkerd.io/v1alpha1\n"
+                "kind: AuthorizationPolicy\n"
+                "metadata:\n"
+                "  name: spaced-empty\n"
+                "spec:\n"
+                "  requiredAuthenticationRefs: [ ]\n"
+                "---\n"
+                "apiVersion: policy.linkerd.io/v1alpha1\n"
+                "kind: AuthorizationPolicy\n"
+                "metadata:\n"
+                "  name: null-empty\n"
+                "spec:\n"
+                "  requiredAuthenticationRefs: null\n"
+                "---\n"
+                "apiVersion: cert-manager.io/v1\n"
+                "kind: Certificate\n"
+                "metadata:\n"
+                "  name: identity-issuer\n"
+                "  namespace: linkerd\n"
+                "spec:\n"
+                "  secretName: linkerd-identity-issuer\n"
+                "  privateKey:\n"
+                "    algorithm: ECDSA\n",
+                encoding="utf-8",
+            )
+            (root / "app.conf").write_text(
+                'note = "config.linkerd.io/default-inbound-policy: all-unauthenticated"\n',
+                encoding="utf-8",
+            )
+            # RT-B33-05: Tailscale comment line-1 misattribution, root SSH after HIGH SSH, app-only grant FP, generic RBAC FP, extra wildcards
+            (root / "ts_lines.hujson").write_text(
+                '// Header comment mentioning "root", "accept", "*:*", "disable-key-expiry"\n'
+                "{\n"
+                '  "acls": [\n'
+                '    {"action": "accept", "src": ["autogroup:member"], "dst": ["0.0.0.0/0:*"]},\n'
+                "  ],\n"
+                '  "grants": [\n'
+                '    {"src": ["*"], "dst": ["*"], "ip": ["*:*"]},\n'
+                "  ],\n"
+                '  "ssh": [\n'
+                '    {"action": "accept", "src": ["*"], "dst": ["tag:app"], "users": ["autogroup:nonroot"]},\n'
+                '    {"action": "accept", "src": ["group:ops"], "dst": ["tag:db"], "users": ["root"]},\n'
+                '    {"action": "accept", "src": ["group:sre"], "dst": ["*"], "users": ["root"]},\n'
+                "  ],\n"
+                '  "nodeAttrs": [\n'
+                '    {"target": ["tag:db"], "attr": ["disable-key-expiry"]},\n'
+                "  ],\n"
+                "}\n",
+                encoding="utf-8",
+            )
+            (root / "ts_app_only_grant.json").write_text(
+                '{"grants": [{"src": ["*"], "dst": ["*"], "app": {"tailscale.com/cap/drive": [{}]}}]}\n',
+                encoding="utf-8",
+            )
+            (root / "custom_rbac.json").write_text(
+                '{"grants": [{"src": ["*"], "dst": ["*"], "role": "readonly-viewer"}]}\n',
+                encoding="utf-8",
+            )
+
+            rep = audit_config_directory(root)
+            findings = rep["findings"]
+
+            # RT-B33-08: Hardcoded VPN secrets in bypasses.tf MUST NOT be suppressed by .cryptoshieldignore!
+            byp_toks = [f["matched_token"] for f in findings if f["location"].startswith("bypasses.tf:")]
+            self.assertEqual(byp_toks.count("azure-vpn-hardcoded-shared-key"), 2, byp_toks)
+            self.assertEqual(byp_toks.count("gcp-vpn-hardcoded-shared-secret"), 2, byp_toks)
+
+            # RT-B33-03: dynamic ipsec_policy & unrelated custom_non_vpn MUST have 0 findings!
+            self.assertFalse(any(f["location"].startswith("clean_dyn_and_non_vpn.tf:") for f in findings), findings)
+
+            # RT-B33-04: All 7 Linkerd bypass documents caught!
+            lk_hits = [f for f in findings if f["location"].startswith("linkerd_bypasses.yaml:")]
+            lk_toks = [f["matched_token"] for f in lk_hits]
+            self.assertEqual(lk_toks.count("linkerd-unauthenticated-inbound"), 2, lk_hits)
+            self.assertEqual(lk_toks.count("linkerd-wildcard-meshtls"), 2, lk_hits)
+            self.assertEqual(lk_toks.count("linkerd-empty-authz"), 2, lk_hits)
+            self.assertEqual(lk_toks.count("linkerd-p256-identity-issuer"), 1, lk_hits)
+
+            # RT-B33-05: No line-1 comment misattribution, BOTH CRITICAL root SSH rules emitted, 0 FPs on app-only grant & custom_rbac!
+            ts_hits = [f for f in findings if f["location"].startswith("ts_lines.hujson:")]
+            self.assertTrue(all(not f["location"].endswith(":1") for f in ts_hits), ts_hits)
+            ts_ssh_crit = [f for f in ts_hits if f["matched_token"] == "tailscale-ssh-root-accept" and f["severity"] == "CRITICAL"]
+            self.assertEqual(len(ts_ssh_crit), 2, ts_hits)
+            self.assertTrue(any(f["matched_token"] == "tailscale-disable-key-expiry" and f["location"] == "ts_lines.hujson:15" for f in ts_hits), ts_hits)
+            self.assertFalse(any(f["location"].startswith(("ts_app_only_grant.json:", "custom_rbac.json:")) for f in findings), findings)
+
+            # RT-B33-01, RT-B33-03, RT-B33-07: Rule 18 & Rule 14 diff verification
+            plan = generate_industry_remediation_plan(root)
+            diffs = {d["file"]: d["unified_diff"] for d in plan["dry_run_patch_diffs"]}
+            az_gcm_diff = diffs.get("az_gcm_sym.tf", "")
+            # Case 1 & Case 2 BOTH rewrite ipsec_encryption AND ipsec_integrity symmetrically to GCMAES256!
+            self.assertEqual(az_gcm_diff.count('+    ipsec_encryption = "GCMAES256"'), 2, az_gcm_diff)
+            self.assertEqual(az_gcm_diff.count('+    ipsec_integrity  = "GCMAES256"'), 2, az_gcm_diff)
+            self.assertIn('+    ike_integrity    = "SHA384"', az_gcm_diff)
+            # RT-B33-03: custom_non_vpn MUST NOT be mutated!
+            self.assertNotIn("clean_dyn_and_non_vpn.tf", diffs, diffs.get("clean_dyn_and_non_vpn.tf"))
+            # RT-B33-07: app.conf MUST NOT be mutated, while linkerd_bypasses.yaml rewrites audit -> deny / all-authenticated!
+            self.assertNotIn("app.conf", diffs, diffs.get("app.conf"))
+            lk_byp_diff = diffs.get("linkerd_bypasses.yaml", "")
+            self.assertIn("+    config.linkerd.io/default-inbound-policy: deny", lk_byp_diff)
+            self.assertIn("+  accessPolicy: all-authenticated", lk_byp_diff)
+
+    def test_wave_b33_redteam_loop2_regressions_l2_01_to_06(self) -> None:
+        """Lock all 6 Wave B3.3 Red-Team Loop 2 findings (RT-B33-L2-01..06)."""
+        from socrate_crypto.industry_plan_b import generate_industry_remediation_plan
+        from socrate_crypto.tls_pki_auditor import audit_config_directory
+
+        # RT-B33-L2-04: GCP HA VPN BGP uses official non-reserved 169.254.1.x & 169.254.2.x (NEVER 169.254.0.0/24!)
+        gcp_tf = (ROOT / "patches/industry_plan_b/b3_vpn_ipsec/gcp_ha_vpn_ikev2_p384.tf").read_text(encoding="utf-8")
+        self.assertNotIn("169.254.0.", gcp_tf)
+        self.assertIn("169.254.1.1/30", gcp_tf)
+        self.assertIn("169.254.2.1/30", gcp_tf)
+
+        with tempfile.TemporaryDirectory() as td:
+            root = Path(td)
+            # RT-B33-L2-01: Nested `tags = { type = "vpn-connection" }` MUST NOT clobber top-level `type = "IPsec"`!
+            (root / "az_tags_bypass.tf").write_text(
+                'resource "azurerm_virtual_network_gateway_connection" "prod_ipsec" {\n'
+                '  type                = "IPsec"\n'
+                '  connection_protocol = "IKEv2"\n'
+                '  shared_key          = var.vpn_key\n'
+                '  tags = {\n'
+                '    env  = "prod"\n'
+                '    type = "vpn-connection"\n'
+                '  }\n'
+                '}\n',
+                encoding="utf-8",
+            )
+            # RT-B33-L2-02: `dynamic "ipsec_policy"` MUST preserve Azure GCM symmetry!
+            (root / "az_dyn_gcm.tf").write_text(
+                'resource "azurerm_virtual_network_gateway_connection" "dyn_gcm" {\n'
+                '  type       = "IPsec"\n'
+                '  shared_key = var.vpn_key\n'
+                '  dynamic "ipsec_policy" {\n'
+                '    for_each = [1]\n'
+                '    content {\n'
+                '      dh_group         = "ECP384"\n'
+                '      pfs_group        = "ECP384"\n'
+                '      ike_encryption   = "GCMAES256"\n'
+                '      ike_integrity    = "SHA384"\n'
+                '      ipsec_encryption = "AES256"\n'
+                '      ipsec_integrity  = "SHA1"\n'
+                '    }\n'
+                '  }\n'
+                '}\n',
+                encoding="utf-8",
+            )
+            # RT-B33-L2-03: `locals { ike_version = 1 }` MUST NOT be rewritten!
+            (root / "gcp_locals.tf").write_text(
+                'locals {\n'
+                '  ike_version = 1\n'
+                '}\n'
+                'resource "google_compute_vpn_tunnel" "ok_tun" {\n'
+                '  ike_version   = 2\n'
+                '  shared_secret = var.vpn_secret\n'
+                '}\n',
+                encoding="utf-8",
+            )
+            # RT-B33-L2-05: Linkerd MeshTLSAuthentication cluster-wide wildcards
+            (root / "linkerd_wc2.yaml").write_text(
+                "---\n"
+                "apiVersion: policy.linkerd.io/v1alpha1\n"
+                "kind: MeshTLSAuthentication\n"
+                "metadata:\n"
+                "  name: wc-identity\n"
+                "spec:\n"
+                '  identities: ["*.identity.linkerd.cluster.local"]\n'
+                "---\n"
+                "apiVersion: policy.linkerd.io/v1alpha1\n"
+                "kind: MeshTLSAuthentication\n"
+                "metadata:\n"
+                "  name: wc-spiffe\n"
+                "spec:\n"
+                '  identities: ["spiffe://cluster.local/*"]\n',
+                encoding="utf-8",
+            )
+            # RT-B33-L2-06: Exact Tailscale JSON rule line attribution (preceding safe rules MUST NOT be blamed!)
+            (root / "ts_cursor.json").write_text(
+                "{\n"
+                '  "acls": [\n'
+                '    {"action": "accept", "src": ["autogroup:member"], "dst": ["tag:bastion:22"]},\n'
+                '    {"action": "accept", "src": ["*"], "dst": ["*:*"]}\n'
+                "  ],\n"
+                '  "grants": [\n'
+                '    {"src": ["group:sre"], "dst": ["tag:db"], "ip": ["tcp:5432"]},\n'
+                '    {"src": ["*"], "dst": ["*"], "ip": ["*"]}\n'
+                "  ],\n"
+                '  "ssh": [\n'
+                '    {"action": "accept", "src": ["group:ops"], "dst": ["tag:jump"], "users": ["autogroup:nonroot"]},\n'
+                '    {"action": "accept", "src": ["group:ops"], "dst": ["*"], "users": ["autogroup:nonroot"]}\n'
+                "  ]\n"
+                "}\n",
+                encoding="utf-8",
+            )
+
+            rep = audit_config_directory(root)
+            findings = rep["findings"]
+            # RT-B33-L2-01
+            self.assertTrue(
+                any(f["location"] == "az_tags_bypass.tf:1" and f["matched_token"] == "azure-vpn-missing-ipsec-policy" for f in findings),
+                findings,
+            )
+            # RT-B33-L2-05
+            lk_wc2 = [f for f in findings if f["location"].startswith("linkerd_wc2.yaml:") and f["matched_token"] == "linkerd-wildcard-meshtls"]
+            self.assertEqual(len(lk_wc2), 2, lk_wc2)
+            # RT-B33-L2-06: Exact offending lines 4, 8, 12 (NEVER safe lines 3, 7, 11!)
+            ts_locs = sorted(f["location"] for f in findings if f["location"].startswith("ts_cursor.json:"))
+            self.assertEqual(ts_locs, ["ts_cursor.json:12", "ts_cursor.json:4", "ts_cursor.json:8"], ts_locs)
+
+            # RT-B33-L2-02 & RT-B33-L2-03
+            plan = generate_industry_remediation_plan(root)
+            diffs = {d["file"]: d["unified_diff"] for d in plan["dry_run_patch_diffs"]}
+            dyn_diff = diffs.get("az_dyn_gcm.tf", "")
+            self.assertIn('+      ipsec_encryption = "GCMAES256"', dyn_diff)
+            self.assertIn('+      ipsec_integrity  = "GCMAES256"', dyn_diff)
+            self.assertNotIn("gcp_locals.tf", diffs, diffs.get("gcp_locals.tf"))
 
 
 class TestSkillSelftests(unittest.TestCase):

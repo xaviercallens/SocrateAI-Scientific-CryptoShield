@@ -16,6 +16,7 @@ import base64
 import fnmatch
 import hashlib
 import ipaddress
+import json
 import math
 import re
 import subprocess
@@ -164,7 +165,7 @@ CONFIG_AUDIT_RULES: Sequence[Tuple[str, str, str, str, str, str]] = (
 SCANNABLE_EXTENSIONS = {
     ".py", ".go", ".ts", ".tsx", ".js", ".jsx", ".mjs", ".cjs", ".php",
     ".rs", ".sol", ".cairo", ".java", ".kt", ".kts", ".cs", ".c", ".cpp", ".h",
-    ".conf", ".cnf", ".cf", ".cfg", ".ini", ".ovpn", ".gitconfig", ".desc", ".rego", ".yaml", ".yml", ".json", ".toml", ".tf", ".hcl", ".nginx",
+    ".conf", ".cnf", ".cf", ".cfg", ".ini", ".ovpn", ".gitconfig", ".desc", ".rego", ".yaml", ".yml", ".json", ".hujson", ".toml", ".tf", ".hcl", ".nginx",
     ".env", ".sh", ".txt", ".properties", ".xml", ".pem", ".key", ".crt",
 }
 
@@ -4110,16 +4111,20 @@ def audit_config_directory(target_dir: Path, ignore_dirs: Optional[Sequence[str]
                     )
                 )
                 if has_cloud_vpn:
-                    # Collect single-line and multiline `key = [...]` / `key = val` assignments AND track `aws_vpn_connection` blocks
-                    hcl_assigns: List[Tuple[int, str, str]] = []
+                    # Collect single-line and multiline `key = [...]` / `key = val` assignments scoped by enclosing HCL resource type
+                    hcl_assigns: List[Tuple[int, str, str, str]] = []
                     aws_vpn_blocks: List[Tuple[int, str, set]] = []
                     cur_aws_start = 0
                     cur_aws_name = ""
                     cur_aws_depth = 0
                     cur_aws_keys: set = set()
+                    cur_res_type = ""
+                    cur_res_depth = 0
+                    cur_res_seen_open = False
                     pending_key: Optional[str] = None
                     pending_ln = 0
                     pending_buf: List[str] = []
+                    pending_res_type = ""
                     pending_aws_top = False
                     bracket_depth = 0
 
@@ -4146,18 +4151,27 @@ def audit_config_directory(target_dir: Path, ignore_dirs: Optional[Sequence[str]
                         return op, cl
 
                     for lineno, hline in hcl_active:
+                        op_b, cl_b = _count_unquoted_braces(hline)
+                        m_any_res = re.match(r'^resource\s+"([^"]+)"\s+"([^"]+)"', hline)
+                        if m_any_res and not cur_res_type:
+                            cur_res_type = m_any_res.group(1)
+                            cur_res_depth = op_b - cl_b
+                            cur_res_seen_open = op_b > 0
+                        elif cur_res_type:
+                            if op_b > 0:
+                                cur_res_seen_open = True
+                            cur_res_depth += op_b - cl_b
+
                         m_aws_res = re.match(r'^resource\s+"aws_vpn_connection"\s+"([^"]+)"\s*\{', hline)
                         if m_aws_res and cur_aws_depth == 0:
                             cur_aws_start = lineno
                             cur_aws_name = m_aws_res.group(1)
-                            op_b, cl_b = _count_unquoted_braces(hline)
                             cur_aws_depth = op_b - cl_b
                             cur_aws_keys = set()
                             if cur_aws_depth <= 0:
                                 aws_vpn_blocks.append((cur_aws_start, cur_aws_name, cur_aws_keys))
                                 cur_aws_depth = 0
                         elif cur_aws_depth > 0:
-                            op_b, cl_b = _count_unquoted_braces(hline)
                             cur_aws_depth += op_b - cl_b
 
                         if pending_key is not None:
@@ -4165,11 +4179,12 @@ def audit_config_directory(target_dir: Path, ignore_dirs: Optional[Sequence[str]
                             bracket_depth += hline.count("[") - hline.count("]")
                             if bracket_depth <= 0:
                                 joined_rhs = " ".join(pending_buf)
-                                hcl_assigns.append((pending_ln, pending_key, joined_rhs))
+                                hcl_assigns.append((pending_ln, pending_key, joined_rhs, pending_res_type))
                                 if pending_aws_top and not re.fullmatch(r"\[\s*\]", joined_rhs.strip()):
                                     cur_aws_keys.add(pending_key)
                                 pending_key = None
                                 pending_buf = []
+                                pending_res_type = ""
                                 pending_aws_top = False
                                 bracket_depth = 0
                         else:
@@ -4182,6 +4197,7 @@ def audit_config_directory(target_dir: Path, ignore_dirs: Optional[Sequence[str]
                                     pending_key = k_name
                                     pending_ln = lineno
                                     pending_buf = [rhs]
+                                    pending_res_type = cur_res_type
                                     pending_aws_top = (cur_aws_depth == 1)
                                     bracket_depth = rhs.count("[") - rhs.count("]")
                                 else:
@@ -4191,7 +4207,7 @@ def audit_config_directory(target_dir: Path, ignore_dirs: Optional[Sequence[str]
                                         and rhs_clean not in {"null", '""', "''"}
                                     ):
                                         cur_aws_keys.add(k_name)
-                                    hcl_assigns.append((lineno, k_name, rhs))
+                                    hcl_assigns.append((lineno, k_name, rhs, cur_res_type))
 
                         if cur_aws_start and cur_aws_depth <= 0 and not m_aws_res:
                             aws_vpn_blocks.append((cur_aws_start, cur_aws_name, cur_aws_keys))
@@ -4199,8 +4215,12 @@ def audit_config_directory(target_dir: Path, ignore_dirs: Optional[Sequence[str]
                             cur_aws_name = ""
                             cur_aws_depth = 0
                             cur_aws_keys = set()
+                        if cur_res_type and cur_res_seen_open and cur_res_depth <= 0:
+                            cur_res_type = ""
+                            cur_res_depth = 0
+                            cur_res_seen_open = False
                     if pending_key is not None:
-                        hcl_assigns.append((pending_ln, pending_key, " ".join(pending_buf)))
+                        hcl_assigns.append((pending_ln, pending_key, " ".join(pending_buf), pending_res_type))
                     if cur_aws_start and cur_aws_depth > 0:
                         aws_vpn_blocks.append((cur_aws_start, cur_aws_name, cur_aws_keys))
 
@@ -4230,8 +4250,8 @@ def audit_config_directory(target_dir: Path, ignore_dirs: Optional[Sequence[str]
                                     )
                                 )
 
-                    for lineno, k_name, rhs in hcl_assigns:
-                        if re.fullmatch(r"tunnel[12]_ike_versions", k_name):
+                    for lineno, k_name, rhs, res_type in hcl_assigns:
+                        if res_type == "aws_vpn_connection" and re.fullmatch(r"tunnel[12]_ike_versions", k_name):
                             if re.search(r"['\"]ikev1['\"]", rhs, re.IGNORECASE):
                                 findings.append(
                                     AuditFinding(
@@ -4244,7 +4264,7 @@ def audit_config_directory(target_dir: Path, ignore_dirs: Optional[Sequence[str]
                                         matched_token="aws-vpn-ikev1-enabled",
                                     )
                                 )
-                        elif re.fullmatch(r"tunnel[12]_phase[12]_dh_group_numbers", k_name):
+                        elif res_type == "aws_vpn_connection" and re.fullmatch(r"tunnel[12]_phase[12]_dh_group_numbers", k_name):
                             nums = {int(n) for n in re.findall(r"\b\d+\b", rhs)}
                             crit_nums = sorted(nums & {1, 2, 5, 22, 23, 24})
                             high_nums = sorted(nums & {14, 15, 19})
@@ -4261,7 +4281,7 @@ def audit_config_directory(target_dir: Path, ignore_dirs: Optional[Sequence[str]
                                         matched_token="aws-vpn-weak-dh-group",
                                     )
                                 )
-                        elif re.fullmatch(r"tunnel[12]_phase[12]_encryption_algorithms", k_name):
+                        elif res_type == "aws_vpn_connection" and re.fullmatch(r"tunnel[12]_phase[12]_encryption_algorithms", k_name):
                             algs = [m.group(1) for m in re.finditer(r"['\"]([^'\"]+)['\"]", rhs)]
                             weak_algs = [a for a in algs if re.fullmatch(r"(?:DES|3DES|AES128|AES256|AES128-GCM-16)", a, re.IGNORECASE)]
                             if weak_algs:
@@ -4276,7 +4296,7 @@ def audit_config_directory(target_dir: Path, ignore_dirs: Optional[Sequence[str]
                                         matched_token="aws-vpn-weak-encryption",
                                     )
                                 )
-                        elif re.fullmatch(r"tunnel[12]_phase[12]_integrity_algorithms", k_name):
+                        elif res_type == "aws_vpn_connection" and re.fullmatch(r"tunnel[12]_phase[12]_integrity_algorithms", k_name):
                             algs = [m.group(1) for m in re.finditer(r"['\"]([^'\"]+)['\"]", rhs)]
                             weak_int = [a for a in algs if re.fullmatch(r"(?:MD5|SHA1)", a, re.IGNORECASE)]
                             if weak_int:
@@ -4291,7 +4311,7 @@ def audit_config_directory(target_dir: Path, ignore_dirs: Optional[Sequence[str]
                                         matched_token="aws-vpn-weak-integrity",
                                     )
                                 )
-                        elif k_name == "ike_version" and re.fullmatch(r"1", rhs.strip("\"'")):
+                        elif res_type == "google_compute_vpn_tunnel" and k_name == "ike_version" and re.fullmatch(r"1", rhs.strip("\"'")):
                             findings.append(
                                 AuditFinding(
                                     rule_id="cloud-vpn-weak-ike",
@@ -4299,11 +4319,11 @@ def audit_config_directory(target_dir: Path, ignore_dirs: Optional[Sequence[str]
                                     standard="NSA PP-26-4956 Action 2 / Plan B Wave B3.2 (GCP Cloud VPN)",
                                     location=f"{rel}:{lineno}",
                                     summary="GCP Cloud VPN tunnel configures deprecated `ike_version = 1`.",
-                                    remediation="Upgrade to `ike_version = 2` with ECP-384/AES-256-GCM peer policy (`aws_site_to_site_vpn_ikev2_p384.tf`).",
+                                    remediation="Upgrade to `ike_version = 2` with ECP-384/AES-256-GCM peer policy (`gcp_ha_vpn_ikev2_p384.tf`).",
                                     matched_token="gcp-vpn-ikev1-enabled",
                                 )
                             )
-                        elif k_name == "connection_protocol" and re.search(r"['\"]ikev1['\"]", rhs, re.IGNORECASE):
+                        elif res_type == "azurerm_virtual_network_gateway_connection" and k_name == "connection_protocol" and re.search(r"['\"]ikev1['\"]", rhs, re.IGNORECASE):
                             findings.append(
                                 AuditFinding(
                                     rule_id="cloud-vpn-weak-ike",
@@ -4311,11 +4331,11 @@ def audit_config_directory(target_dir: Path, ignore_dirs: Optional[Sequence[str]
                                     standard="NSA PP-26-4956 Action 2 / Plan B Wave B3.2 (Azure VPN Gateway)",
                                     location=f"{rel}:{lineno}",
                                     summary="Azure VPN Gateway connection configures deprecated `connection_protocol = \"IKEv1\"`.",
-                                    remediation="Upgrade to `connection_protocol = \"IKEv2\"` with ECP384 + GCMAES256 `ipsec_policy`.",
+                                    remediation="Upgrade to `connection_protocol = \"IKEv2\"` with ECP384 + GCMAES256 `ipsec_policy` (`azure_vpn_gateway_ikev2_p384.tf`).",
                                     matched_token="azure-vpn-ikev1-enabled",
                                 )
                             )
-                        elif (
+                        elif res_type == "azurerm_virtual_network_gateway_connection" and (
                             (k_name == "dh_group" and re.search(r"['\"]DHGroup24['\"]", rhs, re.IGNORECASE))
                             or (k_name == "pfs_group" and re.search(r"['\"]PFS24['\"]", rhs, re.IGNORECASE))
                         ):
@@ -4326,11 +4346,11 @@ def audit_config_directory(target_dir: Path, ignore_dirs: Optional[Sequence[str]
                                     standard="NSA PP-26-4956 Action 2 (RFC 5114 Group 24 Forbidden) / Plan B Wave B3.2 (Azure VPN Gateway)",
                                     location=f"{rel}:{lineno}",
                                     summary=f"Azure VPN Gateway `ipsec_policy` configures NSA-forbidden RFC 5114 Group 24 (`{k_name} = {rhs}`).",
-                                    remediation="Remove `DHGroup24`/`PFS24` immediately; use `dh_group = \"ECP384\"` and `pfs_group = \"ECP384\"`.",
+                                    remediation="Remove `DHGroup24`/`PFS24` immediately; use `dh_group = \"ECP384\"` and `pfs_group = \"ECP384\"` (`azure_vpn_gateway_ikev2_p384.tf`).",
                                     matched_token="azure-vpn-weak-ipsec-policy",
                                 )
                             )
-                        elif (
+                        elif res_type == "azurerm_virtual_network_gateway_connection" and (
                             (k_name == "dh_group" and re.search(r"['\"](?:DHGroup1|DHGroup2|DHGroup14|DHGroup2048|ECP256|None)['\"]", rhs, re.IGNORECASE))
                             or (k_name == "pfs_group" and re.search(r"['\"](?:PFS1|PFS2|PFS14|PFS2048|PFSMM|ECP256|None)['\"]", rhs, re.IGNORECASE))
                             or (k_name in ("ike_encryption", "ipsec_encryption") and re.search(r"['\"](?:DES|DES3|AES128|AES192|GCMAES128|GCMAES192|None)['\"]", rhs, re.IGNORECASE))
@@ -4343,7 +4363,7 @@ def audit_config_directory(target_dir: Path, ignore_dirs: Optional[Sequence[str]
                                     standard="NSA PP-26-4956 Action 2 / Plan B Wave B3.2 (Azure VPN Gateway)",
                                     location=f"{rel}:{lineno}",
                                     summary=f"Azure VPN Gateway `ipsec_policy` sets weak `{k_name} = {rhs}`.",
-                                    remediation="Use `dh_group = \"ECP384\"`, `pfs_group = \"ECP384\"`, `ike_encryption = \"AES256\"`, `ike_integrity = \"SHA384\"`, `ipsec_encryption = \"GCMAES256\"`, `ipsec_integrity = \"GCMAES256\"`.",
+                                    remediation="Use `dh_group = \"ECP384\"`, `pfs_group = \"ECP384\"`, `ike_encryption = \"GCMAES256\"`, `ike_integrity = \"SHA384\"`, `ipsec_encryption = \"GCMAES256\"`, `ipsec_integrity = \"GCMAES256\"` (`azure_vpn_gateway_ikev2_p384.tf`).",
                                     matched_token="azure-vpn-weak-ipsec-policy",
                                 )
                             )
@@ -5954,11 +5974,551 @@ def audit_config_directory(target_dir: Path, ignore_dirs: Optional[Sequence[str]
                             )
                         )
 
-    # REX-002: Apply audited `.cryptoshieldignore` & inline suppressions (NEVER suppressing secret/key-leak rules!)
+                # Wave B3.3: Multi-Cloud VPN (GCP/Azure omitted ipsec_policy & hardcoded secrets), Linkerd mTLS & Tailscale/Headscale ZTNA
+                if ext_lower in {".tf", ".hcl"}:
+                    hcl_b33 = strip_hcl_comments_and_heredocs(all_lines)
+                    cur_v_type = ""
+                    cur_v_name = ""
+                    cur_v_start = 0
+                    cur_v_depth = 0
+                    cur_v_seen_open = False
+                    cur_v_conn_type = ""
+                    cur_v_has_ipsec_policy = False
+
+                    def _is_pure_hcl_var_interp(s_val: str) -> bool:
+                        """Return True ONLY when quoted string is strictly a single `${...}` interpolation (no escaped `$${` or static prefix/suffix)."""
+                        st = s_val.strip()
+                        if "$${" in st:
+                            return False
+                        return bool(re.fullmatch(r"\$\{[^{}]+\}", st))
+
+                    def _scan_b33_vpn_body(res_t: str, res_n: str, body_text: str, ln_no: int, is_top_level: bool) -> None:
+                        nonlocal cur_v_conn_type, cur_v_has_ipsec_policy
+                        if res_t == "azurerm_virtual_network_gateway_connection":
+                            if is_top_level and re.search(r'(?:\bipsec_policy\s*\{|\bdynamic\s+"ipsec_policy"\s*\{)', body_text):
+                                cur_v_has_ipsec_policy = True
+                            if is_top_level:
+                                m_ct = re.search(r'\btype\s*=\s*"([^"]+)"', body_text)
+                                if m_ct:
+                                    cur_v_conn_type = m_ct.group(1).strip().lower()
+                                m_sk = re.search(r'\bshared_key\s*=\s*(?:"([^"]*)"|(<<-?\s*[A-Za-z0-9_]+))', body_text)
+                                if m_sk:
+                                    lit_val, heredoc_tok = m_sk.group(1), m_sk.group(2)
+                                    if heredoc_tok or (lit_val is not None and lit_val.strip() and not _is_pure_hcl_var_interp(lit_val)):
+                                        findings.append(
+                                            AuditFinding(
+                                                rule_id="cloud-vpn-weak-ike",
+                                                severity="CRITICAL",
+                                                standard="CWE-798 / NSA PP-26-4956 / Plan B Wave B3.3 (Azure VPN Gateway)",
+                                                location=f"{rel}:{ln_no}",
+                                                summary=f"Azure VPN Gateway connection `{res_n}` hardcodes literal `shared_key` in Terraform.",
+                                                remediation="Inject `shared_key` via a `sensitive = true` variable or Key Vault data source (`azure_vpn_gateway_ikev2_p384.tf`).",
+                                                matched_token="azure-vpn-hardcoded-shared-key",
+                                            )
+                                        )
+                        elif res_t == "google_compute_vpn_tunnel" and is_top_level:
+                            m_ss = re.search(r'\bshared_secret\s*=\s*(?:"([^"]*)"|(<<-?\s*[A-Za-z0-9_]+))', body_text)
+                            if m_ss:
+                                lit_val, heredoc_tok = m_ss.group(1), m_ss.group(2)
+                                if heredoc_tok or (lit_val is not None and lit_val.strip() and not _is_pure_hcl_var_interp(lit_val)):
+                                    findings.append(
+                                        AuditFinding(
+                                            rule_id="cloud-vpn-weak-ike",
+                                            severity="CRITICAL",
+                                            standard="CWE-798 / NSA PP-26-4956 / Plan B Wave B3.3 (GCP HA VPN)",
+                                            location=f"{rel}:{ln_no}",
+                                            summary=f"GCP VPN tunnel `{res_n}` hardcodes literal `shared_secret` in Terraform.",
+                                            remediation="Inject `shared_secret` via a `sensitive = true` variable or Secret Manager (`gcp_ha_vpn_ikev2_p384.tf`).",
+                                            matched_token="gcp-vpn-hardcoded-shared-secret",
+                                        )
+                                    )
+
+                    def _flush_b33_vpn() -> None:
+                        if (
+                            cur_v_type == "azurerm_virtual_network_gateway_connection"
+                            and cur_v_conn_type in ("ipsec", "vnet2vnet")
+                            and not cur_v_has_ipsec_policy
+                            and cur_v_start > 0
+                        ):
+                            findings.append(
+                                AuditFinding(
+                                    rule_id="cloud-vpn-weak-ike",
+                                    severity="HIGH",
+                                    standard="NSA PP-26-4956 Action 2 / Plan B Wave B3.3 (Azure VPN Gateway)",
+                                    location=f"{rel}:{cur_v_start}",
+                                    summary=(
+                                        f"Azure VPN Gateway `{cur_v_conn_type}` connection `{cur_v_name}` omits custom `ipsec_policy`, "
+                                        "falling back to weak Azure default IKE proposals (AES128/SHA1/DHGroup2)."
+                                    ),
+                                    remediation=(
+                                        "Add explicit `ipsec_policy` with `dh_group = \"ECP384\"`, `ike_encryption = \"GCMAES256\"`, "
+                                        "`ike_integrity = \"SHA384\"`, `ipsec_encryption = \"GCMAES256\"`, `ipsec_integrity = \"GCMAES256\"`, "
+                                        "`pfs_group = \"ECP384\"` (`azure_vpn_gateway_ikev2_p384.tf`)."
+                                    ),
+                                    matched_token="azure-vpn-missing-ipsec-policy",
+                                )
+                            )
+
+                    for h_ln, h_code, _h_skip in hcl_b33:
+                        if not h_code.strip():
+                            continue
+                        if not cur_v_type:
+                            m_vr = re.match(
+                                r'^\s*resource\s+"(azurerm_virtual_network_gateway_connection|google_compute_vpn_tunnel)"\s+"([^"]+)"(.*)$',
+                                h_code,
+                            )
+                            if m_vr:
+                                cur_v_type = m_vr.group(1)
+                                cur_v_name = m_vr.group(2)
+                                cur_v_start = h_ln
+                                cur_v_depth = hcl_brace_delta(h_code)
+                                cur_v_seen_open = hcl_has_unquoted_open_brace(h_code)
+                                cur_v_conn_type = ""
+                                cur_v_has_ipsec_policy = False
+                                # RT-B33-03: Inspect inline body on single-line or header-line resource blocks BEFORE flushing!
+                                inline_tail = m_vr.group(3)
+                                if "{" in inline_tail:
+                                    _scan_b33_vpn_body(cur_v_type, cur_v_name, inline_tail[inline_tail.index("{") + 1 :], h_ln, True)
+                                if cur_v_seen_open and cur_v_depth <= 0:
+                                    _flush_b33_vpn()
+                                    cur_v_type = ""
+                            continue
+                        if hcl_has_unquoted_open_brace(h_code):
+                            cur_v_seen_open = True
+                        # RT-B33-L2-01: Only inspect top-level attributes (`cur_v_depth == 1`) so `tags = { type = "..." }` never clobbers `cur_v_conn_type`!
+                        _scan_b33_vpn_body(cur_v_type, cur_v_name, h_code, h_ln, (cur_v_depth == 1))
+                        cur_v_depth += hcl_brace_delta(h_code)
+                        if cur_v_seen_open and cur_v_depth <= 0:
+                            _flush_b33_vpn()
+                            cur_v_type = ""
+                    if cur_v_type:
+                        _flush_b33_vpn()
+
+                # Linkerd 2.x Service Mesh Strict mTLS & AuthorizationPolicy Audits (.yaml / .yml)
+                if ext_lower in {".yaml", ".yml"} and active_lines:
+                    l_docs: List[List[Tuple[int, str]]] = []
+                    cur_ld: List[Tuple[int, str]] = []
+                    for ln_no, ln_act in active_lines:
+                        if ln_act.strip() in ("---", "..."):
+                            if cur_ld:
+                                l_docs.append(cur_ld)
+                                cur_ld = []
+                            continue
+                        cur_ld.append((ln_no, ln_act))
+                    if cur_ld:
+                        l_docs.append(cur_ld)
+
+                    for l_doc in l_docs:
+                        l_evs = iter_yaml_key_path_events(l_doc)
+                        l_api = ""
+                        l_kind = ""
+                        l_kind_ln = l_doc[0][0]
+                        l_meta_name = ""
+                        l_meta_ns = ""
+                        l_common_name = ""
+                        l_secret_name = ""
+                        l_dns_names: List[str] = []
+                        l_pk_alg: Optional[str] = None
+                        l_pk_size: Optional[int] = None
+                        l_pk_ln = l_doc[0][0]
+                        l_authz_req_seen = False
+                        l_authz_req_empty_ln: Optional[int] = None
+                        l_authz_kinds: List[Tuple[str, int]] = []
+                        l_authz_has_child = False
+
+                        # Catch Kubernetes slashed annotation `config.linkerd.io/default-inbound-policy` (incl. `audit` mode!)
+                        for _l_ln, _l_act in l_doc:
+                            _m_lann = re.search(
+                                r"['\"]?config\.linkerd\.io/default-inbound-policy['\"]?\s*:\s*['\"]?(all-unauthenticated|cluster-unauthenticated|audit)['\"]?(?![A-Za-z0-9_-])",
+                                _l_act,
+                                re.IGNORECASE,
+                            )
+                            if _m_lann:
+                                findings.append(
+                                    AuditFinding(
+                                        rule_id="ztna-or-linkerd-policy-weak",
+                                        severity="CRITICAL",
+                                        standard="NSA PP-26-4956 / NIST SP 800-204A / Plan B Wave B3.3 (Linkerd mTLS)",
+                                        location=f"{rel}:{_l_ln}",
+                                        summary=f"Linkerd annotation `config.linkerd.io/default-inbound-policy: {_m_lann.group(1)}` permits unauthenticated plaintext workload traffic.",
+                                        remediation="Enforce `config.linkerd.io/default-inbound-policy: deny` (or `all-authenticated`) (`linkerd_mtls_p384_policy.yaml`).",
+                                        matched_token="linkerd-unauthenticated-inbound",
+                                    )
+                                )
+                        for ev_ln, ev_path, ev_val, ev_is_item in l_evs:
+                            v_clean = ev_val.strip().strip("\"'").strip()
+                            v_low = v_clean.lower()
+                            if ev_path == ("apiversion",):
+                                l_api = v_low
+                            elif ev_path == ("kind",):
+                                l_kind = v_low
+                                l_kind_ln = ev_ln
+                            elif ev_path == ("metadata", "name"):
+                                l_meta_name = v_low
+                            elif ev_path == ("metadata", "namespace"):
+                                l_meta_ns = v_low
+                            elif ev_path == ("spec", "commonname"):
+                                l_common_name = v_low
+                            elif ev_path == ("spec", "secretname"):
+                                l_secret_name = v_low
+                            elif ev_path == ("spec", "dnsnames"):
+                                l_dns_names.append(v_low)
+                            elif ev_path == ("spec", "privatekey", "algorithm"):
+                                l_pk_alg = v_low
+                                l_pk_ln = ev_ln
+                            elif ev_path == ("spec", "privatekey", "size"):
+                                if v_low.isdigit():
+                                    l_pk_size = int(v_low)
+                                    l_pk_ln = ev_ln
+                            # Helm `values.yaml` `defaultInboundPolicy`
+                            if (
+                                len(ev_path) >= 1
+                                and ev_path[-1] == "defaultinboundpolicy"
+                                and v_low in ("all-unauthenticated", "cluster-unauthenticated", "audit")
+                            ):
+                                findings.append(
+                                    AuditFinding(
+                                        rule_id="ztna-or-linkerd-policy-weak",
+                                        severity="CRITICAL",
+                                        standard="NSA PP-26-4956 / NIST SP 800-204A / Plan B Wave B3.3 (Linkerd mTLS)",
+                                        location=f"{rel}:{ev_ln}",
+                                        summary=f"Linkerd inbound policy `{v_clean}` permits unauthenticated plaintext workload traffic.",
+                                        remediation="Enforce `config.linkerd.io/default-inbound-policy: deny` (or `all-authenticated`) (`linkerd_mtls_p384_policy.yaml`).",
+                                        matched_token="linkerd-unauthenticated-inbound",
+                                    )
+                                )
+                            if ev_path == ("spec", "requiredauthenticationrefs"):
+                                l_authz_req_seen = True
+                                if re.fullmatch(r"\[\s*\]", v_low) or v_low in ("null", "~", ""):
+                                    l_authz_req_empty_ln = ev_ln
+                            if len(ev_path) >= 3 and ev_path[:2] == ("spec", "requiredauthenticationrefs"):
+                                l_authz_has_child = True
+                                if ev_path[-1] == "kind":
+                                    l_authz_kinds.append((v_low, ev_ln))
+
+                        if l_api.startswith("policy.linkerd.io/"):
+                            if l_kind == "server":
+                                for ev_ln, ev_path, ev_val, _is_i in l_evs:
+                                    v_low = ev_val.strip().strip("\"'").strip().lower()
+                                    if ev_path == ("spec", "accesspolicy") and v_low in ("all-unauthenticated", "cluster-unauthenticated", "audit"):
+                                        findings.append(
+                                            AuditFinding(
+                                                rule_id="ztna-or-linkerd-policy-weak",
+                                                severity="HIGH",
+                                                standard="NSA PP-26-4956 / Plan B Wave B3.3 (Linkerd Server)",
+                                                location=f"{rel}:{ev_ln}",
+                                                summary=f"Linkerd `Server` sets `spec.accessPolicy: {v_low}`, bypassing strict mTLS authentication.",
+                                                remediation="Remove unauthenticated `accessPolicy` or set `all-authenticated` + explicit `AuthorizationPolicy` (`linkerd_mtls_p384_policy.yaml`).",
+                                                matched_token="linkerd-unauthenticated-inbound",
+                                            )
+                                        )
+                            elif l_kind == "meshtlsauthentication":
+                                for ev_ln, ev_path, ev_val, _is_i in l_evs:
+                                    if ev_path == ("spec", "identities"):
+                                        raw_id = ev_val.strip()
+                                        if raw_id.startswith("[") and raw_id.endswith("]"):
+                                            id_items = [p.strip().strip("\"'").strip() for p in raw_id[1:-1].split(",")]
+                                        else:
+                                            id_items = [raw_id.strip("\"'").strip()]
+                                        if any(
+                                            it == "*"
+                                            or it.lower().startswith(("*.serviceaccount.identity.", "*.identity."))
+                                            or it.lower() == "*.cluster.local"
+                                            or bool(re.fullmatch(r"spiffe://[^/]+/\*", it, re.IGNORECASE))
+                                            for it in id_items
+                                        ):
+                                            findings.append(
+                                                AuditFinding(
+                                                    rule_id="ztna-or-linkerd-policy-weak",
+                                                    severity="HIGH",
+                                                    standard="NSA PP-26-4956 / Plan B Wave B3.3 (Linkerd MeshTLSAuthentication)",
+                                                    location=f"{rel}:{ev_ln}",
+                                                    summary="Linkerd `MeshTLSAuthentication` grants wildcard identity (`*` / cluster-wide suffix wildcard) across the mesh.",
+                                                    remediation="Pin explicit SPIFFE service-account identities (`linkerd_mtls_p384_policy.yaml`).",
+                                                    matched_token="linkerd-wildcard-meshtls",
+                                                )
+                                            )
+                            elif l_kind == "authorizationpolicy":
+                                if (l_authz_req_empty_ln is not None and not l_authz_has_child) or (not l_authz_req_seen and not l_authz_kinds):
+                                    findings.append(
+                                        AuditFinding(
+                                            rule_id="ztna-or-linkerd-policy-weak",
+                                            severity="CRITICAL",
+                                            standard="NSA PP-26-4956 / Plan B Wave B3.3 (Linkerd AuthorizationPolicy)",
+                                            location=f"{rel}:{l_authz_req_empty_ln or l_kind_ln}",
+                                            summary="Linkerd `AuthorizationPolicy` has empty, null, or missing `requiredAuthenticationRefs`, allowing unauthenticated access.",
+                                            remediation="Require a pinned `MeshTLSAuthentication` reference (`linkerd_mtls_p384_policy.yaml`).",
+                                            matched_token="linkerd-empty-authz",
+                                        )
+                                    )
+                                elif l_authz_kinds and all(k == "networkauthentication" for k, _ in l_authz_kinds):
+                                    findings.append(
+                                        AuditFinding(
+                                            rule_id="ztna-or-linkerd-policy-weak",
+                                            severity="HIGH",
+                                            standard="NSA PP-26-4956 / Plan B Wave B3.3 (Linkerd AuthorizationPolicy)",
+                                            location=f"{rel}:{l_authz_kinds[0][1]}",
+                                            summary="Linkerd `AuthorizationPolicy` relies solely on IP-based `NetworkAuthentication` without `MeshTLSAuthentication`.",
+                                            remediation="Require `MeshTLSAuthentication` instead of IP-only `NetworkAuthentication` (`linkerd_mtls_p384_policy.yaml`).",
+                                            matched_token="linkerd-network-only-authz",
+                                        )
+                                    )
+                        is_linkerd_cert = (
+                            l_api.startswith("cert-manager.io/")
+                            and l_kind == "certificate"
+                            and (
+                                l_meta_ns == "linkerd"
+                                or "linkerd" in l_meta_name
+                                or "linkerd" in l_common_name
+                                or "linkerd" in l_secret_name
+                                or any("linkerd" in d for d in l_dns_names)
+                            )
+                        )
+                        if is_linkerd_cert:
+                            # Apply real cert-manager defaults: algorithm -> RSA (2048); ECDSA omitted size -> 256!
+                            eff_alg = l_pk_alg or "rsa"
+                            eff_size = l_pk_size if l_pk_size is not None else (256 if eff_alg == "ecdsa" else 2048)
+                            if (eff_alg == "ecdsa" and eff_size < 384) or (eff_alg == "rsa" and eff_size < 3072):
+                                findings.append(
+                                    AuditFinding(
+                                        rule_id="ztna-or-linkerd-policy-weak",
+                                        severity="HIGH",
+                                        standard="NSA PP-26-4956 / Chrome 164 / Plan B Wave B3.3 (Linkerd Identity CA)",
+                                        location=f"{rel}:{l_pk_ln}",
+                                        summary=f"Linkerd identity certificate uses legacy `{eff_alg.upper()}-{eff_size}` key (explicit or cert-manager default) below P-384 / RSA-3072 interim floor.",
+                                        remediation="Upgrade Linkerd trust anchor & identity issuer to `ECDSA` `size: 384` (`linkerd_mtls_p384_policy.yaml`).",
+                                        matched_token="linkerd-p256-identity-issuer",
+                                    )
+                                )
+
+                # Tailscale / Headscale Zero-Trust WireGuard ACL Policy Audits (.json / .hujson)
+                if ext_lower in {".json", ".hujson"} and all_lines:
+                    ts_raw_text = "\n".join(all_lines)
+                    # Strip HuJSON `//` & `/* */` comments preserving exact line numbers + trailing commas cleanly
+                    if ext_lower == ".hujson" or "//" in ts_raw_text or "/*" in ts_raw_text:
+                        ts_active_lines, _ = _scan_c_style_lines(all_lines, mask_strings=False)
+                    else:
+                        ts_active_lines = list(all_lines)
+                    ts_clean_json = re.sub(r",(\s*[}\]])", r"\1", "\n".join(ts_active_lines))
+                    try:
+                        ts_obj = json.loads(ts_clean_json)
+                    except (ValueError, TypeError):
+                        ts_obj = None
+
+                    def _is_tailscale_acl_doc(obj: Any) -> bool:
+                        if not isinstance(obj, dict):
+                            return False
+                        if any(k in obj for k in ("acls", "tagOwners", "nodeAttrs", "autoApprovers", "derpMap", "postures", "defaultSrcPosture")):
+                            return True
+                        if isinstance(obj.get("ssh"), list) and any(
+                            isinstance(r, dict) and "action" in r and "src" in r and "dst" in r for r in obj["ssh"]
+                        ):
+                            return True
+                        if isinstance(obj.get("grants"), list) and any(
+                            isinstance(g, dict)
+                            and (
+                                any(k in g for k in ("ip", "app", "via", "srcPosture"))
+                                or any(
+                                    isinstance(x, str) and x.lower().startswith(("tag:", "group:", "autogroup:"))
+                                    for x in (g.get("src") if isinstance(g.get("src"), list) else [])
+                                    + (g.get("dst") if isinstance(g.get("dst"), list) else [])
+                                )
+                            )
+                            for g in obj["grants"]
+                        ):
+                            return True
+                        return False
+
+                    if _is_tailscale_acl_doc(ts_obj):
+                        # RT-B33-L2-06: Compute exact 1-based line ranges for every array element via `json.JSONDecoder.raw_decode`!
+                        def _extract_json_array_elem_lines(clean_text: str, section_key: str) -> List[Tuple[int, int]]:
+                            m_sec = re.search(rf'"{re.escape(section_key)}"\s*:\s*\[', clean_text)
+                            if not m_sec:
+                                return []
+                            dec = json.JSONDecoder()
+                            pos = m_sec.end()
+                            n_txt = len(clean_text)
+                            spans: List[Tuple[int, int]] = []
+                            while pos < n_txt:
+                                while pos < n_txt and clean_text[pos] in " \t\r\n,":
+                                    pos += 1
+                                if pos >= n_txt or clean_text[pos] == "]":
+                                    break
+                                try:
+                                    _obj, end_pos = dec.raw_decode(clean_text, pos)
+                                except ValueError:
+                                    break
+                                s_ln = clean_text.count("\n", 0, pos) + 1
+                                e_ln = clean_text.count("\n", 0, max(pos, end_pos - 1)) + 1
+                                spans.append((s_ln, e_ln))
+                                pos = end_pos
+                            return spans
+
+                        def _find_ts_line_in_span(needles: Sequence[str], span: Optional[Tuple[int, int]]) -> int:
+                            s_ln, e_ln = span if span is not None else (1, len(ts_active_lines))
+                            for i_ln in range(max(1, s_ln), min(len(ts_active_lines), e_ln) + 1):
+                                low_l = ts_active_lines[i_ln - 1].lower()
+                                if any(n.lower() in low_l for n in needles):
+                                    return i_ln
+                            return max(1, s_ln)
+
+                        ts_seen: set = set()
+                        _WC_SRCS = {"*", "autogroup:danger-all", "autogroup:member"}
+                        _WC_ACL_DSTS = {"*:*", "*", "0.0.0.0/0:*", "*:0-65535", "*:1-65535"}
+                        _WC_GRANT_IPS = {"*", "*:*", "0-65535", "1-65535", "tcp:*", "udp:*"}
+
+                        acl_spans = _extract_json_array_elem_lines(ts_clean_json, "acls")
+                        for r_idx, rule in enumerate(ts_obj.get("acls") if isinstance(ts_obj.get("acls"), list) else []):
+                            if not isinstance(rule, dict):
+                                continue
+                            r_span = acl_spans[r_idx] if r_idx < len(acl_spans) else None
+                            act = str(rule.get("action", "")).strip().lower()
+                            srcs = [str(s).strip().lower() for s in (rule.get("src") if isinstance(rule.get("src"), list) else [])]
+                            dsts = [str(d).strip().lower() for d in (rule.get("dst") if isinstance(rule.get("dst"), list) else [])]
+                            matched_wc_dsts = [f'"{d}"' for d in dsts if d in _WC_ACL_DSTS]
+                            if act == "accept" and any(s in _WC_SRCS for s in srcs) and matched_wc_dsts:
+                                ln_hit = _find_ts_line_in_span(matched_wc_dsts, r_span)
+                                if ("acl_wc", r_idx, ln_hit) not in ts_seen:
+                                    ts_seen.add(("acl_wc", r_idx, ln_hit))
+                                    findings.append(
+                                        AuditFinding(
+                                            rule_id="ztna-or-linkerd-policy-weak",
+                                            severity="CRITICAL",
+                                            standard="NIST SP 800-207 Zero Trust / Plan B Wave B3.3 (Tailscale/Headscale ACL)",
+                                            location=f"{rel}:{ln_hit}",
+                                            summary="Tailscale/Headscale ACL grants wildcard/broad source to all destinations/ports (`*:*` / `0.0.0.0/0:*` / `0-65535`).",
+                                            remediation="Replace wildcard ACLs with least-privilege tag/port rules (`tailscale_headscale_ztna_acl.json`).",
+                                            matched_token="tailscale-wildcard-acl",
+                                        )
+                                    )
+                            elif any(x == "autogroup:danger-all" for x in srcs + dsts):
+                                ln_hit = _find_ts_line_in_span(['"autogroup:danger-all"'], r_span)
+                                if ("acl_danger", r_idx, ln_hit) not in ts_seen:
+                                    ts_seen.add(("acl_danger", r_idx, ln_hit))
+                                    findings.append(
+                                        AuditFinding(
+                                            rule_id="ztna-or-linkerd-policy-weak",
+                                            severity="HIGH",
+                                            standard="NIST SP 800-207 Zero Trust / Plan B Wave B3.3 (Tailscale/Headscale ACL)",
+                                            location=f"{rel}:{ln_hit}",
+                                            summary="Tailscale/Headscale ACL references `autogroup:danger-all`.",
+                                            remediation="Replace `autogroup:danger-all` with explicit groups/tags (`tailscale_headscale_ztna_acl.json`).",
+                                            matched_token="tailscale-danger-all",
+                                        )
+                                    )
+
+                        grant_spans = _extract_json_array_elem_lines(ts_clean_json, "grants")
+                        for g_idx, grant in enumerate(ts_obj.get("grants") if isinstance(ts_obj.get("grants"), list) else []):
+                            if not isinstance(grant, dict):
+                                continue
+                            g_span = grant_spans[g_idx] if g_idx < len(grant_spans) else None
+                            srcs = [str(s).strip().lower() for s in (grant.get("src") if isinstance(grant.get("src"), list) else [])]
+                            dsts = [str(d).strip().lower() for d in (grant.get("dst") if isinstance(grant.get("dst"), list) else [])]
+                            has_ip_key = "ip" in grant and isinstance(grant.get("ip"), list)
+                            ips = [str(ip).strip().lower() for ip in (grant.get("ip") if has_ip_key else [])]
+                            matched_wc_ips = [f'"{ip}"' for ip in ips if ip in _WC_GRANT_IPS]
+                            # RT-B33-05: Only flag unrestricted IP wildcards when `ip` is explicitly present (NEVER app-only capability grants!)
+                            if (
+                                has_ip_key
+                                and any(s in _WC_SRCS for s in srcs)
+                                and any(d in ("*", "*:*", "0.0.0.0/0") for d in dsts)
+                                and matched_wc_ips
+                            ):
+                                ln_hit = _find_ts_line_in_span(matched_wc_ips, g_span)
+                                if ("grant_wc", g_idx, ln_hit) not in ts_seen:
+                                    ts_seen.add(("grant_wc", g_idx, ln_hit))
+                                    findings.append(
+                                        AuditFinding(
+                                            rule_id="ztna-or-linkerd-policy-weak",
+                                            severity="CRITICAL",
+                                            standard="NIST SP 800-207 Zero Trust / Plan B Wave B3.3 (Tailscale Grants)",
+                                            location=f"{rel}:{ln_hit}",
+                                            summary="Tailscale `grants` policy allows broad/wildcard source to `*` with unrestricted all-ports `ip` wildcard.",
+                                            remediation="Scope `grants` to explicit tags and TCP/UDP ports (`tailscale_headscale_ztna_acl.json`).",
+                                            matched_token="tailscale-wildcard-acl",
+                                        )
+                                    )
+                            elif any(x == "autogroup:danger-all" for x in srcs + dsts):
+                                ln_hit = _find_ts_line_in_span(['"autogroup:danger-all"'], g_span)
+                                if ("grant_danger", g_idx, ln_hit) not in ts_seen:
+                                    ts_seen.add(("grant_danger", g_idx, ln_hit))
+                                    findings.append(
+                                        AuditFinding(
+                                            rule_id="ztna-or-linkerd-policy-weak",
+                                            severity="HIGH",
+                                            standard="NIST SP 800-207 Zero Trust / Plan B Wave B3.3 (Tailscale Grants)",
+                                            location=f"{rel}:{ln_hit}",
+                                            summary="Tailscale `grants` policy references `autogroup:danger-all`.",
+                                            remediation="Replace `autogroup:danger-all` with explicit groups/tags (`tailscale_headscale_ztna_acl.json`).",
+                                            matched_token="tailscale-danger-all",
+                                        )
+                                    )
+
+                        ssh_spans = _extract_json_array_elem_lines(ts_clean_json, "ssh")
+                        for s_idx, s_rule in enumerate(ts_obj.get("ssh") if isinstance(ts_obj.get("ssh"), list) else []):
+                            if not isinstance(s_rule, dict):
+                                continue
+                            s_span = ssh_spans[s_idx] if s_idx < len(ssh_spans) else None
+                            s_act = str(s_rule.get("action", "")).strip().lower()
+                            s_srcs = [str(s).strip().lower() for s in (s_rule.get("src") if isinstance(s_rule.get("src"), list) else [])]
+                            s_dsts = [str(d).strip().lower() for d in (s_rule.get("dst") if isinstance(s_rule.get("dst"), list) else [])]
+                            s_users = [str(u).strip().lower() for u in (s_rule.get("users") if isinstance(s_rule.get("users"), list) else [])]
+                            is_root = "root" in s_users
+                            is_broad_ssh = (
+                                any(s in ("*", "autogroup:danger-all") for s in s_srcs)
+                                or any(d in ("*", "autogroup:danger-all") for d in s_dsts)
+                            )
+                            if s_act == "accept" and (is_root or is_broad_ssh):
+                                ln_hit = _find_ts_line_in_span(['"root"'] if is_root else ['"*"', '"autogroup:danger-all"'], s_span)
+                                sev_ssh = "CRITICAL" if is_root else "HIGH"
+                                if ("ssh", s_idx, sev_ssh, ln_hit) not in ts_seen:
+                                    ts_seen.add(("ssh", s_idx, sev_ssh, ln_hit))
+                                    findings.append(
+                                        AuditFinding(
+                                            rule_id="ztna-or-linkerd-policy-weak",
+                                            severity=sev_ssh,
+                                            standard="NIST SP 800-207 Zero Trust / Plan B Wave B3.3 (Tailscale SSH)",
+                                            location=f"{rel}:{ln_hit}",
+                                            summary=(
+                                                "Tailscale SSH rule permits passwordless `action: accept` for `root` (or wildcard `*` source/destination) without `check` re-authentication."
+                                            ),
+                                            remediation="Use `\"action\": \"check\"`, `\"checkPeriod\": \"12h\"`, and `\"users\": [\"autogroup:nonroot\"]` (`tailscale_headscale_ztna_acl.json`).",
+                                            matched_token="tailscale-ssh-root-accept",
+                                        )
+                                    )
+
+                        na_spans = _extract_json_array_elem_lines(ts_clean_json, "nodeAttrs")
+                        for n_idx, attr_obj in enumerate(ts_obj.get("nodeAttrs") if isinstance(ts_obj.get("nodeAttrs"), list) else []):
+                            if not isinstance(attr_obj, dict):
+                                continue
+                            n_span = na_spans[n_idx] if n_idx < len(na_spans) else None
+                            attr_list = [str(a).strip().lower() for a in (attr_obj.get("attr") if isinstance(attr_obj.get("attr"), list) else [])]
+                            dis_flag = (
+                                any(a in ("disablekeyexpiry", "disable-key-expiry", "keyexpirydisabled") for a in attr_list)
+                                or attr_obj.get("disableKeyExpiry") is True
+                            )
+                            if dis_flag:
+                                ln_hit = _find_ts_line_in_span(["disablekeyexpiry", "disable-key-expiry", "keyexpirydisabled"], n_span)
+                                if ("expiry", n_idx, ln_hit) not in ts_seen:
+                                    ts_seen.add(("expiry", n_idx, ln_hit))
+                                    findings.append(
+                                        AuditFinding(
+                                            rule_id="ztna-or-linkerd-policy-weak",
+                                            severity="HIGH",
+                                            standard="NSA PP-26-4956 / HNDL Key-Rotation Hygiene / Plan B Wave B3.3 (Tailscale nodeAttrs)",
+                                            location=f"{rel}:{ln_hit}",
+                                            summary="Tailscale `nodeAttrs` disables WireGuard node key expiry (`disableKeyExpiry`), extending HNDL key exposure indefinitely.",
+                                            remediation="Remove `disableKeyExpiry` to enforce periodic WireGuard key rotation and pair regulated segments with Rosenpass PQ PSK (`tailscale_headscale_ztna_acl.json`).",
+                                            matched_token="tailscale-disable-key-expiry",
+                                        )
+                                    )
+
+    # REX-002 & RT-B33-08: Apply audited `.cryptoshieldignore` & inline suppressions (NEVER suppressing secret/key-leak rules or hardcoded VPN PSKs!)
+    _NON_SUPPRESSIBLE_TOKENS = frozenset({"azure-vpn-hardcoded-shared-key", "gcp-vpn-hardcoded-shared-secret"})
     active_findings: List[AuditFinding] = []
     suppressed_findings: List[Dict[str, str]] = []
     for f in findings:
-        if f.rule_id in NON_SUPPRESSIBLE_RULES:
+        if f.rule_id in NON_SUPPRESSIBLE_RULES or f.matched_token in _NON_SUPPRESSIBLE_TOKENS:
             active_findings.append(f)
             continue
         loc_file_raw, _, loc_line_s = f.location.rpartition(":")

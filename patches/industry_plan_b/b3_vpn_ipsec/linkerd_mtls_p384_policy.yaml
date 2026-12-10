@@ -1,0 +1,74 @@
+# Plan B [P1.1 / Wave B3.3] — CNCF Linkerd 2.16+ Strict mTLS (P-384 Trust Anchor) & Zero-Trust Policy Bundle
+# Epistemic basis: OFFICIAL_POLICY (NSA PP-26-4956 Action 2 P-384 identity CA, NIST SP 800-204A, Linkerd policy.linkerd.io).
+# Enforces default-deny inbound policy, P-384 cert-manager identity issuer rotation (24h/48h),
+# explicit `Server` (v1beta3) + pinned SPIFFE `MeshTLSAuthentication` + `AuthorizationPolicy` (v1alpha1).
+---
+apiVersion: v1
+kind: Namespace
+metadata:
+  name: prod-payments
+  annotations:
+    linkerd.io/inject: enabled
+    config.linkerd.io/default-inbound-policy: deny
+---
+apiVersion: cert-manager.io/v1
+kind: Certificate
+metadata:
+  name: linkerd-identity-issuer
+  namespace: linkerd
+spec:
+  secretName: linkerd-identity-issuer
+  duration: 48h
+  renewBefore: 24h
+  issuerRef:
+    name: linkerd-trust-anchor-p384
+    kind: ClusterIssuer
+  commonName: identity.linkerd.cluster.local
+  dnsNames:
+    - identity.linkerd.cluster.local
+  isCA: true
+  privateKey:
+    algorithm: ECDSA
+    size: 384
+    rotationPolicy: Always
+  usages:
+    - cert sign
+    - crl sign
+    - server auth
+    - client auth
+---
+apiVersion: policy.linkerd.io/v1beta3
+kind: Server
+metadata:
+  name: payments-api-grpc
+  namespace: prod-payments
+spec:
+  podSelector:
+    matchLabels:
+      app: payments-api
+  port: 8443
+  proxyProtocol: HTTP/2
+---
+apiVersion: policy.linkerd.io/v1alpha1
+kind: MeshTLSAuthentication
+metadata:
+  name: payments-frontend-mtls
+  namespace: prod-payments
+spec:
+  identities:
+    - "frontend-api.prod-frontend.serviceaccount.identity.linkerd.cluster.local"
+---
+apiVersion: policy.linkerd.io/v1alpha1
+kind: AuthorizationPolicy
+metadata:
+  name: payments-api-strict-mtls
+  namespace: prod-payments
+spec:
+  targetRef:
+    group: policy.linkerd.io
+    kind: Server
+    name: payments-api-grpc
+  requiredAuthenticationRefs:
+    - group: policy.linkerd.io
+      kind: MeshTLSAuthentication
+      name: payments-frontend-mtls
