@@ -1500,7 +1500,11 @@ class TestIndustryPlanBSolution(unittest.TestCase):
         with tempfile.TemporaryDirectory() as td:
             out = Path(td) / "plan_b"
             manifest = generate_industry_plan_b_kit(out)
-            self.assertEqual(manifest["file_count"], 60)
+            self.assertEqual(manifest["file_count"], 64)
+            self.assertTrue((out / "b1_webpki_proxies/gcp_cloud_lb_tls13_policy.tf").is_file())
+            self.assertTrue((out / "b1_webpki_proxies/azure_app_gateway_tls13_policy.tf").is_file())
+            self.assertTrue((out / "b1_webpki_proxies/kong_gateway_tls13_p384.conf").is_file())
+            self.assertTrue((out / "b1_webpki_proxies/dotnet_kestrel_tls13_p384.cs").is_file())
             self.assertTrue((out / "b6_cbom_siem_governance/opa_cbom_pqc_gate.rego").is_file())
             self.assertTrue((out / "b6_cbom_siem_governance/github_actions_cbom_diff_sarif.yml").is_file())
             self.assertTrue((out / "b6_cbom_siem_governance/k8s_cronjob_cbom_fleet_audit.yaml").is_file())
@@ -8734,6 +8738,332 @@ class TestPlanBWaveB62CbomDiffOpaSarif(unittest.TestCase):
             rep = audit_config_directory(root)
             hit_files = {f["location"].split(":")[0] for f in rep["findings"] if f["rule_id"] == "governance-cbom-policy-weak"}
             self.assertEqual(hit_files, {"cbom_evade_multiline.rego", "k8s_cap2.yaml"})
+
+
+class TestPlanBWaveB13CloudGatewaysDotNet(unittest.TestCase):
+    """Plan B Wave B1.3 (v2.15.0): Multi-Cloud Edge Gateways (GCP/Azure/Kong) & .NET Kestrel TLS 1.3."""
+
+    def test_wave_b13_templates_self_audit_auditor_rule16_diffs_and_matcher(self) -> None:
+        from socrate_crypto.industry_plan_b import (
+            generate_industry_plan_b_kit,
+            generate_industry_remediation_plan,
+        )
+        from socrate_crypto.standard_matcher import match_standard_algorithm
+        from socrate_crypto.tls_pki_auditor import audit_config_directory
+
+        with tempfile.TemporaryDirectory() as td:
+            out = Path(td) / "plan_b"
+            manifest = generate_industry_plan_b_kit(out)
+            self.assertGreaterEqual(manifest["file_count"], 64)
+            b1_dir = out / "b1_webpki_proxies"
+            for fname in (
+                "gcp_cloud_lb_tls13_policy.tf",
+                "azure_app_gateway_tls13_policy.tf",
+                "kong_gateway_tls13_p384.conf",
+                "dotnet_kestrel_tls13_p384.cs",
+            ):
+                self.assertTrue((b1_dir / fname).is_file(), f"Missing B1.3 template: {fname}")
+
+            rep_b1 = audit_config_directory(b1_dir)
+            self.assertEqual(rep_b1["finding_count"], 0, f"Unexpected B1 self-audit findings: {rep_b1['findings']}")
+
+            # Adversarial fixture across GCP, Azure, Kong & C#/.NET (with comment isolation controls)
+            adv = Path(td) / "adv"
+            adv.mkdir()
+            (adv / "gcp_ssl.tf").write_text(
+                '# min_tls_version = "TLS_1_0" (commented out)\n'
+                'resource "google_compute_ssl_policy" "legacy" {\n'
+                '  name            = "legacy"\n'
+                '  profile         = "COMPATIBLE"\n'
+                '  min_tls_version = "TLS_1_2"\n'
+                '}\n'
+                'resource "google_compute_ssl_policy" "omitted" {\n'
+                '  name    = "omitted-defaults-tls10"\n'
+                '  profile = "RESTRICTED"\n'
+                '}\n',
+                encoding="utf-8",
+            )
+            (adv / "azure_gw.tf").write_text(
+                'resource "azurerm_application_gateway" "gw" {\n'
+                '  ssl_policy {\n'
+                '    policy_type = "Predefined"\n'
+                '    policy_name = "AppGwSslPolicy20170401"\n'
+                '  }\n'
+                '}\n'
+                'resource "azurerm_cdn_frontdoor_custom_domain" "fd" {\n'
+                '  tls {\n'
+                '    minimum_tls_version = "TLS10"\n'
+                '  }\n'
+                '}\n'
+                'resource "azurerm_storage_account" "sa" {\n'
+                '  min_tls_version = "TLS1_0"\n'
+                '}\n',
+                encoding="utf-8",
+            )
+            (adv / "kong.conf").write_text(
+                "# nginx_http_ssl_protocols = TLSv1.0 (commented out)\n"
+                "nginx_http_ssl_protocols = TLSv1.2 TLSv1.3\n"
+                "lua_ssl_protocols = TLSv1.2\n"
+                "nginx_http_ssl_session_tickets = on\n"
+                "lua_ssl_verify_depth = 0\n"
+                "pg_ssl_verify = off\n"
+                "pg_ssl_version = tlsv1_1\n"
+                "ssl_cipher_suite = old\n",
+                encoding="utf-8",
+            )
+            (adv / "TlsClient.cs").write_text(
+                "// SslProtocols.Tls12 in comment MUST NOT trigger\n"
+                "handler.ServerCertificateCustomValidationCallback = HttpClientHandler.DangerousAcceptAnyServerCertificateValidator;\n"
+                "handler.CheckCertificateRevocationList = false;\n"
+                "options.SslProtocols = SslProtocols.Tls12;\n",
+                encoding="utf-8",
+            )
+
+            rep = audit_config_directory(adv)
+            b13_f = [f for f in rep["findings"] if f["rule_id"] == "cloud-gateway-or-dotnet-tls-weak"]
+            b13_toks = {f["matched_token"] for f in b13_f}
+            for tok in (
+                "gcp-ssl-policy-legacy-tls",
+                "gcp-ssl-policy-weak-profile",
+                "azure-tls-policy-legacy",
+                "kong-tls-legacy-protocol",
+                "kong-tls-session-tickets-on",
+                "kong-tls-verify-disabled",
+                "dotnet-tls-verify-disabled",
+                "dotnet-tls-revocation-disabled",
+                "dotnet-tls-legacy-protocol",
+            ):
+                self.assertIn(tok, b13_toks, f"Missing B1.3 token {tok}: {b13_toks}")
+            # Comment lines MUST NOT trigger
+            self.assertFalse(any(f["location"] in {"gcp_ssl.tf:1", "kong.conf:1", "TlsClient.cs:1"} for f in b13_f))
+            # Omitted `min_tls_version` in `google_compute_ssl_policy` MUST trigger at line 7
+            self.assertTrue(any(f["location"] == "gcp_ssl.tf:7" and f["matched_token"] == "gcp-ssl-policy-legacy-tls" for f in b13_f))
+
+            # Rule 16 Safe Dry-Run Unified Diffs (strictly valid AzureRM/GCP/Kong 3.x values!)
+            plan = generate_industry_remediation_plan(adv)
+            diffs = {d["file"]: d["unified_diff"] for d in plan["dry_run_patch_diffs"]}
+            self.assertIn("gcp_ssl.tf", diffs)
+            self.assertIn('+  profile         = "RESTRICTED"', diffs["gcp_ssl.tf"])
+            self.assertIn('+  min_tls_version = "TLS_1_3"', diffs["gcp_ssl.tf"])
+            self.assertNotIn('-# min_tls_version', diffs["gcp_ssl.tf"])
+            self.assertIn("azure_gw.tf", diffs)
+            self.assertIn('+    policy_name = "AppGwSslPolicy20220101S"', diffs["azure_gw.tf"])
+            self.assertIn('+    minimum_tls_version = "TLS12"', diffs["azure_gw.tf"])
+            self.assertIn('+  min_tls_version = "TLS1_2"', diffs["azure_gw.tf"])
+            self.assertIn("kong.conf", diffs)
+            self.assertIn("+nginx_http_ssl_protocols = TLSv1.3", diffs["kong.conf"])
+            self.assertIn("+lua_ssl_protocols = TLSv1.3", diffs["kong.conf"])
+            self.assertIn("+nginx_http_ssl_session_tickets = off", diffs["kong.conf"])
+            self.assertIn("+lua_ssl_verify_depth = 3", diffs["kong.conf"])
+            self.assertIn("+pg_ssl_verify = on", diffs["kong.conf"])
+            self.assertIn("+pg_ssl_version = tlsv1_3", diffs["kong.conf"])
+            self.assertIn("+ssl_cipher_suite = modern", diffs["kong.conf"])
+
+        for alias in (
+            "gcp-ssl-policy-legacy-tls",
+            "gcp-ssl-policy-weak-profile",
+            "azure-tls-policy-legacy",
+            "kong-tls-legacy-protocol",
+            "kong-tls-verify-disabled",
+            "dotnet-tls-verify-disabled",
+            "dotnet-tls-legacy-protocol",
+            "cloud-gateway-or-dotnet-tls-weak",
+        ):
+            m = match_standard_algorithm(alias)
+            self.assertIsNotNone(m, f"Matcher returned None for {alias}")
+            self.assertEqual(m["canonical_name"], "TLS-LEGACY-1.0-1.2")
+
+    def test_wave_b13_redteam_loop1_regressions_c1_to_c3_h1_to_h4_m1(self) -> None:
+        """Lock all 8 Wave B1.3 Red-Team Loop 1 findings (C1..C3, H1..H4, M1)."""
+        from socrate_crypto.industry_plan_b import (
+            AZURE_APP_GATEWAY_TLS13_POLICY_TF,
+            DOTNET_KESTREL_TLS13_P384_CS,
+            GCP_CLOUD_LB_TLS13_POLICY_TF,
+            KONG_GATEWAY_TLS13_P384_CONF,
+            generate_industry_remediation_plan,
+        )
+        from socrate_crypto.tls_pki_auditor import audit_config_directory
+
+        # C1, C2, H1, H2: Real provider schemas & cross-platform .NET template invariants
+        self.assertIn("nginx_http_ssl_protocols = TLSv1.3", KONG_GATEWAY_TLS13_P384_CONF)
+        self.assertIn("nginx_http_ssl_conf_command = Ciphersuites", KONG_GATEWAY_TLS13_P384_CONF)
+        self.assertNotIn("pg_ssl_required", KONG_GATEWAY_TLS13_P384_CONF)
+        self.assertIn("AppGwSslPolicy20220101S", AZURE_APP_GATEWAY_TLS13_POLICY_TF)
+        self.assertIn('minimum_tls_version = "TLS12"', AZURE_APP_GATEWAY_TLS13_POLICY_TF)
+        self.assertNotIn("TLSv1_3", AZURE_APP_GATEWAY_TLS13_POLICY_TF)
+        self.assertIn("google_certificate_manager_certificate", GCP_CLOUD_LB_TLS13_POLICY_TF)
+        self.assertNotIn("ECDSA_P384", GCP_CLOUD_LB_TLS13_POLICY_TF)
+        self.assertIn("OperatingSystem.IsLinux()", DOTNET_KESTREL_TLS13_P384_CS)
+        self.assertIn("SslStreamCertificateContext.Create", DOTNET_KESTREL_TLS13_P384_CS)
+        self.assertIn("bool requireMutualTls = false", DOTNET_KESTREL_TLS13_P384_CS)
+
+        with tempfile.TemporaryDirectory() as td:
+            root = Path(td)
+
+            # C1: Kong 3.x env + declarative YAML (without `kong` in filename!)
+            (root / "kong_env_real.env").write_text(
+                "KONG_NGINX_HTTP_SSL_PROTOCOLS=TLSv1.2 TLSv1.3\n"
+                "KONG_NGINX_HTTP_SSL_SESSION_TICKETS=on\n"
+                "KONG_PG_SSL=off\n"
+                "KONG_PG_SSL_VERSION=tlsv1_2\n",
+                encoding="utf-8",
+            )
+            (root / "declarative_gateway.yml").write_text(
+                '_format_version: "3.0"\nservices:\n  - name: api\n    url: https://backend.internal\n    tls_verify: false\n    tls_verify_depth: 0\n',
+                encoding="utf-8",
+            )
+
+            # C3: C# verbatim `@"C:\certs\"`, multiline verbatim & raw `"""..."""` comment injection, multiline/block/delegate callbacks, Kestrel & NoCheck revocation
+            (root / "VerbatimBlind.cs").write_text(
+                'var p = @"C:\\certs\\"; options.SslProtocols = SslProtocols.Tls12;\n'
+                'var multi = @"\n/* not a real comment in C# verbatim\n";\n'
+                'handler.ServerCertificateCustomValidationCallback = HttpClientHandler.DangerousAcceptAnyServerCertificateValidator;\n'
+                'var raw = """\n/* still not a comment\n""";\n'
+                'httpsOptions.CheckCertificateRevocation = false;\n'
+                'sslOptions.CertificateRevocationCheckMode = X509RevocationMode.NoCheck;\n'
+                'sslOptions.RemoteCertificateValidationCallback = (_, _, _, _) => true;\n'
+                'httpsOptions.ClientCertificateValidation = (c, ch, e) => { return true; };\n'
+                'handler2.ServerCertificateCustomValidationCallback =\n'
+                '    (req, cert, chain, errors) =>\n'
+                '        true;\n'
+                'ServicePointManager.ServerCertificateValidationCallback +=\n'
+                '    delegate (object s, X509Certificate c, X509Chain ch, SslPolicyErrors e)\n'
+                '    {\n'
+                '        return true;\n'
+                '    };\n'
+                '// Negative control: conditional callback MUST NOT trigger\n'
+                'safeHandler.ServerCertificateCustomValidationCallback = (r, c, ch, errs) => errs == SslPolicyErrors.None;\n',
+                encoding="utf-8",
+            )
+
+            # H3 & H4: Cross-resource HCL isolation (AWS provider `profile = "MODERN"` MUST NOT mutate!),
+            # GCP omitted profile, regional SSL policy, quoted `}}` in description, weak custom_features,
+            # Azure AppGwSslPolicy20220101 non-S, omitted Storage min_tls_version, DB/Redis TLS, Custom weak cipher_suites
+            (root / "mixed_gcp_aws.tf").write_text(
+                'provider "aws" {\n'
+                '  profile = "MODERN"\n'
+                '}\n'
+                'resource "google_compute_ssl_policy" "omit_prof" {\n'
+                '  name = "omit-prof"\n'
+                '  description = "closes }}"\n'
+                '  min_tls_version = "TLS_1_3"\n'
+                '}\n'
+                'resource "google_compute_region_ssl_policy" "reg_bad" {\n'
+                '  name = "reg-bad"\n'
+                '  profile = "CUSTOM"\n'
+                '  min_tls_version = "TLS_1_0"\n'
+                '  custom_features = ["TLS_RSA_WITH_AES_128_CBC_SHA"]\n'
+                '}\n',
+                encoding="utf-8",
+            )
+            (root / "mixed_azure.tf").write_text(
+                'resource "some_custom_provider" "x" {\n'
+                '  min_protocol_version = "TLSv1_0"\n'
+                '}\n'
+                'resource "azurerm_storage_account" "omit_sa" {\n'
+                '  name = "omitsa"\n'
+                '}\n'
+                'resource "azurerm_application_gateway" "non_s" {\n'
+                '  ssl_policy {\n'
+                '    policy_type = "Predefined"\n'
+                '    policy_name = "AppGwSslPolicy20220101"\n'
+                '  }\n'
+                '}\n'
+                'resource "azurerm_postgresql_flexible_server" "pg" {\n'
+                '  minimum_tls_version = "1.2"\n'
+                '}\n'
+                'resource "azurerm_redis_cache" "rc" {\n'
+                '  minimum_tls_version = "1.0"\n'
+                '}\n',
+                encoding="utf-8",
+            )
+
+            rep = audit_config_directory(root)
+            b13_f = [f for f in rep["findings"] if f["rule_id"] == "cloud-gateway-or-dotnet-tls-weak"]
+
+            # C1 assertions
+            self.assertEqual(len([f for f in b13_f if f["location"].startswith("kong_env_real.env:")]), 4)
+            self.assertEqual(len([f for f in b13_f if f["location"].startswith("declarative_gateway.yml:")]), 2)
+
+            # C3 assertions (1 legacy proto + 5 verify bypasses + 2 revocation disables = 8; safe conditional callback NOT flagged!)
+            cs_f = [f for f in b13_f if f["location"].startswith("VerbatimBlind.cs:")]
+            self.assertEqual(len([f for f in cs_f if f["matched_token"] == "dotnet-tls-verify-disabled"]), 5, cs_f)
+            self.assertEqual(len([f for f in cs_f if f["matched_token"] == "dotnet-tls-revocation-disabled"]), 2, cs_f)
+            self.assertEqual(len([f for f in cs_f if f["matched_token"] == "dotnet-tls-legacy-protocol"]), 1, cs_f)
+            self.assertFalse(any(f["location"] == "VerbatimBlind.cs:22" for f in cs_f))
+
+            # H3 & H4 assertions
+            gcp_f = [f for f in b13_f if f["location"].startswith("mixed_gcp_aws.tf:")]
+            self.assertFalse(any(f["location"] == "mixed_gcp_aws.tf:2" for f in gcp_f), "AWS provider profile falsely flagged")
+            self.assertTrue(any(f["location"] == "mixed_gcp_aws.tf:4" and f["matched_token"] == "gcp-ssl-policy-weak-profile" for f in gcp_f))
+            self.assertFalse(any(f["location"] == "mixed_gcp_aws.tf:4" and f["matched_token"] == "gcp-ssl-policy-legacy-tls" for f in gcp_f), "Quoted }} broke GCP block tracking")
+            self.assertTrue(any(f["location"] == "mixed_gcp_aws.tf:12" for f in gcp_f))
+            self.assertTrue(any(f["location"] == "mixed_gcp_aws.tf:13" for f in gcp_f))
+
+            az_f = [f for f in b13_f if f["location"].startswith("mixed_azure.tf:")]
+            self.assertFalse(any(f["location"] == "mixed_azure.tf:2" for f in az_f), "Unrelated custom provider falsely flagged")
+            self.assertEqual(len(az_f), 4, f"Expected omitted Storage + AppGw 20220101 non-S + PG + Redis: {az_f}")
+
+            # H3 Rule 16 cross-resource diff safety: AWS provider `profile = "MODERN"` and `some_custom_provider` MUST NOT be rewritten!
+            plan = generate_industry_remediation_plan(root)
+            diffs = {d["file"]: d["unified_diff"] for d in plan["dry_run_patch_diffs"]}
+            self.assertNotIn('-  profile = "MODERN"', diffs.get("mixed_gcp_aws.tf", ""))
+            self.assertIn('+  min_tls_version = "TLS_1_3"', diffs.get("mixed_gcp_aws.tf", ""))
+            self.assertNotIn('-  min_protocol_version = "TLSv1_0"', diffs.get("mixed_azure.tf", ""))
+            self.assertIn('+    policy_name = "AppGwSslPolicy20220101S"', diffs.get("mixed_azure.tf", ""))
+
+    def test_wave_b13_redteam_loop2_regressions_h1_h2_m1(self) -> None:
+        """Lock all 3 Wave B1.3 Red-Team Loop 2 findings (H1 Kestrel ServerCertificate, H2 RemoteCertificateValidationCallback/SslStream, M1 next-line HCL brace)."""
+        from socrate_crypto.industry_plan_b import (
+            DOTNET_KESTREL_TLS13_P384_CS,
+            generate_industry_remediation_plan,
+        )
+        from socrate_crypto.tls_pki_auditor import audit_config_directory
+
+        # H1: Kestrel sets ServerCertificate & ServerCertificateChain directly to avoid Linux/Docker startup crash
+        self.assertIn("httpsOptions.ServerCertificate = leafCert;", DOTNET_KESTREL_TLS13_P384_CS)
+        self.assertIn("httpsOptions.ServerCertificateChain = fullChain;", DOTNET_KESTREL_TLS13_P384_CS)
+
+        with tempfile.TemporaryDirectory() as td:
+            root = Path(td)
+            # H2: `new RemoteCertificateValidationCallback(...)` and `new SslStream(..., (_, _, _, _) => true)`
+            (root / "SslBypass.cs").write_text(
+                "ServicePointManager.ServerCertificateValidationCallback =\n"
+                "    new RemoteCertificateValidationCallback((sender, cert, chain, errors) => true);\n"
+                "var ssl = new SslStream(stream, false, (_, _, _, _) => true);\n",
+                encoding="utf-8",
+            )
+            # M1: Next-line `{` HCL blocks (Azure evasion MUST fire + Rule 16 diff; compliant GCP MUST have 0 findings!)
+            (root / "nextline_azure.tf").write_text(
+                'resource "azurerm_application_gateway" "gw"\n'
+                '{\n'
+                '  ssl_policy {\n'
+                '    policy_type = "Predefined"\n'
+                '    policy_name = "AppGwSslPolicy20150501"\n'
+                '  }\n'
+                '}\n',
+                encoding="utf-8",
+            )
+            (root / "nextline_gcp_ok.tf").write_text(
+                'resource "google_compute_ssl_policy" "ok"\n'
+                '{\n'
+                '  name            = "ok"\n'
+                '  profile         = "RESTRICTED"\n'
+                '  min_tls_version = "TLS_1_3"\n'
+                '}\n',
+                encoding="utf-8",
+            )
+
+            rep = audit_config_directory(root)
+            b13_f = [f for f in rep["findings"] if f["rule_id"] == "cloud-gateway-or-dotnet-tls-weak"]
+            cs_hits = [f for f in b13_f if f["location"].startswith("SslBypass.cs:") and f["matched_token"] == "dotnet-tls-verify-disabled"]
+            self.assertEqual(len(cs_hits), 2, cs_hits)
+            self.assertTrue(any(f["location"] == "nextline_azure.tf:5" for f in b13_f), b13_f)
+            self.assertFalse(any(f["location"].startswith("nextline_gcp_ok.tf:") for f in b13_f), b13_f)
+
+            plan = generate_industry_remediation_plan(root)
+            diffs = {d["file"]: d["unified_diff"] for d in plan["dry_run_patch_diffs"]}
+            self.assertIn('+    policy_name = "AppGwSslPolicy20220101S"', diffs.get("nextline_azure.tf", ""))
 
 
 class TestSkillSelftests(unittest.TestCase):

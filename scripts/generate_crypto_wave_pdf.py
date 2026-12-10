@@ -284,6 +284,7 @@ def build_wave_report_html(
     planb42 = local_b.get("plan_b_wave_b4_2_supplychain_ssh_audit")
     planb52 = local_b.get("plan_b_wave_b5_2_custody_descriptors_aa_audit")
     planb62 = local_b.get("plan_b_wave_b6_2_cbom_diff_sarif_governance")
+    planb13 = local_b.get("plan_b_wave_b1_3_cloud_gateways_dotnet_audit")
     rust_t = local_b.get("rust_runux_crypto_fw_tests", {})
 
     b2_bench_row = ""
@@ -439,6 +440,17 @@ def build_wave_report_html(
             f"      <td>{_esc(planb62.get('p95_ms', 0))} ms</td>\n"
             f"      <td>{_esc(planb62.get('p99_ms', 0))} ms</td>\n"
             f"      <td>up={_esc(planb62.get('upgrade_diff_verdict', 'N/A'))}, reg={_esc(planb62.get('regression_diff_verdict', 'N/A'))}, {_esc(planb62.get('sarif_results', 0))} SARIF / {_esc(planb62.get('governance_config_findings', 0))} gov findings</td>\n"
+            "    </tr>\n"
+        )
+    if isinstance(planb13, dict):
+        b2_bench_row += (
+            "    <tr>\n"
+            "      <td><strong>Plan B B1.3 Cloud Gateways &amp; .NET TLS 1.3</strong></td>\n"
+            "      <td>GCP SSL Policy + Azure AppGw/FrontDoor + Kong Gateway + C# .NET Kestrel diffs</td>\n"
+            f"      <td>{_esc(planb13.get('p50_ms', 0))} ms</td>\n"
+            f"      <td>{_esc(planb13.get('p95_ms', 0))} ms</td>\n"
+            f"      <td>{_esc(planb13.get('p99_ms', 0))} ms</td>\n"
+            f"      <td>{_esc(planb13.get('total_findings', 0))} findings, {_esc(planb13.get('dry_run_patch_diffs_count', 0))} dry-run diffs</td>\n"
             "    </tr>\n"
         )
 

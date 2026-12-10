@@ -821,6 +821,58 @@ def run_local_benchmarks(iterations: int = 200) -> Dict[str, Any]:
         **_summarize_ms(b62_times_ms),
     }
 
+    # 3P. Plan B Wave B1.3 Multi-Cloud Edge Gateways (GCP/Azure/Kong) & .NET Kestrel/HttpClient TLS 1.3 Benchmark
+    b13_times_ms: List[float] = []
+    last_b13_summary: Dict[str, Any] = {}
+    with tempfile.TemporaryDirectory(prefix="socrate_bench_b13_") as td_b13:
+        root_b13 = Path(td_b13)
+        (root_b13 / "gcp_lb.tf").write_text(
+            'resource "google_compute_ssl_policy" "legacy" {\n'
+            '  name = "legacy"\n'
+            '  profile = "COMPATIBLE"\n'
+            '  min_tls_version = "TLS_1_2"\n'
+            '}\n',
+            encoding="utf-8",
+        )
+        (root_b13 / "azure_gw.tf").write_text(
+            'resource "azurerm_application_gateway" "legacy" {\n'
+            '  ssl_policy {\n'
+            '    policy_type = "Predefined"\n'
+            '    policy_name = "AppGwSslPolicy20170401"\n'
+            '  }\n'
+            '}\n'
+            'resource "azurerm_storage_account" "legacy_sa" {\n'
+            '  min_tls_version = "TLS1_0"\n'
+            '}\n',
+            encoding="utf-8",
+        )
+        (root_b13 / "kong.conf").write_text(
+            "nginx_http_ssl_protocols = TLSv1.2 TLSv1.3\n"
+            "nginx_http_ssl_session_tickets = on\n"
+            "lua_ssl_verify_depth = 0\n"
+            "pg_ssl_verify = off\n",
+            encoding="utf-8",
+        )
+        (root_b13 / "Program.cs").write_text(
+            "handler.ServerCertificateCustomValidationCallback = HttpClientHandler.DangerousAcceptAnyServerCertificateValidator;\n"
+            "handler.CheckCertificateRevocationList = false;\n"
+            "opts.SslProtocols = SslProtocols.Tls12;\n",
+            encoding="utf-8",
+        )
+        for _ in range(15):
+            t0 = time.perf_counter_ns()
+            b13_plan = generate_industry_remediation_plan(root_b13)
+            b13_times_ms.append((time.perf_counter_ns() - t0) / 1_000_000.0)
+            last_b13_summary = {
+                "total_findings": b13_plan["total_findings"],
+                "dry_run_patch_diffs_count": b13_plan["dry_run_patch_diffs_count"],
+                "matched_standards": [m["canonical_name"] for m in b13_plan["standard_algorithm_matches"]],
+            }
+    results["plan_b_wave_b1_3_cloud_gateways_dotnet_audit"] = {
+        **last_b13_summary,
+        **_summarize_ms(b13_times_ms),
+    }
+
     # 4. Rust `#![no_std]` `runux-crypto-fw` cargo test timing & exact count
     cargo_toml = ROOT / "patches" / "wave3" / "runux_kernel" / "Cargo.toml"
     cargo_bin = shutil.which("cargo") or (
@@ -1323,6 +1375,10 @@ def main(argv: Optional[List[str]] = None) -> int:
         or int(b62_res.get("governance_config_findings", 0)) < 7
     ):
         print("ERROR: Wave B6.2 CBOM Diff / SARIF / OPA Governance local benchmark gate failed!", file=sys.stderr)
+        return 1
+    b13_res = lb.get("plan_b_wave_b1_3_cloud_gateways_dotnet_audit")
+    if not isinstance(b13_res, dict) or int(b13_res.get("total_findings", 0)) < 9 or int(b13_res.get("dry_run_patch_diffs_count", 0)) < 3:
+        print("ERROR: Wave B1.3 Multi-Cloud Gateways & .NET TLS 1.3 local benchmark gate failed!", file=sys.stderr)
         return 1
     rust_res = lb.get("rust_runux_crypto_fw_tests")
     if rust_res is not None and rust_res.get("passed") is False:

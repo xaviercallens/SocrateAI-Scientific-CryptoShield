@@ -1,5 +1,5 @@
 {
-  "kit_version": "2.14.0-planb-wave-b6-cbom-diff-opa-sarif",
+  "kit_version": "2.15.0-planb-wave-b1-cloud-gateways-dotnet",
   "scope": "Plan B General Industry Quick-Win Non-PQC & Hybrid Protection Suite (Workstreams B1-B6)",
   "epistemic_basis": "OFFICIAL_POLICY (Chrome 164 Mar 15 2027, NSA PP-26-4956, NIST IR 8547, RFC 8784, RFC 8725, RFC 10024, EIP-2537, BIP-360 P2MR)",
   "workstreams": {
@@ -12,6 +12,10 @@
       "Traefik v3",
       "AWS ALB Terraform TLS 1.3 + ACM P-384",
       "AWS CloudFront Terraform TLSv1.3_2025 + ACM P-384",
+      "GCP Cloud Load Balancer TLS 1.3 RESTRICTED SSL Policy + P-384 CAS",
+      "Azure Application Gateway CustomV2 / Front Door TLS 1.3 Policy",
+      "Kong API Gateway 3.x TLS 1.3 + RFC 10024 Hybrid + P-384",
+      "C# / .NET 8/9 Kestrel & SocketsHttpHandler TLS 1.3 + P-384",
       "OpenSSL 3.5+ RFC 10024 PQ/T Hybrid System Config",
       "PostgreSQL 16/17+ TLS 1.3 P-384 + SCRAM-SHA-256",
       "Redis 7.2+ / Valkey 8+ TLS 1.3 P-384 + mTLS",
@@ -76,19 +80,23 @@
       "Kubernetes Restricted-PSS Scheduled CBOM Fleet Audit CronJob YAML"
     ]
   },
-  "file_count": 60,
+  "file_count": 64,
   "files": [
     "b1_webpki_proxies/Caddyfile.p384_tls13",
     "b1_webpki_proxies/apache_p384_tls13.conf",
     "b1_webpki_proxies/aws_alb_tls13_pq_policy.tf",
     "b1_webpki_proxies/aws_cloudfront_tls13_policy.tf",
+    "b1_webpki_proxies/azure_app_gateway_tls13_policy.tf",
+    "b1_webpki_proxies/dotnet_kestrel_tls13_p384.cs",
     "b1_webpki_proxies/elasticsearch_opensearch_tls13_p384.yml",
     "b1_webpki_proxies/envoy_p384_tls13.yaml",
+    "b1_webpki_proxies/gcp_cloud_lb_tls13_policy.tf",
     "b1_webpki_proxies/go_tls13_p384_hybrid_server.go",
     "b1_webpki_proxies/gunicorn_uvicorn_tls13_p384.py",
     "b1_webpki_proxies/haproxy_p384_tls13.cfg",
     "b1_webpki_proxies/k8s_ingress_p384_tls13.yaml",
     "b1_webpki_proxies/kafka_broker_p384_tls13.properties",
+    "b1_webpki_proxies/kong_gateway_tls13_p384.conf",
     "b1_webpki_proxies/mongodb_p384_tls13.yaml",
     "b1_webpki_proxies/mysql_mariadb_p384_tls13.cnf",
     "b1_webpki_proxies/nodejs_tls13_p384_server.mjs",
