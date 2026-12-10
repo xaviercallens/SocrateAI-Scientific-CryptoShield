@@ -38,6 +38,8 @@ from .tls_pki_auditor import (
     audit_pem_chain,
     is_postfix_protocol_value_weak,
     iter_yaml_key_path_events,
+    hcl_brace_delta,
+    hcl_has_unquoted_open_brace,
     strip_hcl_comments_and_heredocs,
 )
 
@@ -4097,6 +4099,197 @@ spec:
                 sizeLimit: 16Mi
 """
 
+GCP_CLOUD_LB_TLS13_POLICY_TF = """# Plan B [P0.9 / Wave B1.3] — Google Cloud Load Balancer TLS 1.3 + RESTRICTED SSL Policy (Terraform)
+# Epistemic basis: OFFICIAL_POLICY (NSA PP-26-4956 Action 2, CNSA 2.0, Chrome 164 Mar 15 2027 P-256 CA distrust).
+# Enforces TLS 1.3 (`min_tls_version = "TLS_1_3"`, requires hashicorp/google >= 6.x on Global/Regional External Application LB;
+# incompatible with `profile = "CUSTOM"`) paired with `profile = "RESTRICTED"`.
+# NOTE on GCP Certificate Manager API: `google_certificate_manager_certificate_issuance_config.key_algorithm` currently
+# accepts only `"RSA_2048"` or `"ECDSA_P256"`. To deploy Chrome 164-compliant P-384 certificates on GCP LB today, upload
+# CAS/ACME-issued P-384 fullchain certs via `google_certificate_manager_certificate.self_managed`.
+
+resource "google_compute_ssl_policy" "pp26_4956_tls13_restricted" {
+  name            = "socrateai-pp26-4956-tls13-restricted"
+  description     = "NSA PP-26-4956 Action 2 & Chrome 164 interim hardened TLS 1.3 RESTRICTED SSL policy"
+  profile         = "RESTRICTED"
+  min_tls_version = "TLS_1_3"
+}
+
+resource "google_certificate_manager_certificate" "p384_self_managed" {
+  name        = "socrateai-p384-edge-cert"
+  description = "External/CAS-issued ECDSA P-384 certificate chain (Chrome 164 & NSA PP-26-4956 compliant)"
+
+  self_managed {
+    # PLACEHOLDER: Supply paths to your externally issued ECDSA P-384 fullchain & private key via CI secrets/KMS
+    pem_certificate = file("${path.module}/certs/p384-fullchain.pem")
+    pem_private_key = file("${path.module}/certs/p384-leaf.key")
+  }
+}
+
+# Attach SSL policy to your HTTPS target proxy:
+# resource "google_compute_target_https_proxy" "hardened_https" {
+#   name            = "socrateai-hardened-https-proxy"
+#   url_map         = google_compute_url_map.default.id
+#   ssl_policy      = google_compute_ssl_policy.pp26_4956_tls13_restricted.id
+#   certificate_map = "//certificatemanager.googleapis.com/${google_certificate_manager_certificate_map.default.id}"
+# }
+"""
+
+AZURE_APP_GATEWAY_TLS13_POLICY_TF = """# Plan B [P0.10 / Wave B1.3] — Azure Application Gateway v2 & Front Door Hardened TLS Policy (Terraform)
+# Epistemic basis: OFFICIAL_POLICY (NSA PP-26-4956 Action 2, CNSA 2.0, Chrome 164 Mar 15 2027).
+# PROVIDER API CAP DISCLOSURE (hashicorp/azurerm v3/v4):
+# - `azurerm_application_gateway` `ssl_policy`: `CustomV2` caps `min_protocol_version` at `"TLSv1_2"` (requires `cipher_suites`);
+#   Azure's strict AEAD predefined policy is `policy_type = "Predefined"` + `policy_name = "AppGwSslPolicy20220101S"`, which
+#   negotiates TLS 1.3 automatically and restricts TLS 1.2 fallback strictly to ECDHE + AES-GCM suites.
+# - `azurerm_cdn_frontdoor_custom_domain` `tls.minimum_tls_version`: ARM enum caps at `"TLS12"` (auto-negotiates TLS 1.3).
+# - Where strict TLS 1.3-only termination is mandated (NSA PP-26-4956 Action 2), place `runux-crypto-fw` / Envoy / NGINX in front.
+
+variable "azure_resource_group_name" {
+  type    = string
+  default = "rg-socrateai-prod"
+}
+
+# Drop-in `ssl_policy` block for `azurerm_application_gateway` (Standard_v2 / WAF_v2):
+#   ssl_policy {
+#     policy_type = "Predefined"
+#     policy_name = "AppGwSslPolicy20220101S"
+#   }
+
+resource "azurerm_cdn_frontdoor_profile" "hardened_edge" {
+  name                = "afd-socrateai-hardened"
+  resource_group_name = var.azure_resource_group_name
+  sku_name            = "Premium_AzureFrontDoor"
+}
+
+resource "azurerm_cdn_frontdoor_custom_domain" "hardened_domain" {
+  name                     = "afd-domain-hardened"
+  cdn_frontdoor_profile_id = azurerm_cdn_frontdoor_profile.hardened_edge.id
+  # PLACEHOLDER: Replace with your production FQDN
+  host_name = "api.example.com"
+
+  tls {
+    certificate_type    = "ManagedCertificate"
+    minimum_tls_version = "TLS12"
+  }
+}
+"""
+
+KONG_GATEWAY_TLS13_P384_CONF = """# Plan B [P0.11 / Wave B1.3] — Kong API Gateway 3.x TLS 1.3 + P-384 + RFC 10024 Hybrid Drop-In (kong.conf)
+# Epistemic basis: OFFICIAL_POLICY (NSA PP-26-4956 Action 2, RFC 10024, Chrome 164 Mar 15 2027).
+# Uses valid Kong 3.x NGINX directive injection (`nginx_http_ssl_*`) and OpenSSL `Ciphersuites` conf_command for TLS 1.3.
+
+# Client-facing proxy listeners (HTTPS only; disable cleartext HTTP listener on production edge)
+proxy_listen = 0.0.0.0:8443 ssl http2, [::]:8443 ssl http2
+admin_listen = 127.0.0.1:8444 ssl
+
+# Strict TLS 1.3 floor, TLS 1.3 256-bit AEAD Ciphersuites & RFC 10024 PQ/T hybrid + P-384 curves (Kong 3.x NGINX injection)
+ssl_cipher_suite = modern
+nginx_http_ssl_protocols = TLSv1.3
+nginx_http_ssl_conf_command = Ciphersuites TLS_AES_256_GCM_SHA384:TLS_CHACHA20_POLY1305_SHA256
+nginx_http_ssl_ecdh_curve = X25519MLKEM768:SecP384r1MLKEM1024:secp384r1:secp521r1
+nginx_http_ssl_prefer_server_ciphers = on
+nginx_http_ssl_session_tickets = off
+
+# ECDSA P-384 leaf certificate & full intermediate chain (replace with your P-384 PKI paths)
+ssl_cert = /etc/kong/certs/server-p384-fullchain.pem
+ssl_cert_key = /etc/kong/certs/server-p384.key
+admin_ssl_cert = /etc/kong/certs/admin-p384-fullchain.pem
+admin_ssl_cert_key = /etc/kong/certs/admin-p384.key
+
+# Upstream TLS 1.3 & strict certificate chain verification
+lua_ssl_protocols = TLSv1.3
+lua_ssl_trusted_certificate = system
+lua_ssl_verify_depth = 3
+
+# Hardened PostgreSQL control-plane connection (TLS 1.3 + strict certificate verification)
+pg_ssl = on
+pg_ssl_verify = on
+pg_ssl_version = tlsv1_3
+"""
+
+DOTNET_KESTREL_TLS13_P384_CS = """// Plan B [P0.12 / Wave B1.3] — .NET 8/9 ASP.NET Core Kestrel & HttpClient TLS 1.3 + P-384 Hardening
+// Epistemic basis: OFFICIAL_POLICY (NSA PP-26-4956 Action 2, CNSA 2.0, Chrome 164 Mar 15 2027).
+// Enforces SslProtocols.Tls13, Linux-guarded CipherSuitesPolicy (avoids PlatformNotSupportedException on Windows/macOS),
+// full P-384 leaf + intermediate chain loading, optional mTLS, and strict online X.509 revocation checks.
+
+using System;
+using System.Net.Http;
+using System.Net.Security;
+using System.Security.Authentication;
+using System.Security.Cryptography.X509Certificates;
+using Microsoft.AspNetCore.Builder;
+using Microsoft.AspNetCore.Hosting;
+using Microsoft.AspNetCore.Server.Kestrel.Https;
+
+namespace SocrateAI.CryptoShield.PlanB
+{
+    public static class HardenedTls13Bootstrap
+    {
+        public static void ConfigureHardenedKestrel(
+            WebApplicationBuilder builder,
+            string p384FullchainPemPath,
+            string p384KeyPemPath,
+            bool requireMutualTls = false)
+        {
+            var leafCert = X509Certificate2.CreateFromPemFile(p384FullchainPemPath, p384KeyPemPath);
+            var fullChain = new X509Certificate2Collection();
+            fullChain.ImportFromPemFile(p384FullchainPemPath);
+            var certContext = SslStreamCertificateContext.Create(leafCert, fullChain, offline: false);
+
+            builder.WebHost.ConfigureKestrel(serverOptions =>
+            {
+                serverOptions.ConfigureHttpsDefaults(httpsOptions =>
+                {
+                    httpsOptions.SslProtocols = SslProtocols.Tls13;
+                    httpsOptions.CheckCertificateRevocation = true;
+                    // Bind ServerCertificate + full intermediate chain directly so Kestrel startup succeeds on Linux/Docker without dev certs
+                    httpsOptions.ServerCertificate = leafCert;
+                    httpsOptions.ServerCertificateChain = fullChain;
+                    httpsOptions.ClientCertificateMode = requireMutualTls
+                        ? ClientCertificateMode.RequireCertificate
+                        : ClientCertificateMode.NoCertificate;
+                    httpsOptions.OnAuthenticate = (_, sslAuthOptions) =>
+                    {
+                        sslAuthOptions.EnabledSslProtocols = SslProtocols.Tls13;
+                        sslAuthOptions.ServerCertificateContext = certContext;
+                        // CipherSuitesPolicy is supported on Linux (OpenSSL); Windows Schannel enforces suites via OS policy
+                        if (OperatingSystem.IsLinux())
+                        {
+                            sslAuthOptions.CipherSuitesPolicy = new CipherSuitesPolicy(new[]
+                            {
+                                TlsCipherSuite.TLS_AES_256_GCM_SHA384,
+                                TlsCipherSuite.TLS_CHACHA20_POLY1305_SHA256,
+                            });
+                        }
+                    };
+                });
+            });
+        }
+
+        public static SocketsHttpHandler CreateHardenedHttpHandler()
+        {
+            var sslOptions = new SslClientAuthenticationOptions
+            {
+                EnabledSslProtocols = SslProtocols.Tls13,
+                CertificateRevocationCheckMode = X509RevocationMode.Online,
+            };
+            if (OperatingSystem.IsLinux())
+            {
+                sslOptions.CipherSuitesPolicy = new CipherSuitesPolicy(new[]
+                {
+                    TlsCipherSuite.TLS_AES_256_GCM_SHA384,
+                    TlsCipherSuite.TLS_CHACHA20_POLY1305_SHA256,
+                });
+            }
+            return new SocketsHttpHandler
+            {
+                PooledConnectionLifetime = TimeSpan.FromMinutes(10),
+                SslOptions = sslOptions,
+            };
+        }
+    }
+}
+"""
+
 # ---------------------------------------------------------------------------
 # Industry Patch Kit Generator (`patches/industry_plan_b/`)
 # ---------------------------------------------------------------------------
@@ -4112,6 +4305,10 @@ def generate_industry_plan_b_kit(out_dir: Path) -> Dict[str, Any]:
         "b1_webpki_proxies/traefik_p384_tls13.yaml": TRAEFIK_P384_TLS13_YAML,
         "b1_webpki_proxies/aws_alb_tls13_pq_policy.tf": AWS_ALB_TLS13_PQ_POLICY_TF,
         "b1_webpki_proxies/aws_cloudfront_tls13_policy.tf": AWS_CLOUDFRONT_TLS13_POLICY_TF,
+        "b1_webpki_proxies/gcp_cloud_lb_tls13_policy.tf": GCP_CLOUD_LB_TLS13_POLICY_TF,
+        "b1_webpki_proxies/azure_app_gateway_tls13_policy.tf": AZURE_APP_GATEWAY_TLS13_POLICY_TF,
+        "b1_webpki_proxies/kong_gateway_tls13_p384.conf": KONG_GATEWAY_TLS13_P384_CONF,
+        "b1_webpki_proxies/dotnet_kestrel_tls13_p384.cs": DOTNET_KESTREL_TLS13_P384_CS,
         "b1_webpki_proxies/openssl35_rfc10024_hybrid.cnf": OPENSSL35_RFC10024_HYBRID_CNF,
         "b1_webpki_proxies/postgresql_p384_tls13.conf": POSTGRESQL_P384_TLS13_CONF,
         "b1_webpki_proxies/redis_valkey_p384_tls13.conf": REDIS_VALKEY_P384_TLS13_CONF,
@@ -4176,7 +4373,7 @@ def generate_industry_plan_b_kit(out_dir: Path) -> Dict[str, Any]:
         written.append(rel)
 
     manifest = {
-        "kit_version": "2.14.0-planb-wave-b6-cbom-diff-opa-sarif",
+        "kit_version": "2.15.0-planb-wave-b1-cloud-gateways-dotnet",
         "scope": "Plan B General Industry Quick-Win Non-PQC & Hybrid Protection Suite (Workstreams B1-B6)",
         "epistemic_basis": "OFFICIAL_POLICY (Chrome 164 Mar 15 2027, NSA PP-26-4956, NIST IR 8547, RFC 8784, RFC 8725, RFC 10024, EIP-2537, BIP-360 P2MR)",
         "workstreams": {
@@ -4185,6 +4382,10 @@ def generate_industry_plan_b_kit(out_dir: Path) -> Dict[str, Any]:
                 "Kubernetes ingress-nginx ConfigMap + cert-manager",
                 "Traefik v3", "AWS ALB Terraform TLS 1.3 + ACM P-384",
                 "AWS CloudFront Terraform TLSv1.3_2025 + ACM P-384",
+                "GCP Cloud Load Balancer TLS 1.3 RESTRICTED SSL Policy + P-384 CAS",
+                "Azure Application Gateway CustomV2 / Front Door TLS 1.3 Policy",
+                "Kong API Gateway 3.x TLS 1.3 + RFC 10024 Hybrid + P-384",
+                "C# / .NET 8/9 Kestrel & SocketsHttpHandler TLS 1.3 + P-384",
                 "OpenSSL 3.5+ RFC 10024 PQ/T Hybrid System Config",
                 "PostgreSQL 16/17+ TLS 1.3 P-384 + SCRAM-SHA-256",
                 "Redis 7.2+ / Valkey 8+ TLS 1.3 P-384 + mTLS",
@@ -4530,6 +4731,7 @@ _RULE_TO_WORKSTREAM: Dict[str, Tuple[str, str, str]] = {
     "data-tier-tls-or-auth-weak": ("B1", "P0", "Harden PostgreSQL/Redis/Kafka data-tier TLS 1.3 P-384, mTLS, hostname verification & SCRAM-SHA-256 (REX-004 templates)"),
     "oss-runtime-tls-weak": ("B1", "P0", "Harden PHP/MySQL/MongoDB/RabbitMQ/Node.js/Python TLS 1.3 P-384 & peer verification (REX-006 templates)"),
     "enterprise-runtime-tls-weak": ("B1", "P0", "Harden Java/Spring Boot, Go crypto/tls, Rust rustls, Elasticsearch/OpenSearch & Postfix TLS 1.3 + P-384 / RFC 10024 hybrid (Wave B1.2 templates)"),
+    "cloud-gateway-or-dotnet-tls-weak": ("B1", "P0", "Enforce TLS 1.3 + P-384 across GCP Cloud LB (`gcp_cloud_lb_tls13_policy.tf`), Azure AppGw/FrontDoor (`azure_app_gateway_tls13_policy.tf`), Kong Gateway (`kong_gateway_tls13_p384.conf`), and .NET Kestrel/HttpClient (`dotnet_kestrel_tls13_p384.cs`)"),
     "crypto-forbidden-symmetric-cipher": ("B1", "P0", "Eliminate AES-ECB/3DES/RC4 immediately; enforce AES-256-GCM AEAD on TLS 1.3"),
     "ecc-p256-standalone": ("B1", "P0", "Upgrade key exchange to X25519MLKEM768:secp384r1 and leaf/CA certs to P-384"),
     "ecc-binary-or-legacy-curve": ("B1", "P0", "Remove P-192/P-224/K-233/B-233 immediately; migrate to P-384/RFC 10024"),
@@ -4741,6 +4943,9 @@ def _rewrite_config_line_safely(
     is_cloud_vpn_tf: bool = False,
     is_gitconfig_file: bool = False,
     git_section: str = "",
+    is_gcp_ssl_tf: bool = False,
+    is_azure_tls_tf: bool = False,
+    is_kong_file: bool = False,
 ) -> Tuple[str, List[str]]:
     """Apply conservative, directive-anchored Plan B rewrites preserving comments, CRLF, and unrelated flags."""
     if is_go_file or is_rust_file:
@@ -5444,6 +5649,130 @@ def _rewrite_config_line_safely(
             )
             notes.append("Enable Git [http] sslVerify = true (Wave B4.2)")
 
+    # Rule 16 (Wave B1.3): Per-resource-scoped GCP SSL Policy, valid-schema Azure AppGw/FrontDoor/Storage & real Kong 3.x safe dry-run rewrites
+    if is_gcp_ssl_tf:
+        if re.search(r'\bmin_tls_version\s*=\s*"TLS_1_[012]"', updated, re.IGNORECASE):
+            updated = re.sub(
+                r'(\bmin_tls_version\s*=\s*")TLS_1_[012](")',
+                r'\g<1>TLS_1_3\g<2>',
+                updated,
+                count=1,
+                flags=re.IGNORECASE,
+            )
+            notes.append('Upgrade GCP SSL policy min_tls_version to "TLS_1_3" (Wave B1.3)')
+        elif re.search(r'\bprofile\s*=\s*"(?:COMPATIBLE|MODERN)"', updated, re.IGNORECASE):
+            updated = re.sub(
+                r'(\bprofile\s*=\s*")(?:COMPATIBLE|MODERN)(")',
+                r'\g<1>RESTRICTED\g<2>',
+                updated,
+                count=1,
+                flags=re.IGNORECASE,
+            )
+            notes.append('Upgrade GCP SSL policy profile to "RESTRICTED" (Wave B1.3)')
+
+    if is_azure_tls_tf:
+        # Emit ONLY valid hashicorp/azurerm enum values (TLSv1_2, TLS12, TLS1_2, AppGwSslPolicy20220101S)
+        if re.search(r'\bmin_protocol_version\s*=\s*"TLSv1_[01]"', updated, re.IGNORECASE):
+            updated = re.sub(
+                r'(\bmin_protocol_version\s*=\s*")TLSv1_[01](")',
+                r'\g<1>TLSv1_2\g<2>',
+                updated,
+                count=1,
+                flags=re.IGNORECASE,
+            )
+            notes.append('Upgrade Azure AppGw min_protocol_version to valid "TLSv1_2" (Wave B1.3)')
+        elif re.search(r'\bminimum_tls_version\s*=\s*"TLS1[01]"', updated, re.IGNORECASE):
+            updated = re.sub(
+                r'(\bminimum_tls_version\s*=\s*")TLS1[01](")',
+                r'\g<1>TLS12\g<2>',
+                updated,
+                count=1,
+                flags=re.IGNORECASE,
+            )
+            notes.append('Upgrade Azure Front Door minimum_tls_version to valid "TLS12" (Wave B1.3)')
+        elif re.search(r'\bmin_tls_version\s*=\s*"TLS1_[01]"', updated, re.IGNORECASE):
+            updated = re.sub(
+                r'(\bmin_tls_version\s*=\s*")TLS1_[01](")',
+                r'\g<1>TLS1_2\g<2>',
+                updated,
+                count=1,
+                flags=re.IGNORECASE,
+            )
+            notes.append('Upgrade Azure Storage min_tls_version to valid "TLS1_2" (Wave B1.3)')
+        elif re.search(r'\bpolicy_name\s*=\s*"AppGwSslPolicy(?:20150501|20170401S?|20220101)"', updated, re.IGNORECASE):
+            updated = re.sub(
+                r'(\bpolicy_name\s*=\s*")AppGwSslPolicy(?:20150501|20170401S?|20220101)(")',
+                r'\g<1>AppGwSslPolicy20220101S\g<2>',
+                updated,
+                count=1,
+                flags=re.IGNORECASE,
+            )
+            notes.append('Upgrade Azure AppGw predefined policy to "AppGwSslPolicy20220101S" (Wave B1.3)')
+
+    if is_kong_file:
+        if re.match(
+            r"^\s*(?:(?:nginx_(?:http|proxy|admin)_)?ssl_protocols|lua_ssl_protocols)\s*=\s*.+$",
+            updated,
+            re.IGNORECASE,
+        ) and re.search(r"\b(?:SSLv[23]|TLSv1\.[012]|TLSv1(?![.\d]))\b", updated, re.IGNORECASE):
+            updated = re.sub(
+                r"^(\s*(?:(?:nginx_(?:http|proxy|admin)_)?ssl_protocols|lua_ssl_protocols)\s*=\s*)(.+)$",
+                r"\g<1>TLSv1.3",
+                updated,
+                count=1,
+                flags=re.IGNORECASE,
+            )
+            notes.append("Enforce Kong TLSv1.3 only (Wave B1.3)")
+        elif re.match(
+            r"^\s*(?:nginx_(?:http|proxy|admin)_)?ssl_session_tickets\s*=\s*(?:on|true|1|yes)\s*$",
+            updated,
+            re.IGNORECASE,
+        ):
+            updated = re.sub(
+                r"^(\s*(?:nginx_(?:http|proxy|admin)_)?ssl_session_tickets\s*=\s*)(?:on|true|1|yes)(\s*)$",
+                r"\g<1>off\g<2>",
+                updated,
+                count=1,
+                flags=re.IGNORECASE,
+            )
+            notes.append("Disable Kong TLS session tickets (Wave B1.3)")
+        elif re.match(r"^\s*lua_ssl_verify_depth\s*=\s*0\s*$", updated, re.IGNORECASE):
+            updated = re.sub(
+                r"^(\s*lua_ssl_verify_depth\s*=\s*)0(\s*)$",
+                r"\g<1>3\g<2>",
+                updated,
+                count=1,
+                flags=re.IGNORECASE,
+            )
+            notes.append("Enforce Kong lua_ssl_verify_depth = 3 (Wave B1.3)")
+        elif re.match(r"^\s*(?:pg_ssl|pg_ssl_verify)\s*=\s*(?:off|false|0|no)\s*$", updated, re.IGNORECASE):
+            updated = re.sub(
+                r"^(\s*(?:pg_ssl|pg_ssl_verify)\s*=\s*)(?:off|false|0|no)(\s*)$",
+                r"\g<1>on\g<2>",
+                updated,
+                count=1,
+                flags=re.IGNORECASE,
+            )
+            notes.append("Enforce Kong PostgreSQL TLS & verification on (Wave B1.3)")
+        elif re.match(r"^\s*pg_ssl_version\s*=\s*(?:tlsv1(?:_[012])?|any)\s*$", updated, re.IGNORECASE):
+            updated = re.sub(
+                r"^(\s*pg_ssl_version\s*=\s*)(?:tlsv1(?:_[012])?|any)(\s*)$",
+                r"\g<1>tlsv1_3\g<2>",
+                updated,
+                count=1,
+                flags=re.IGNORECASE,
+            )
+            notes.append("Enforce Kong pg_ssl_version = tlsv1_3 (Wave B1.3)")
+        elif re.match(r"^\s*ssl_cipher_suite\s*=\s*(?:old|intermediate)\s*$", updated, re.IGNORECASE):
+            updated = re.sub(
+                r"^(\s*ssl_cipher_suite\s*=\s*)(?:old|intermediate)(\s*)$",
+                r"\g<1>modern\g<2>",
+                updated,
+                count=1,
+                flags=re.IGNORECASE,
+            )
+            notes.append("Upgrade Kong ssl_cipher_suite = modern (Wave B1.3)")
+
     return f"{updated}{trail_ws}{comment}{eol}", notes
 
 
@@ -5453,6 +5782,7 @@ _RULE_TO_STANDARD_FALLBACK: Dict[str, str] = {
     "data-tier-tls-or-auth-weak": "tlsv1.2",
     "oss-runtime-tls-weak": "tlsv1.2",
     "enterprise-runtime-tls-weak": "tlsv1.2",
+    "cloud-gateway-or-dotnet-tls-weak": "tlsv1.2",
     "crypto-forbidden-symmetric-cipher": "aes-256-ecb",
     "ecc-p256-standalone": "p-256",
     "ecc-binary-or-legacy-curve": "p-192",
@@ -5765,6 +6095,7 @@ def generate_industry_remediation_plan(
             )
         )
         hcl_skip_lines: set = set()
+        hcl_res_by_lineno: Dict[int, str] = {}
         if path.suffix.lower() in {".tf", ".hcl"}:
             hcl_parsed = strip_hcl_comments_and_heredocs(orig_lines)
             hcl_active_text = "\n".join(code_h for _ln_h, code_h, _skip_h in hcl_parsed if code_h)
@@ -5774,11 +6105,45 @@ def generate_industry_remediation_plan(
                     hcl_active_text,
                 )
             )
+            cur_hcl_res = ""
+            cur_hcl_depth = 0
+            cur_hcl_seen_open = False
             for ln_h, code_h, skip_h in hcl_parsed:
                 if skip_h or not code_h:
                     hcl_skip_lines.add(ln_h)
+                    continue
+                if not cur_hcl_res:
+                    m_hr = re.search(r'\bresource\s+"([A-Za-z0-9_]+)"\s+"[^"]*"', code_h)
+                    if m_hr:
+                        cur_hcl_res = m_hr.group(1)
+                        cur_hcl_depth = hcl_brace_delta(code_h)
+                        cur_hcl_seen_open = hcl_has_unquoted_open_brace(code_h)
+                        hcl_res_by_lineno[ln_h] = cur_hcl_res
+                        if cur_hcl_seen_open and cur_hcl_depth <= 0:
+                            cur_hcl_res = ""
+                            cur_hcl_seen_open = False
+                else:
+                    hcl_res_by_lineno[ln_h] = cur_hcl_res
+                    if hcl_has_unquoted_open_brace(code_h):
+                        cur_hcl_seen_open = True
+                    cur_hcl_depth += hcl_brace_delta(code_h)
+                    if cur_hcl_seen_open and cur_hcl_depth <= 0:
+                        cur_hcl_res = ""
+                        cur_hcl_seen_open = False
         else:
             is_cloud_vpn_tf = False
+        is_kong_file = (
+            path.suffix.lower() in {".conf", ".cfg"}
+            and (
+                "kong" in pname_l
+                or bool(
+                    re.search(
+                        r"\b(?:nginx_(?:http|proxy|admin)_ssl_|lua_ssl_protocols|lua_ssl_verify_depth|admin_ssl_cert|proxy_listen|pg_ssl_verify|pg_ssl_version)\b",
+                        full_active_rw,
+                    )
+                )
+            )
+        )
         is_gitconfig_file = (
             path.suffix.lower() == ".gitconfig"
             or pname_l in {".gitconfig", "gitconfig"}
@@ -5808,7 +6173,10 @@ def generate_industry_remediation_plan(
                 m_gs = re.match(r"^\s*\[\s*([A-Za-z0-9_-]+)(?:\s+\"[^\"]*\")?\s*\]\s*$", g_code)
                 if m_gs:
                     cur_git_sec = m_gs.group(1).lower()
-            if is_cloud_vpn_tf and (idx + 1) in hcl_skip_lines:
+            line_hcl_res = hcl_res_by_lineno.get(idx + 1, "")
+            line_is_gcp_ssl = line_hcl_res in {"google_compute_ssl_policy", "google_compute_region_ssl_policy"}
+            line_is_azure_tls = line_hcl_res.startswith("azurerm_")
+            if (is_cloud_vpn_tf or path.suffix.lower() in {".tf", ".hcl"}) and (idx + 1) in hcl_skip_lines:
                 new_lines.append(line)
                 continue
             rewritten, line_notes = _rewrite_config_line_safely(
@@ -5833,6 +6201,9 @@ def generate_industry_remediation_plan(
                 is_cloud_vpn_tf=is_cloud_vpn_tf,
                 is_gitconfig_file=is_gitconfig_file,
                 git_section=cur_git_sec,
+                is_gcp_ssl_tf=line_is_gcp_ssl,
+                is_azure_tls_tf=line_is_azure_tls,
+                is_kong_file=is_kong_file,
             )
             new_lines.append(rewritten)
             for n in line_notes:

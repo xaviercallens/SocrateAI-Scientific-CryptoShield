@@ -163,13 +163,13 @@ CONFIG_AUDIT_RULES: Sequence[Tuple[str, str, str, str, str, str]] = (
 
 SCANNABLE_EXTENSIONS = {
     ".py", ".go", ".ts", ".tsx", ".js", ".jsx", ".mjs", ".cjs", ".php",
-    ".rs", ".sol", ".java", ".kt", ".kts", ".c", ".cpp", ".h",
+    ".rs", ".sol", ".java", ".kt", ".kts", ".cs", ".c", ".cpp", ".h",
     ".conf", ".cnf", ".cf", ".cfg", ".ini", ".ovpn", ".gitconfig", ".desc", ".rego", ".yaml", ".yml", ".json", ".toml", ".tf", ".hcl", ".nginx",
     ".env", ".sh", ".txt", ".properties", ".xml", ".pem", ".key", ".crt",
 }
 
 SCANNABLE_BASENAMES = {
-    "sshd_config", "ssh_config", "Dockerfile", "swanctl.conf", "openssl.cnf",
+    "sshd_config", "ssh_config", "Dockerfile", "swanctl.conf", "openssl.cnf", "kong.conf",
     "Makefile", "GNUmakefile", ".env", ".env.local", ".env.production",
     ".gitconfig", "gitconfig", "gpg.conf", "gpg-agent.conf", ".gitlab-ci.yml",
 }
@@ -1394,6 +1394,7 @@ def _scan_c_style_lines(
     mask_strings: bool = False,
     is_go: bool = False,
     is_rust: bool = False,
+    is_csharp: bool = False,
 ) -> Tuple[List[str], List[List[Tuple[int, int]]]]:
     """Strip `/* ... */` and `//` comments across lines (and optionally mask string literals) while tracking exact code spans."""
     out_lines: List[str] = []
@@ -1401,6 +1402,8 @@ def _scan_c_style_lines(
     in_block_comment = False
     in_go_raw_str = False
     in_rust_raw_hashes: Optional[int] = None
+    in_cs_verbatim = False
+    in_cs_raw_quotes: Optional[int] = None
 
     for line in lines:
         n = len(line)
@@ -1432,6 +1435,34 @@ def _scan_c_style_lines(
                     buf[i] = " "
                 if ch == "`":
                     in_go_raw_str = False
+                i += 1
+                continue
+            if in_cs_verbatim:
+                if mask_strings:
+                    buf[i] = " "
+                if ch == '"':
+                    if i + 1 < n and line[i + 1] == '"':
+                        if mask_strings:
+                            buf[i + 1] = " "
+                        i += 2
+                        continue
+                    in_cs_verbatim = False
+                i += 1
+                continue
+            if in_cs_raw_quotes is not None:
+                if mask_strings:
+                    buf[i] = " "
+                if ch == '"':
+                    q_cnt = 1
+                    while q_cnt < in_cs_raw_quotes and i + q_cnt < n and line[i + q_cnt] == '"':
+                        q_cnt += 1
+                    if q_cnt == in_cs_raw_quotes:
+                        if mask_strings:
+                            for k in range(1, q_cnt):
+                                buf[i + k] = " "
+                        in_cs_raw_quotes = None
+                        i += q_cnt
+                        continue
                 i += 1
                 continue
             if in_rust_raw_hashes is not None:
@@ -1473,6 +1504,37 @@ def _scan_c_style_lines(
                 in_go_raw_str = True
                 i += 1
                 continue
+
+            # Check C# verbatim string (@"...", $@"...", @$"...") and C# 11 raw string ($*"""...""")
+            if is_csharp:
+                if (
+                    (ch == "@" and i + 1 < n and line[i + 1] == '"')
+                    or (ch == "$" and i + 2 < n and line[i + 1] == "@" and line[i + 2] == '"')
+                    or (ch == "@" and i + 2 < n and line[i + 1] == "$" and line[i + 2] == '"')
+                ):
+                    q_pos = i + 1 if (ch == "@" and line[i + 1] == '"') else i + 2
+                    _close_span(i)
+                    if mask_strings:
+                        for k in range(i, q_pos + 1):
+                            buf[k] = " "
+                    in_cs_verbatim = True
+                    i = q_pos + 1
+                    continue
+                if ch in ('$', '"'):
+                    j = i
+                    while j < n and line[j] == "$":
+                        j += 1
+                    q_start = j
+                    while j < n and line[j] == '"':
+                        j += 1
+                    if j - q_start >= 3:
+                        _close_span(i)
+                        if mask_strings:
+                            for k in range(i, j):
+                                buf[k] = " "
+                        in_cs_raw_quotes = j - q_start
+                        i = j
+                        continue
 
             # Check Rust raw string r#"..."# / br#"..."# / cr#"..."#
             if is_rust and (
@@ -1695,6 +1757,51 @@ def iter_yaml_key_path_events(active_lines: Sequence[Tuple[int, str]]) -> List[T
         _emit_flow_value(lineno, base_path, val)
 
     return events
+
+
+def hcl_brace_delta(code_line: str) -> int:
+    """Return net `{` minus `}` count on an HCL code line, ignoring braces inside double-quoted strings."""
+    delta = 0
+    in_str = False
+    escaped = False
+    for ch in code_line:
+        if escaped:
+            escaped = False
+            continue
+        if in_str:
+            if ch == "\\":
+                escaped = True
+            elif ch == '"':
+                in_str = False
+            continue
+        if ch == '"':
+            in_str = True
+        elif ch == "{":
+            delta += 1
+        elif ch == "}":
+            delta -= 1
+    return delta
+
+
+def hcl_has_unquoted_open_brace(code_line: str) -> bool:
+    """Return True if an HCL code line contains at least one `{` outside double-quoted strings."""
+    in_str = False
+    escaped = False
+    for ch in code_line:
+        if escaped:
+            escaped = False
+            continue
+        if in_str:
+            if ch == "\\":
+                escaped = True
+            elif ch == '"':
+                in_str = False
+            continue
+        if ch == '"':
+            in_str = True
+        elif ch == "{":
+            return True
+    return False
 
 
 def strip_hcl_comments_and_heredocs(raw_lines: Sequence[str]) -> List[Tuple[int, str, bool]]:
@@ -1985,7 +2092,7 @@ def audit_config_directory(target_dir: Path, ignore_dirs: Optional[Sequence[str]
         public_pem_body_lines = _find_closed_public_pem_body_lines(all_lines)
         active_lines: List[Tuple[int, str]] = []
         file_ext_l = path.suffix.lower()
-        is_c_style_code = file_ext_l in {".go", ".rs", ".java", ".kt", ".kts"}
+        is_c_style_code = file_ext_l in {".go", ".rs", ".java", ".kt", ".kts", ".cs"}
         c_comment_stripped_lines: Optional[List[str]] = None
         c_string_masked_lines: Optional[List[str]] = None
         if is_c_style_code:
@@ -1994,12 +2101,14 @@ def audit_config_directory(target_dir: Path, ignore_dirs: Optional[Sequence[str]
                 mask_strings=False,
                 is_go=(file_ext_l == ".go"),
                 is_rust=(file_ext_l == ".rs"),
+                is_csharp=(file_ext_l == ".cs"),
             )
             c_string_masked_lines, _ = _scan_c_style_lines(
                 all_lines,
                 mask_strings=True,
                 is_go=(file_ext_l == ".go"),
                 is_rust=(file_ext_l == ".rs"),
+                is_csharp=(file_ext_l == ".cs"),
             )
 
         # Also detect multiline-wrapped headerless Base64 ASN.1 private keys & multiline BIP-39 JSON/YAML arrays
@@ -5406,6 +5515,405 @@ def audit_config_directory(target_dir: Path, ignore_dirs: Optional[Sequence[str]
                                     summary="Kubernetes CryptoShield/CBOM audit workload omits `securityContext` (fails Restricted PSS).",
                                     remediation="Define explicit pod and container `securityContext` (`k8s_cronjob_cbom_fleet_audit.yaml`).",
                                     matched_token="k8s-cbom-audit-privileged",
+                                )
+                            )
+
+                # Plan B Wave B1.3: Multi-Cloud Edge Gateways (GCP SSL Policy, Azure AppGw/FrontDoor/Storage/DB),
+                # Kong API Gateway 3.x (conf/env/declarative YAML), and C# / .NET Kestrel & HttpClient TLS 1.3 Audits
+                if ext_lower in {".tf", ".hcl"}:
+                    hcl_b13_lines = [
+                        (ln_h, code_h)
+                        for ln_h, code_h, in_hd in strip_hcl_comments_and_heredocs(all_lines)
+                        if not in_hd and code_h.strip()
+                    ]
+                    # Per-resource string-aware HCL block tracking (prevents cross-resource bleed, quoted-brace & next-line `{` bugs!)
+                    active_res_type = ""
+                    res_brace_depth = 0
+                    res_seen_open_brace = False
+                    res_start_ln = 1
+                    gcp_has_min_tls = False
+                    gcp_has_profile = False
+                    az_storage_has_min_tls = False
+                    az_fd_has_tls_block = False
+                    az_fd_has_min_tls = False
+
+                    _AZURE_TLS_RESOURCES = {
+                        "azurerm_application_gateway",
+                        "azurerm_cdn_frontdoor_custom_domain",
+                        "azurerm_storage_account",
+                        "azurerm_linux_web_app",
+                        "azurerm_windows_web_app",
+                        "azurerm_app_service",
+                        "azurerm_api_management",
+                        "azurerm_postgresql_flexible_server",
+                        "azurerm_mysql_flexible_server",
+                        "azurerm_mssql_server",
+                        "azurerm_redis_cache",
+                    }
+                    _GCP_SSL_RESOURCES = {"google_compute_ssl_policy", "google_compute_region_ssl_policy"}
+
+                    def _flush_closed_hcl_resource() -> None:
+                        if active_res_type in _GCP_SSL_RESOURCES:
+                            if not gcp_has_min_tls:
+                                findings.append(
+                                    AuditFinding(
+                                        rule_id="cloud-gateway-or-dotnet-tls-weak",
+                                        severity="HIGH",
+                                        standard="NSA PP-26-4956 Action 2 / GCP Cloud LB (Plan B Wave B1.3)",
+                                        location=f"{rel}:{res_start_ln}",
+                                        summary=f"GCP `{active_res_type}` omits `min_tls_version` (GCP defaults to TLS 1.0).",
+                                        remediation='Explicitly set `min_tls_version = "TLS_1_3"` and `profile = "RESTRICTED"` (`gcp_cloud_lb_tls13_policy.tf`).',
+                                        matched_token="gcp-ssl-policy-legacy-tls",
+                                    )
+                                )
+                            if not gcp_has_profile:
+                                findings.append(
+                                    AuditFinding(
+                                        rule_id="cloud-gateway-or-dotnet-tls-weak",
+                                        severity="HIGH",
+                                        standard="NSA PP-26-4956 Action 2 / GCP Cloud LB (Plan B Wave B1.3)",
+                                        location=f"{rel}:{res_start_ln}",
+                                        summary=f"GCP `{active_res_type}` omits `profile` (GCP defaults to permissive `COMPATIBLE`).",
+                                        remediation='Explicitly set `profile = "RESTRICTED"` with `min_tls_version = "TLS_1_3"` (`gcp_cloud_lb_tls13_policy.tf`).',
+                                        matched_token="gcp-ssl-policy-weak-profile",
+                                    )
+                                )
+                        elif active_res_type == "azurerm_storage_account" and not az_storage_has_min_tls:
+                            findings.append(
+                                AuditFinding(
+                                    rule_id="cloud-gateway-or-dotnet-tls-weak",
+                                    severity="HIGH",
+                                    standard="NSA PP-26-4956 Action 2 / Azure Storage (Plan B Wave B1.3)",
+                                    location=f"{rel}:{res_start_ln}",
+                                    summary="Azure `azurerm_storage_account` omits `min_tls_version` (defaults to legacy TLS 1.0 in older providers).",
+                                    remediation='Explicitly set `min_tls_version = "TLS1_2"` (AzureRM maximum) (`azure_app_gateway_tls13_policy.tf`).',
+                                    matched_token="azure-tls-policy-legacy",
+                                )
+                            )
+                        elif active_res_type == "azurerm_cdn_frontdoor_custom_domain" and az_fd_has_tls_block and not az_fd_has_min_tls:
+                            findings.append(
+                                AuditFinding(
+                                    rule_id="cloud-gateway-or-dotnet-tls-weak",
+                                    severity="HIGH",
+                                    standard="NSA PP-26-4956 Action 2 / Azure Front Door (Plan B Wave B1.3)",
+                                    location=f"{rel}:{res_start_ln}",
+                                    summary="Azure `azurerm_cdn_frontdoor_custom_domain` `tls` block omits `minimum_tls_version`.",
+                                    remediation='Explicitly set `minimum_tls_version = "TLS12"` (AzureRM ARM max; auto-negotiates TLS 1.3) (`azure_app_gateway_tls13_policy.tf`).',
+                                    matched_token="azure-tls-policy-legacy",
+                                )
+                            )
+
+                    for ln_h, code_h in hcl_b13_lines:
+                        if not active_res_type:
+                            m_res = re.search(r'\bresource\s+"([A-Za-z0-9_]+)"\s+"[^"]*"', code_h)
+                            if m_res and (m_res.group(1) in _GCP_SSL_RESOURCES or m_res.group(1) in _AZURE_TLS_RESOURCES):
+                                active_res_type = m_res.group(1)
+                                res_brace_depth = hcl_brace_delta(code_h)
+                                res_seen_open_brace = hcl_has_unquoted_open_brace(code_h)
+                                res_start_ln = ln_h
+                                gcp_has_min_tls = False
+                                gcp_has_profile = False
+                                az_storage_has_min_tls = False
+                                az_fd_has_tls_block = False
+                                az_fd_has_min_tls = False
+                            else:
+                                continue
+                        else:
+                            if hcl_has_unquoted_open_brace(code_h):
+                                res_seen_open_brace = True
+                            res_brace_depth += hcl_brace_delta(code_h)
+
+                        if active_res_type in _GCP_SSL_RESOURCES:
+                            m_gtls = re.search(r'\bmin_tls_version\s*=\s*"([^"]+)"', code_h, re.IGNORECASE)
+                            if m_gtls:
+                                gcp_has_min_tls = True
+                                gv = m_gtls.group(1).strip().upper()
+                                if gv in {"TLS_1_0", "TLS_1_1", "TLS_1_2"}:
+                                    findings.append(
+                                        AuditFinding(
+                                            rule_id="cloud-gateway-or-dotnet-tls-weak",
+                                            severity="HIGH",
+                                            standard="NSA PP-26-4956 Action 2 / GCP Cloud LB (Plan B Wave B1.3)",
+                                            location=f"{rel}:{ln_h}",
+                                            summary=f"GCP `{active_res_type}` permits legacy `{gv}` (NSA PP-26-4956 mandates TLS 1.3).",
+                                            remediation='Set `min_tls_version = "TLS_1_3"` and `profile = "RESTRICTED"` (`gcp_cloud_lb_tls13_policy.tf`).',
+                                            matched_token="gcp-ssl-policy-legacy-tls",
+                                        )
+                                    )
+                            m_gprof = re.search(r'\bprofile\s*=\s*"([^"]+)"', code_h, re.IGNORECASE)
+                            if m_gprof:
+                                gcp_has_profile = True
+                                if m_gprof.group(1).strip().upper() in {"COMPATIBLE", "MODERN"}:
+                                    findings.append(
+                                        AuditFinding(
+                                            rule_id="cloud-gateway-or-dotnet-tls-weak",
+                                            severity="HIGH",
+                                            standard="NSA PP-26-4956 Action 2 / GCP Cloud LB (Plan B Wave B1.3)",
+                                            location=f"{rel}:{ln_h}",
+                                            summary=f"GCP `{active_res_type}` uses permissive profile `{m_gprof.group(1)}` instead of `RESTRICTED`.",
+                                            remediation='Set `profile = "RESTRICTED"` with `min_tls_version = "TLS_1_3"` (`gcp_cloud_lb_tls13_policy.tf`).',
+                                            matched_token="gcp-ssl-policy-weak-profile",
+                                        )
+                                    )
+                            if re.search(r'(?:TLS_RSA_WITH_|_CBC_|3DES|\bRC4\b)', code_h, re.IGNORECASE):
+                                findings.append(
+                                    AuditFinding(
+                                        rule_id="cloud-gateway-or-dotnet-tls-weak",
+                                        severity="HIGH",
+                                        standard="NSA PP-26-4956 Action 2 / GCP Custom SSL Features (Plan B Wave B1.3)",
+                                        location=f"{rel}:{ln_h}",
+                                        summary=f"GCP `{active_res_type}` enables weak RSA/CBC/3DES/RC4 cipher in `custom_features`.",
+                                        remediation='Remove weak `custom_features` and enforce `profile = "RESTRICTED"` with `min_tls_version = "TLS_1_3"` (`gcp_cloud_lb_tls13_policy.tf`).',
+                                        matched_token="gcp-ssl-policy-weak-profile",
+                                    )
+                                )
+                        elif active_res_type in _AZURE_TLS_RESOURCES:
+                            if active_res_type == "azurerm_cdn_frontdoor_custom_domain" and re.search(r"\btls\s*\{", code_h):
+                                az_fd_has_tls_block = True
+                            m_az_mp = re.search(
+                                r'\b(min_protocol_version|min_tls_version|minimum_tls_version)\s*=\s*"([^"]+)"',
+                                code_h,
+                                re.IGNORECASE,
+                            )
+                            if m_az_mp:
+                                k_az = m_az_mp.group(1).lower()
+                                av = m_az_mp.group(2).strip().upper()
+                                if active_res_type == "azurerm_storage_account" and k_az == "min_tls_version":
+                                    az_storage_has_min_tls = True
+                                if active_res_type == "azurerm_cdn_frontdoor_custom_domain" and k_az == "minimum_tls_version":
+                                    az_fd_has_min_tls = True
+                                # Always flag TLS 1.0 / 1.1 across all Azure resources; flag TLS 1.2 on DB/cache/AppGw Custom where upgrade is needed
+                                is_legacy_10_11 = av in {"TLSV1_0", "TLSV1_1", "TLS1_0", "TLS1_1", "TLS10", "TLS11", "1.0", "1.1"}
+                                is_db_or_cache_12 = (
+                                    active_res_type in {"azurerm_postgresql_flexible_server", "azurerm_mysql_flexible_server", "azurerm_mssql_server", "azurerm_redis_cache"}
+                                    and av in {"1.2", "TLS1_2", "TLSV1_2"}
+                                )
+                                if is_legacy_10_11 or is_db_or_cache_12:
+                                    findings.append(
+                                        AuditFinding(
+                                            rule_id="cloud-gateway-or-dotnet-tls-weak",
+                                            severity="HIGH",
+                                            standard="NSA PP-26-4956 Action 2 / Azure Gateway, Storage & DB (Plan B Wave B1.3)",
+                                            location=f"{rel}:{ln_h}",
+                                            summary=f"Azure `{active_res_type}` permits legacy TLS floor `{m_az_mp.group(2)}`.",
+                                            remediation='Upgrade Azure TLS floor (`AppGwSslPolicy20220101S` / `TLS12` ARM max + TLS 1.3-only edge fronting) (`azure_app_gateway_tls13_policy.tf`).',
+                                            matched_token="azure-tls-policy-legacy",
+                                        )
+                                    )
+                            m_az_pol = re.search(
+                                r'\bpolicy_name\s*=\s*"(AppGwSslPolicy(?:20150501|20170401S?|20220101))"(?!S)',
+                                code_h,
+                                re.IGNORECASE,
+                            )
+                            if m_az_pol:
+                                findings.append(
+                                    AuditFinding(
+                                        rule_id="cloud-gateway-or-dotnet-tls-weak",
+                                        severity="HIGH",
+                                        standard="NSA PP-26-4956 Action 2 / Azure App Gateway (Plan B Wave B1.3)",
+                                        location=f"{rel}:{ln_h}",
+                                        summary=f"Azure App Gateway uses deprecated/CBC predefined SSL policy `{m_az_pol.group(1)}`.",
+                                        remediation='Upgrade to `policy_type = "Predefined"` with `policy_name = "AppGwSslPolicy20220101S"` (`azure_app_gateway_tls13_policy.tf`).',
+                                        matched_token="azure-tls-policy-legacy",
+                                    )
+                                )
+                            if re.search(r'(?:TLS_RSA_WITH_|_CBC_|3DES|\bRC4\b)', code_h, re.IGNORECASE):
+                                findings.append(
+                                    AuditFinding(
+                                        rule_id="cloud-gateway-or-dotnet-tls-weak",
+                                        severity="HIGH",
+                                        standard="NSA PP-26-4956 Action 2 / Azure App Gateway Ciphers (Plan B Wave B1.3)",
+                                        location=f"{rel}:{ln_h}",
+                                        summary=f"Azure `{active_res_type}` enables weak RSA/CBC/3DES/RC4 cipher suite.",
+                                        remediation='Use `policy_name = "AppGwSslPolicy20220101S"` or strict AEAD-only suites (`azure_app_gateway_tls13_policy.tf`).',
+                                        matched_token="azure-tls-policy-legacy",
+                                    )
+                                )
+
+                        if res_seen_open_brace and res_brace_depth <= 0:
+                            _flush_closed_hcl_resource()
+                            active_res_type = ""
+                            res_seen_open_brace = False
+
+                # 3. Kong API Gateway 3.x TLS 1.3 / Session Tickets / DB & Upstream SSL Verification (conf, env, declarative YAML)
+                if ext_lower in {".conf", ".cfg", ".env", ".yaml", ".yml"} or path.name.lower() == "kong.conf":
+                    has_kong_ctx = (
+                        "kong" in str(rel).lower()
+                        or bool(
+                            re.search(
+                                r"\b(?:KONG_SSL_|KONG_NGINX_|KONG_LUA_SSL_|KONG_PG_SSL|nginx_(?:http|proxy|admin)_ssl_|lua_ssl_protocols|lua_ssl_verify_depth|admin_ssl_cert|proxy_listen|pg_ssl_verify|pg_ssl_version)\b",
+                                full_active,
+                            )
+                        )
+                        or (
+                            ext_lower in {".yaml", ".yml"}
+                            and bool(re.search(r"(?:^|\n)\s*_format_version\s*:", full_active))
+                            and bool(re.search(r"(?:^|\n)\s*(?:services|upstreams|routes)\s*:", full_active))
+                        )
+                    )
+                    if has_kong_ctx:
+                        for lineno, act in active_lines:
+                            m_kproto = re.search(
+                                r"(?<![A-Za-z0-9_])(?:KONG_(?:NGINX_(?:HTTP|PROXY|ADMIN)_)?SSL_PROTOCOLS|KONG_LUA_SSL_PROTOCOLS|"
+                                r"(?:nginx_(?:http|proxy|admin)_)?ssl_protocols|lua_ssl_protocols)\s*[:=]\s*['\"]?([^'\"#;]+)",
+                                act,
+                                re.IGNORECASE,
+                            )
+                            if m_kproto and re.search(r"\b(?:SSLv[23]|TLSv1\.[012]|TLSv1(?![.\d]))\b", m_kproto.group(1), re.IGNORECASE):
+                                findings.append(
+                                    AuditFinding(
+                                        rule_id="cloud-gateway-or-dotnet-tls-weak",
+                                        severity="HIGH",
+                                        standard="NSA PP-26-4956 Action 2 / Kong Gateway (Plan B Wave B1.3)",
+                                        location=f"{rel}:{lineno}",
+                                        summary="Kong Gateway TLS directive permits legacy SSL/TLS < 1.3 protocol.",
+                                        remediation="Enforce `nginx_http_ssl_protocols = TLSv1.3` and `lua_ssl_protocols = TLSv1.3` (`kong_gateway_tls13_p384.conf`).",
+                                        matched_token="kong-tls-legacy-protocol",
+                                    )
+                                )
+                            if re.search(
+                                r"(?<![A-Za-z0-9_])(?:KONG_PG_SSL_VERSION|pg_ssl_version)\s*[:=]\s*['\"]?(?:tlsv1(?:_[012])?|any)['\"]?\b",
+                                act,
+                                re.IGNORECASE,
+                            ):
+                                findings.append(
+                                    AuditFinding(
+                                        rule_id="cloud-gateway-or-dotnet-tls-weak",
+                                        severity="HIGH",
+                                        standard="NSA PP-26-4956 Action 2 / Kong DB TLS (Plan B Wave B1.3)",
+                                        location=f"{rel}:{lineno}",
+                                        summary="Kong PostgreSQL TLS (`pg_ssl_version`) permits legacy TLS < 1.3.",
+                                        remediation="Set `pg_ssl_version = tlsv1_3` (`kong_gateway_tls13_p384.conf`).",
+                                        matched_token="kong-tls-legacy-protocol",
+                                    )
+                                )
+                            if re.search(
+                                r"(?<![A-Za-z0-9_])(?:KONG_SSL_CIPHER_SUITE|ssl_cipher_suite)\s*[:=]\s*['\"]?(?:old|intermediate)['\"]?\b",
+                                act,
+                                re.IGNORECASE,
+                            ):
+                                findings.append(
+                                    AuditFinding(
+                                        rule_id="cloud-gateway-or-dotnet-tls-weak",
+                                        severity="HIGH",
+                                        standard="NSA PP-26-4956 Action 2 / Kong Cipher Suite (Plan B Wave B1.3)",
+                                        location=f"{rel}:{lineno}",
+                                        summary="Kong Gateway uses legacy `ssl_cipher_suite` (`old`/`intermediate`).",
+                                        remediation="Set `ssl_cipher_suite = modern` with `nginx_http_ssl_protocols = TLSv1.3` (`kong_gateway_tls13_p384.conf`).",
+                                        matched_token="kong-tls-legacy-protocol",
+                                    )
+                                )
+                            if re.search(
+                                r"(?<![A-Za-z0-9_])(?:KONG_(?:NGINX_(?:HTTP|PROXY|ADMIN)_)?SSL_SESSION_TICKETS|(?:nginx_(?:http|proxy|admin)_)?ssl_session_tickets)\s*[:=]\s*['\"]?(?:on|true|1|yes)['\"]?\b",
+                                act,
+                                re.IGNORECASE,
+                            ):
+                                findings.append(
+                                    AuditFinding(
+                                        rule_id="cloud-gateway-or-dotnet-tls-weak",
+                                        severity="MEDIUM",
+                                        standard="NSA PP-26-4956 / Kong Gateway PFS (Plan B Wave B1.3)",
+                                        location=f"{rel}:{lineno}",
+                                        summary="Kong Gateway enables TLS session tickets (`nginx_http_ssl_session_tickets = on`), weakening forward secrecy.",
+                                        remediation="Set `nginx_http_ssl_session_tickets = off` (`kong_gateway_tls13_p384.conf`).",
+                                        matched_token="kong-tls-session-tickets-on",
+                                    )
+                                )
+                            if re.search(
+                                r"(?<![A-Za-z0-9_])(?:KONG_LUA_SSL_VERIFY_DEPTH|lua_ssl_verify_depth|tls_verify_depth)\s*[:=]\s*['\"]?0['\"]?(?!\d)"
+                                r"|(?<![A-Za-z0-9_])(?:KONG_PG_SSL_VERIFY|KONG_PG_SSL|pg_ssl_verify|pg_ssl|ssl_verify|tls_verify)\s*[:=]\s*['\"]?(?:off|false|0|no)['\"]?\b",
+                                act,
+                                re.IGNORECASE,
+                            ):
+                                findings.append(
+                                    AuditFinding(
+                                        rule_id="cloud-gateway-or-dotnet-tls-weak",
+                                        severity="CRITICAL",
+                                        standard="NSA PP-26-4956 / Kong Upstream & DB TLS Verification (Plan B Wave B1.3)",
+                                        location=f"{rel}:{lineno}",
+                                        summary="Kong Gateway disables TLS encryption or X.509 certificate verification (`tls_verify: false`, `lua_ssl_verify_depth = 0`, `pg_ssl = off`, or `pg_ssl_verify = off`).",
+                                        remediation="Enforce `lua_ssl_verify_depth = 3`, `tls_verify: true`, `pg_ssl = on`, and `pg_ssl_verify = on` (`kong_gateway_tls13_p384.conf`).",
+                                        matched_token="kong-tls-verify-disabled",
+                                    )
+                                )
+
+                # 4. C# / .NET Kestrel & HttpClient TLS 1.3 + Multi-Line Callback & Revocation Audits
+                if ext_lower == ".cs" and c_string_masked_lines is not None:
+                    cs_joined = "\n".join(c_string_masked_lines)
+                    cs_cb_flagged_lines: set[int] = set()
+                    # Multi-line callback bypasses: `=`/`+=`, optional `new RemoteCertificateValidationCallback(...)` / `Func<...>`,
+                    # lambda `=> true`, block lambda `=> { return true; }`, `delegate (...) { return true; }`, and `new SslStream(..., (...) => true)`
+                    _CS_UNCOND_TRUE_BODY = (
+                        r"(?:\([^;{}]*\)\s*=>\s*(?:true\b|\{\s*return\s+true\s*;\s*\})"
+                        r"|delegate\b[^{;]*\{\s*return\s+true\s*;\s*\})"
+                    )
+                    _CS_CB_BYPASS_RE = re.compile(
+                        r"(?:"
+                        r"\b(?:ServerCertificateCustomValidationCallback|ServerCertificateValidationCallback|RemoteCertificateValidationCallback|ClientCertificateValidation)\s*\+?=\s*"
+                        r"(?:(?:HttpClientHandler\.)?DangerousAcceptAnyServerCertificateValidator\b"
+                        rf"|(?:new\s+(?:RemoteCertificateValidationCallback|Func<[^>]+>)\s*\(\s*)?{_CS_UNCOND_TRUE_BODY})"
+                        rf"|\bnew\s+SslStream\s*\([^;{{}}]*,\s*(?:new\s+RemoteCertificateValidationCallback\s*\(\s*)?{_CS_UNCOND_TRUE_BODY}"
+                        r")",
+                        re.DOTALL,
+                    )
+                    for m_cb in _CS_CB_BYPASS_RE.finditer(cs_joined):
+                        cb_ln = cs_joined.count("\n", 0, m_cb.start()) + 1
+                        cs_cb_flagged_lines.add(cb_ln)
+                        findings.append(
+                            AuditFinding(
+                                rule_id="cloud-gateway-or-dotnet-tls-weak",
+                                severity="CRITICAL",
+                                standard="CWE-295 / NSA PP-26-4956 / .NET TLS (Plan B Wave B1.3)",
+                                location=f"{rel}:{cb_ln}",
+                                summary=".NET TLS client/server unconditionally bypasses X.509 certificate validation (`DangerousAcceptAnyServerCertificateValidator` or `=> true` / `return true` callback).",
+                                remediation="Remove certificate validation bypasses and enforce strict TLS 1.3 + revocation checks (`dotnet_kestrel_tls13_p384.cs`).",
+                                matched_token="dotnet-tls-verify-disabled",
+                            )
+                        )
+                    for lineno, cs_line in enumerate(c_string_masked_lines, start=1):
+                        if not cs_line.strip():
+                            continue
+                        if lineno not in cs_cb_flagged_lines and re.search(r"\bDangerousAcceptAnyServerCertificateValidator\b", cs_line):
+                            findings.append(
+                                AuditFinding(
+                                    rule_id="cloud-gateway-or-dotnet-tls-weak",
+                                    severity="CRITICAL",
+                                    standard="CWE-295 / NSA PP-26-4956 / .NET TLS (Plan B Wave B1.3)",
+                                    location=f"{rel}:{lineno}",
+                                    summary=".NET TLS handler references `DangerousAcceptAnyServerCertificateValidator`.",
+                                    remediation="Remove certificate validation bypasses and enforce strict TLS 1.3 (`dotnet_kestrel_tls13_p384.cs`).",
+                                    matched_token="dotnet-tls-verify-disabled",
+                                )
+                            )
+                        if re.search(
+                            r"\b(?:CheckCertificateRevocationList|CheckCertificateRevocation)\s*=\s*false\b"
+                            r"|\bX509RevocationMode\.NoCheck\b",
+                            cs_line,
+                        ):
+                            findings.append(
+                                AuditFinding(
+                                    rule_id="cloud-gateway-or-dotnet-tls-weak",
+                                    severity="HIGH",
+                                    standard="NSA PP-26-4956 / .NET TLS Revocation (Plan B Wave B1.3)",
+                                    location=f"{rel}:{lineno}",
+                                    summary=".NET TLS handler disables X.509 certificate revocation checking (`CheckCertificateRevocation* = false` or `X509RevocationMode.NoCheck`).",
+                                    remediation="Set `CheckCertificateRevocation = true` and `CertificateRevocationCheckMode = X509RevocationMode.Online` (`dotnet_kestrel_tls13_p384.cs`).",
+                                    matched_token="dotnet-tls-revocation-disabled",
+                                )
+                            )
+                        if re.search(
+                            r"\b(?:SslProtocols\.(?:Tls12|Tls11|Tls|Ssl3|Ssl2|Default|None)|SecurityProtocolType\.(?:Tls12|Tls11|Tls|Ssl3|SystemDefault))\b",
+                            cs_line,
+                        ):
+                            findings.append(
+                                AuditFinding(
+                                    rule_id="cloud-gateway-or-dotnet-tls-weak",
+                                    severity="HIGH",
+                                    standard="NSA PP-26-4956 Action 2 / .NET Kestrel & HttpClient (Plan B Wave B1.3)",
+                                    location=f"{rel}:{lineno}",
+                                    summary=".NET Kestrel/HttpClient permits legacy TLS < 1.3 (`SslProtocols.Tls12`/older or `SecurityProtocolType`).",
+                                    remediation="Pin `SslProtocols.Tls13` and 256-bit AEAD suites (`dotnet_kestrel_tls13_p384.cs`).",
+                                    matched_token="dotnet-tls-legacy-protocol",
                                 )
                             )
 
