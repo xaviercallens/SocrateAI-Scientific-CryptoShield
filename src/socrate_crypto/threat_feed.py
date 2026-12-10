@@ -93,18 +93,31 @@ def _assert_no_lone_surrogates(obj: Any) -> None:
             _assert_no_lone_surrogates(v)
 
 
+def _reject_duplicate_json_keys(pairs: List[Tuple[str, Any]]) -> Dict[str, Any]:
+    out: Dict[str, Any] = {}
+    for k, v in pairs:
+        if k in out:
+            raise ValueError(f"Duplicate JSON object key not allowed: {k!r}")
+        out[k] = v
+    return out
+
+
 def strict_json_loads(raw_text: str) -> Any:
-    """Parse strict RFC 8259 JSON (rejecting NaN/Infinity and lone UTF-16 surrogates)."""
-    data = json.loads(raw_text, parse_constant=_reject_json_constant)
+    """Parse strict RFC 8259 JSON (rejecting NaN/Infinity, duplicate object keys, and lone UTF-16 surrogates)."""
+    data = json.loads(
+        raw_text,
+        parse_constant=_reject_json_constant,
+        object_pairs_hook=_reject_duplicate_json_keys,
+    )
     _assert_no_lone_surrogates(data)
     return data
 
 
 def read_regular_file_bounded(path: Path, max_bytes: int = MAX_FEED_BYTES) -> bytes:
-    """Safely read a regular non-symlink file with a hard byte cap (prevents symlink, TOCTOU OOM & double-close)."""
+    """Safely read a regular non-symlink file with a hard byte cap (prevents symlink, FIFO deadlock, TOCTOU OOM & double-close)."""
     if path.is_symlink():
         raise ValueError(f"Refusing symlink path: {path.name}")
-    flags = os.O_RDONLY | getattr(os, "O_NOFOLLOW", 0)
+    flags = os.O_RDONLY | getattr(os, "O_NOFOLLOW", 0) | getattr(os, "O_NONBLOCK", 0)
     try:
         fd = os.open(str(path), flags)
     except OSError as exc:
@@ -133,7 +146,7 @@ def read_regular_file_tail_lines(path: Path, max_bytes: int = 4 * 1024 * 1024) -
     """Bounded seek-from-end line reader for regular non-symlink logs (CWE-675 safe, discards truncated first line)."""
     if path.is_symlink():
         raise ValueError(f"Refusing symlink log path: {path.name}")
-    flags = os.O_RDONLY | getattr(os, "O_NOFOLLOW", 0)
+    flags = os.O_RDONLY | getattr(os, "O_NOFOLLOW", 0) | getattr(os, "O_NONBLOCK", 0)
     try:
         fd = os.open(str(path), flags)
     except OSError as exc:

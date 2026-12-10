@@ -1,0 +1,52 @@
+# Plan B [Wave B6] — Prometheus / Alertmanager Cryptographic Governance Rules
+# Deploy as a Kubernetes PrometheusRule or include in Prometheus `rule_files:`.
+# Scrapes metrics exported by `socrate-crypto siem-export --format prometheus` and `runux-crypto-fw /metrics`.
+
+apiVersion: monitoring.coreos.com/v1
+kind: PrometheusRule
+metadata:
+  name: socrateai-cryptoshield-governance
+  labels:
+    app.kubernetes.io/part-of: socrateai-cryptoshield
+    socrate.epistemic-tier: OFFICIAL_POLICY
+spec:
+  groups:
+    - name: cryptoshield.cbom.governance
+      interval: 60s
+      rules:
+        - alert: CryptoShieldForbiddenAlgorithmRegression
+          expr: socrate_cryptoshield_cbom_assets{status="FORBIDDEN"} > 0
+          for: 5m
+          labels:
+            severity: critical
+            workstream: B6
+          annotations:
+            summary: "Forbidden cryptographic primitive detected in CycloneDX 1.6 CBOM"
+            description: "CBOM governance gate detected {{ $value }} FORBIDDEN asset(s). Block release and consult Plan B remediation diffs."
+        - alert: CryptoShieldCbomGovernanceGateFailed
+          expr: socrate_cryptoshield_governance_gate_pass == 0
+          for: 5m
+          labels:
+            severity: critical
+            workstream: B6
+          annotations:
+            summary: "Fail-closed CycloneDX 1.6 CBOM governance gate is FAIL"
+            description: "One or more NSA PP-26-4956 / Chrome 164 Mar 15 2027 / unknown-algorithm policy budgets were violated."
+        - alert: CryptoShieldDeprecatedDeadlineBudgetExceeded
+          expr: socrate_cryptoshield_cbom_assets{status="DEPRECATED_DEADLINE"} > 0
+          for: 15m
+          labels:
+            severity: warning
+            workstream: B6
+          annotations:
+            summary: "Deprecated deadline-bound cryptographic asset still deployed ahead of Chrome 164 (Mar 15 2027)"
+            description: "Migrate remaining DEPRECATED_DEADLINE assets to secp384r1 interim or RFC 10024 / CNSA 2.0 targets."
+        - alert: CryptoShieldPqcReadinessBelowFloor
+          expr: socrate_cryptoshield_pqc_readiness_ratio < 0.80
+          for: 30m
+          labels:
+            severity: warning
+            workstream: B6
+          annotations:
+            summary: "Fleet PQC/Interim cryptographic readiness ratio dropped below 80%"
+            description: "Current readiness ratio is {{ $value }}. Review `socrate-crypto industry-plan` dry-run remediation backlog."

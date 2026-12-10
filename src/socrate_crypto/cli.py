@@ -14,6 +14,7 @@ from __future__ import annotations
 
 import argparse
 import json
+import math
 import os
 import subprocess
 import sys
@@ -72,6 +73,13 @@ from .runux_policy import generate_wave3_patch_kit
 from .secp256k1_custody import audit_secp256k1_custody_file
 from .secure_mem import ZeroizingSecretBuf, disable_core_dumps
 from .shield_gui import create_shield_http_server
+from .siem_governance import (
+    atomic_write_text,
+    evaluate_cbom_governance_file,
+    export_findings_to_cef,
+    export_findings_to_ocsf,
+    export_plan_to_prometheus,
+)
 from .standard_matcher import (
     match_cbom_to_plan_b,
     match_standard_algorithm,
@@ -96,6 +104,7 @@ from .user_rex import (
     DEFAULT_REX_BACKLOG_PATH,
     build_default_rex_backlog,
     load_rex_backlog,
+    reject_symlink_components,
     resolve_rex_item,
     save_rex_backlog,
     submit_rex_item,
@@ -467,6 +476,27 @@ def main(argv: Optional[List[str]] = None) -> int:
     p_doc.add_argument("--strict", action="store_true", help="Fail closed (exit 1) unless overall_status == READY (zero WARN/FAIL).")
     p_doc.add_argument("--json", action="store_true", help="Output machine-readable JSON.")
 
+    p_siem = sub.add_parser(
+        "siem-export",
+        help="Plan B Wave B6: Export zero-PII CEF/OCSF/Prometheus alerts or run fail-closed CycloneDX 1.6 CBOM governance gate.",
+    )
+    p_siem.add_argument("--dir", type=Path, help="Workspace directory to scan for SIEM/Prometheus export.")
+    p_siem.add_argument("--cbom", type=Path, help="CycloneDX 1.6 CBOM JSON path for governance gate / Prometheus export.")
+    p_siem.add_argument(
+        "--format",
+        choices=["cef", "ocsf", "prometheus", "gate-json"],
+        default=None,
+        help="Output format (default: gate-json when --gate is set, otherwise cef).",
+    )
+    p_siem.add_argument("--gate", action="store_true", help="Evaluate fail-closed CBOM governance gate (requires --cbom).")
+    p_siem.add_argument("--max-forbidden", type=int, default=0, help="Max allowed FORBIDDEN algorithms (default: 0).")
+    p_siem.add_argument("--max-deprecated", type=int, default=0, help="Max allowed DEPRECATED_DEADLINE algorithms (default: 0).")
+    p_siem.add_argument("--max-at-risk-hndl", type=int, default=None, help="Optional max allowed AT_RISK_HNDL algorithms.")
+    p_siem.add_argument("--min-readiness", type=float, default=0.0, help="Minimum PQC/Interim readiness ratio in [0.0, 1.0].")
+    p_siem.add_argument("--allow-unknown", action="store_true", help="Allow unrecognized CBOM algorithms without failing closed.")
+    p_siem.add_argument("--allow-empty", action="store_true", help="Allow empty CBOMs (0 crypto assets) without failing closed.")
+    p_siem.add_argument("--out", type=Path, help="Optional output file path (refuses symlinks fail-closed).")
+
     args = parser.parse_args(argv)
 
     if args.command == "verify-seeds":
@@ -527,15 +557,31 @@ def main(argv: Optional[List[str]] = None) -> int:
     if args.command == "cbom":
         if not args.dir and not args.pem:
             parser.error("Provide at least one of --dir or --pem")
-        bom = build_cyclonedx_cbom(target_dir=args.dir, pem_path=args.pem)
-        payload = json.dumps(bom, indent=2) + "\n"
-        if args.out:
-            args.out.parent.mkdir(parents=True, exist_ok=True)
-            args.out.write_text(payload, encoding="utf-8")
-            print(f"Wrote CycloneDX 1.6 CBOM ({len(bom['components'])} assets) to {args.out}")
-        else:
-            print(payload)
-        return 0
+        try:
+            if args.dir is not None:
+                reject_symlink_components(args.dir)
+                if not args.dir.is_dir():
+                    raise ValueError(f"--dir is not an existing directory: {args.dir}")
+            if args.pem is not None:
+                reject_symlink_components(args.pem)
+                if not args.pem.is_file():
+                    raise ValueError(f"--pem is not an existing regular file: {args.pem}")
+            if args.out is not None:
+                reject_symlink_components(args.out)
+            bom = build_cyclonedx_cbom(target_dir=args.dir, pem_path=args.pem)
+            payload = json.dumps(bom, indent=2) + "\n"
+            if args.out:
+                atomic_write_text(args.out, payload)
+                print(f"Wrote CycloneDX 1.6 CBOM ({len(bom['components'])} assets) to {args.out}")
+            else:
+                print(payload)
+            return 0
+        except (OSError, ValueError, UnicodeDecodeError, RecursionError, json.JSONDecodeError) as exc:
+            print(
+                json.dumps({"tool": "SocrateAI-CycloneDX-CBOM", "error": sanitize_doctor_text(str(exc))}, indent=2),
+                file=sys.stderr,
+            )
+            return 2
 
     if args.command == "attack-sim":
         res = run_all_attack_simulations()
@@ -957,6 +1003,96 @@ def main(argv: Optional[List[str]] = None) -> int:
         if args.strict:
             return 0 if report["overall_status"] == "READY" else 1
         return 0 if report["ready_for_local_shield"] else 1
+
+    if args.command == "siem-export":
+        try:
+            if not args.dir and not args.cbom:
+                parser.error("Provide at least one of --dir or --cbom")
+            if args.gate and not args.cbom:
+                parser.error("--gate requires --cbom <path>")
+
+            # Unconditionally validate numeric budget arguments (even when --cbom is omitted)
+            if isinstance(args.max_forbidden, bool) or args.max_forbidden < 0:
+                raise ValueError(f"--max-forbidden must be a non-negative integer (got {args.max_forbidden!r})")
+            if isinstance(args.max_deprecated, bool) or args.max_deprecated < 0:
+                raise ValueError(f"--max-deprecated must be a non-negative integer (got {args.max_deprecated!r})")
+            if args.max_at_risk_hndl is not None and (
+                isinstance(args.max_at_risk_hndl, bool) or args.max_at_risk_hndl < 0
+            ):
+                raise ValueError(f"--max-at-risk-hndl must be a non-negative integer (got {args.max_at_risk_hndl!r})")
+            if (
+                isinstance(args.min_readiness, bool)
+                or not math.isfinite(float(args.min_readiness))
+                or not (0.0 <= float(args.min_readiness) <= 1.0)
+            ):
+                raise ValueError(f"--min-readiness must be a finite float in [0.0, 1.0] (got {args.min_readiness!r})")
+
+            # Resolve effective format & reject contradictory --gate + --format cef|ocsf combinations fail-closed
+            effective_format = args.format
+            if effective_format is None:
+                effective_format = "gate-json" if args.gate else "cef"
+            elif args.gate and effective_format not in ("gate-json", "prometheus"):
+                raise ValueError(
+                    f"--gate cannot be combined with --format {effective_format} (use gate-json or prometheus)"
+                )
+
+            if args.dir is not None:
+                reject_symlink_components(args.dir)
+                if not args.dir.is_dir():
+                    raise ValueError(f"--dir is not an existing directory: {args.dir}")
+            if args.out is not None:
+                reject_symlink_components(args.out)
+
+            cbom_gov = None
+            if args.cbom is not None:
+                cbom_gov = evaluate_cbom_governance_file(
+                    args.cbom,
+                    max_forbidden=args.max_forbidden,
+                    max_deprecated_deadline=args.max_deprecated,
+                    max_at_risk_hndl=args.max_at_risk_hndl,
+                    min_pqc_or_interim_ratio=args.min_readiness,
+                    allow_unknown=bool(args.allow_unknown),
+                    allow_empty=bool(args.allow_empty),
+                )
+
+            out_text = ""
+            if effective_format == "gate-json":
+                if cbom_gov is None:
+                    raise ValueError("--gate / --format gate-json requires --cbom")
+                out_text = json.dumps(cbom_gov, indent=2) + "\n"
+            elif effective_format == "prometheus":
+                plan = generate_industry_remediation_plan(args.dir) if args.dir is not None else {
+                    "total_findings": 0,
+                    "dry_run_patch_diffs_count": 0,
+                    "workstreams": [],
+                }
+                out_text = export_plan_to_prometheus(plan, cbom_governance=cbom_gov)
+            else:
+                if args.dir is None:
+                    raise ValueError(f"--format {effective_format} requires --dir")
+                audit_res = audit_config_directory(args.dir)
+                findings = list(audit_res.get("findings", []))
+                if effective_format == "cef":
+                    cef_lines = export_findings_to_cef(findings)
+                    out_text = ("\n".join(cef_lines) + "\n") if cef_lines else ""
+                else:
+                    ocsf_recs = export_findings_to_ocsf(findings)
+                    out_text = "\n".join(json.dumps(r, allow_nan=False) for r in ocsf_recs) + ("\n" if ocsf_recs else "")
+
+            if args.out is not None:
+                atomic_write_text(args.out, out_text)
+            else:
+                print(out_text, end="")
+
+            if cbom_gov is not None and (args.gate or effective_format == "gate-json"):
+                return int(cbom_gov["exit_code"])
+            return 0
+        except (OSError, ValueError, UnicodeDecodeError, RecursionError, json.JSONDecodeError) as exc:
+            print(
+                json.dumps({"tool": "SocrateAI-WaveB6-SIEM-Governance", "error": sanitize_doctor_text(str(exc))}, indent=2),
+                file=sys.stderr,
+            )
+            return 2
 
     return 2
 

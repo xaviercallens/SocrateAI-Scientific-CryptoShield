@@ -480,6 +480,60 @@ def run_local_benchmarks(iterations: int = 200) -> Dict[str, Any]:
         **_summarize_ms(rex6_times_ms),
     }
 
+    # 3I. Plan B Wave B6 CBOM Governance Gate & SIEM (CEF / OCSF / Prometheus) Export Benchmark
+    from socrate_crypto.siem_governance import (
+        evaluate_cbom_governance_gate,
+        export_findings_to_cef,
+        export_findings_to_ocsf,
+        export_plan_to_prometheus,
+    )
+
+    b6_times_ms: List[float] = []
+    last_b6_summary: Dict[str, Any] = {}
+    sample_cbom_pass = {
+        "bomFormat": "CycloneDX",
+        "specVersion": "1.6",
+        "components": [
+            {"type": "cryptographic-asset", "name": "TLS 1.3", "cryptoProperties": {"protocolProperties": {"type": "tls", "version": "1.3"}}},
+            {"type": "cryptographic-asset", "name": "secp384r1"},
+            {"type": "cryptographic-asset", "name": "X25519MLKEM768"},
+            {"type": "cryptographic-asset", "name": "ML-KEM-1024"},
+        ],
+    }
+    sample_cbom_fail = {
+        "bomFormat": "CycloneDX",
+        "specVersion": "1.6",
+        "components": [
+            {"type": "cryptographic-asset", "name": "TLSv1.2"},
+            {"type": "cryptographic-asset", "name": "secp256r1"},
+            {"type": "cryptographic-asset", "name": "AES-256-ECB"},
+        ],
+    }
+    sample_findings = [
+        {"rule_id": "tls-legacy-protocol", "severity": "CRITICAL", "standard": "NSA PP-26-4956", "location": "nginx.conf:4", "summary": "Legacy TLSv1.2", "matched_token": "TLSv1.2", "remediation": "Upgrade to TLSv1.3"},
+        {"rule_id": "ecc-p256-standalone", "severity": "HIGH", "standard": "Chrome 164", "location": "ca.pem:1", "summary": "P-256 CA", "matched_token": "secp256r1", "remediation": "Re-chain to P-384"},
+    ]
+    sample_plan = {"total_findings": 2, "dry_run_patch_diffs_count": 1, "workstreams": [{"workstream": "B1", "findings": 2, "p0_findings": 2, "p1_findings": 0}]}
+    for _ in range(25):
+        t0 = time.perf_counter_ns()
+        gov_ok = evaluate_cbom_governance_gate(sample_cbom_pass, min_pqc_or_interim_ratio=0.9)
+        gov_bad = evaluate_cbom_governance_gate(sample_cbom_fail)
+        cef_l = export_findings_to_cef(sample_findings)
+        ocsf_l = export_findings_to_ocsf(sample_findings)
+        prom_s = export_plan_to_prometheus(sample_plan, cbom_governance=gov_ok)
+        b6_times_ms.append((time.perf_counter_ns() - t0) / 1_000_000.0)
+        last_b6_summary = {
+            "clean_cbom_verdict": gov_ok["verdict"],
+            "legacy_cbom_verdict": gov_bad["verdict"],
+            "cef_lines": len(cef_l),
+            "ocsf_records": len(ocsf_l),
+            "prometheus_bytes": len(prom_s),
+        }
+    results["plan_b_wave_b6_cbom_siem_governance"] = {
+        **last_b6_summary,
+        **_summarize_ms(b6_times_ms),
+    }
+
     # 4. Rust `#![no_std]` `runux-crypto-fw` cargo test timing & exact count
     cargo_toml = ROOT / "patches" / "wave3" / "runux_kernel" / "Cargo.toml"
     cargo_bin = shutil.which("cargo") or (
@@ -937,6 +991,16 @@ def main(argv: Optional[List[str]] = None) -> int:
     r6_res = lb.get("rex006_oss_stacks_tls13_audit")
     if not isinstance(r6_res, dict) or int(r6_res.get("total_findings", 0)) < 12 or int(r6_res.get("dry_run_patch_diffs_count", 0)) < 4:
         print("ERROR: REX-006 OSS stacks TLS 1.3 local benchmark gate failed!", file=sys.stderr)
+        return 1
+    b6_res = lb.get("plan_b_wave_b6_cbom_siem_governance")
+    if (
+        not isinstance(b6_res, dict)
+        or b6_res.get("clean_cbom_verdict") != "PASS"
+        or b6_res.get("legacy_cbom_verdict") != "FAIL"
+        or int(b6_res.get("cef_lines", 0)) != 2
+        or int(b6_res.get("ocsf_records", 0)) != 2
+    ):
+        print("ERROR: Wave B6 CBOM/SIEM Governance local benchmark gate failed!", file=sys.stderr)
         return 1
     rust_res = lb.get("rust_runux_crypto_fw_tests")
     if rust_res is not None and rust_res.get("passed") is False:

@@ -1,0 +1,501 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8" />
+<title>SocrateAI CryptoShield — Plan B Wave B6: Operational CBOM Governance Gate &amp; Zero-PII SIEM Exporter (CEF / OCSF v1.1 / OpenMetrics 1.0) Cryptographic Validation Report</title>
+<style>
+  @page {
+    size: A4;
+    margin: 16mm 15mm 18mm 15mm;
+    @bottom-left {
+      content: "SocrateAI Scientific CryptoShield | v2.8.0-planb-wave-b6-cbom-siem-governance";
+      font-size: 8pt;
+      color: #64748b;
+    }
+    @bottom-right {
+      content: "Page " counter(page) " of " counter(pages);
+      font-size: 8pt;
+      color: #64748b;
+    }
+  }
+  * { box-sizing: border-box; }
+  body {
+    font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, "Helvetica Neue", Arial, sans-serif;
+    color: #0f172a;
+    font-size: 9.6pt;
+    line-height: 1.48;
+    margin: 0;
+  }
+  .cover-banner {
+    background: linear-gradient(135deg, #0f172a 0%, #1e3a8a 65%, #0f766e 100%);
+    color: #ffffff;
+    padding: 22px 26px;
+    border-radius: 8px;
+    margin-bottom: 16px;
+  }
+  .cover-kicker {
+    font-size: 8.5pt;
+    letter-spacing: 1.3px;
+    text-transform: uppercase;
+    color: #93c5fd;
+    font-weight: 700;
+  }
+  .cover-title {
+    font-size: 19pt;
+    font-weight: 800;
+    margin: 6px 0 6px 0;
+    line-height: 1.2;
+  }
+  .cover-sub {
+    font-size: 10pt;
+    color: #e2e8f0;
+    margin: 0 0 12px 0;
+  }
+  .meta-grid {
+    display: table;
+    width: 100%;
+    border-collapse: collapse;
+    margin-top: 8px;
+    font-size: 8.4pt;
+    background: rgba(255,255,255,0.09);
+    border-radius: 5px;
+  }
+  .meta-row { display: table-row; }
+  .meta-cell {
+    display: table-cell;
+    padding: 5px 10px;
+    border-right: 1px solid rgba(255,255,255,0.16);
+  }
+  .meta-cell:last-child { border-right: none; }
+  .meta-label { color: #bfdbfe; font-size: 7.4pt; text-transform: uppercase; display: block; }
+  .meta-val { color: #ffffff; font-weight: 600; }
+
+  h2 {
+    font-size: 12.5pt;
+    color: #0f172a;
+    border-bottom: 2px solid #1d4ed8;
+    padding-bottom: 4px;
+    margin: 18px 0 9px 0;
+    page-break-after: avoid;
+  }
+  h3 {
+    font-size: 10.5pt;
+    color: #1e3a8a;
+    margin: 12px 0 6px 0;
+    page-break-after: avoid;
+  }
+  p { margin: 0 0 8px 0; }
+  ul { margin: 4px 0 10px 18px; padding: 0; }
+  li { margin-bottom: 4px; }
+  code {
+    font-family: "JetBrains Mono", "Fira Code", Consolas, monospace;
+    font-size: 8.4pt;
+    background: #f1f5f9;
+    padding: 1px 4px;
+    border-radius: 3px;
+    color: #0f172a;
+  }
+
+  .kpi-row {
+    display: table;
+    width: 100%;
+    border-spacing: 8px 0;
+    margin: 10px -8px 14px -8px;
+  }
+  .kpi-card {
+    display: table-cell;
+    width: 25%;
+    background: #f8fafc;
+    border: 1px solid #cbd5e1;
+    border-top: 3px solid #1d4ed8;
+    border-radius: 6px;
+    padding: 9px 11px;
+    vertical-align: top;
+  }
+  .kpi-card.green { border-top-color: #0f766e; }
+  .kpi-card.amber { border-top-color: #b45309; }
+  .kpi-card.red { border-top-color: #b91c1c; }
+  .kpi-num { font-size: 14pt; font-weight: 800; color: #0f172a; }
+  .kpi-lbl { font-size: 7.8pt; color: #475569; text-transform: uppercase; margin-top: 2px; }
+
+  .callout {
+    background: #eff6ff;
+    border-left: 4px solid #1d4ed8;
+    padding: 9px 12px;
+    border-radius: 0 5px 5px 0;
+    margin: 10px 0 12px 0;
+    font-size: 9pt;
+  }
+
+  table {
+    width: 100%;
+    border-collapse: collapse;
+    margin: 8px 0 12px 0;
+    font-size: 8.6pt;
+    page-break-inside: auto;
+  }
+  tr { page-break-inside: avoid; page-break-after: auto; }
+  th {
+    background: #0f172a;
+    color: #ffffff;
+    text-align: left;
+    padding: 6px 8px;
+    font-weight: 600;
+    font-size: 8.2pt;
+  }
+  td {
+    padding: 5.5px 8px;
+    border-bottom: 1px solid #e2e8f0;
+    vertical-align: top;
+  }
+  tbody tr:nth-child(even) { background: #f8fafc; }
+
+  .badge-pass {
+    display: inline-block;
+    background: #dcfce7;
+    color: #166534;
+    font-weight: 700;
+    font-size: 7.5pt;
+    padding: 1px 6px;
+    border-radius: 10px;
+    border: 1px solid #86efac;
+  }
+  .badge-fail {
+    display: inline-block;
+    background: #fee2e2;
+    color: #991b1b;
+    font-weight: 700;
+    font-size: 7.5pt;
+    padding: 1px 6px;
+    border-radius: 10px;
+    border: 1px solid #fca5a5;
+  }
+  .badge-warn {
+    display: inline-block;
+    background: #fef3c7;
+    color: #92400e;
+    font-weight: 700;
+    font-size: 7.5pt;
+    padding: 1px 6px;
+    border-radius: 10px;
+    border: 1px solid #fcd34d;
+  }
+  .ep-tag {
+    display: inline-block;
+    font-size: 7.4pt;
+    font-weight: 700;
+    padding: 1px 6px;
+    border-radius: 3px;
+    margin-right: 4px;
+  }
+  .ep-verified { background: #dbeafe; color: #1e40af; }
+  .ep-policy { background: #ccfbf1; color: #115e59; }
+  .ep-stress { background: #fef3c7; color: #92400e; }
+
+  .page-break { page-break-before: always; }
+  .footer-seal {
+    margin-top: 14px;
+    padding: 10px 12px;
+    background: #f1f5f9;
+    border: 1px solid #cbd5e1;
+    border-radius: 6px;
+    font-size: 8.2pt;
+    color: #334155;
+  }
+</style>
+</head>
+<body>
+
+<div class="cover-banner">
+  <div class="cover-kicker">SocrateAI Scientific CryptoShield &bull; Emergency Plan B Cryptographic Engineering Dossier</div>
+  <div class="cover-title">Plan B Wave B6: Operational CBOM Governance Gate &amp; Zero-PII SIEM Exporter (CEF / OCSF v1.1 / OpenMetrics 1.0) (Wave-B6-CBOM-SIEM-Governance)</div>
+  <div class="cover-sub">Emergency Cryptographic Algorithm Patch Proposal, Expanded Automated Tests, Live GCP Spot VM Benchmarks &amp; Independent Adversarial Sign-Off</div>
+  <div class="meta-grid">
+    <div class="meta-row">
+      <div class="meta-cell"><span class="meta-label">Release Tag</span><span class="meta-val">v2.8.0-planb-wave-b6-cbom-siem-governance</span></div>
+      <div class="meta-cell"><span class="meta-label">Git Branch</span><span class="meta-val">wave/hourly-planb-wave-b6-cbom-siem-governance-20261209-22</span></div>
+      <div class="meta-cell"><span class="meta-label">Generated (UTC)</span><span class="meta-val">2026-12-10 00:04 UTC</span></div>
+      <div class="meta-cell"><span class="meta-label">Verified SHA-256</span><span class="meta-val">168db7cba57e865f&hellip;</span></div>
+    </div>
+  </div>
+</div>
+
+<div class="kpi-row">
+  <div class="kpi-card green">
+    <div class="kpi-num">19/19</div>
+    <div class="kpi-lbl">Live Spot VM WAN Attack &amp; Integration Tests</div>
+  </div>
+  <div class="kpi-card">
+    <div class="kpi-num">701.5 ms</div>
+    <div class="kpi-lbl">Live WAN TLS 1.3 P-384 p50 Latency</div>
+  </div>
+  <div class="kpi-card green">
+    <div class="kpi-num">100.0%</div>
+    <div class="kpi-lbl">Min Hostile Block Rate (16&times; Burst)</div>
+  </div>
+  <div class="kpi-card amber">
+    <div class="kpi-num">1.12 MB</div>
+    <div class="kpi-lbl">Rust <code>runux-crypto-fw</code> Live Spot VM RSS</div>
+  </div>
+</div>
+
+<h2>1. Epistemic Separation &amp; Regulatory Baseline</h2>
+<div class="callout">
+  <span class="ep-tag ep-verified">VERIFIED_MATH / PEER_REVIEWED</span> Constructive Lean 4.36.0 proofs (5 modules, 90 theorems, <code>0 sorry</code>), peer-reviewed ECC/pairing cryptanalysis (Chevignard ePrint 2026/280, Google QAI arXiv:2603.28846, Botrel ePrint 2026/2831), and SHA-256-verified empirical WAN/local benchmarks.<br/>
+  <span class="ep-tag ep-policy">OFFICIAL_POLICY</span> NSA Advisory PP-26-4956 (Dec 2, 2026), NSA CNSA 2.0, NIST IR 8547 (Oct 27, 2026), IETF RFC 10024, RFC 8784, NIST SP 800-131A Rev 2, and Google Chrome 164 (Mar 15, 2027 P-256 CA distrust).<br/>
+  <span class="ep-tag ep-stress">HYPOTHETICAL_STRESS_TEST</span> Speculative O(2<sup>n/3</sup>) sensitivity models and JEPA-Sec advisory latent anomaly scores are strictly isolated from deterministic enforcement rules.
+</div>
+
+<h2>2. Plan B Emergency Cryptographic Proposal (Wave-B6-CBOM-SIEM-Governance)</h2>
+<p>This emergency Plan B wave delivers turnkey cryptographic hardening, static/runtime exposure detection, and safe migration artifacts deployable immediately without disruptive full-stack rewrites:</p>
+<ul>
+  <li>Completes Full Plan B Workstream Coverage (B1–B6, `patches/industry_plan_b/b6_cbom_siem_governance/`, 38 Plan B templates total, 0 B6 self-audit findings): Ships turnkey Kubernetes PrometheusRule alerts (`prometheus_cryptoshield_alerts.yaml`), Splunk SPL &amp; Microsoft Sentinel KQL correlation rules (`splunk_sentinel_cryptoshield_cef_rules.yaml`), declarative CycloneDX 1.6 CBOM release-gate policy (`cbom_governance_policy.json`), and hardened fail-closed CI/CD wrapper (`fleet_cbom_governance_gate.sh`).</li><li>Fail-Closed CBOM Governance Gate (`src/socrate_crypto/siem_governance.py` &amp; `socrate-crypto siem-export --gate`): Evaluates CycloneDX 1.6 CBOMs via `match_cbom_to_plan_b()` enforcing configurable ceilings on `FORBIDDEN`, `DEPRECATED_DEADLINE` (Chrome 164 P-256), and optional `AT_RISK_HNDL` primitives, minimum PQC/Interim readiness ratios, fail-closed rejection of unknown algorithms/status values and empty CBOMs, ancestor-symlink refusal + non-blocking (`O_NONBLOCK`) 4 MiB strict-JSON loading (rejecting `NaN`/duplicate keys), atomic writes, and SHA-256 sealed governance attestations.</li><li>Injection-Proof, Zero-PII &amp; Secret-Scrubbed SIEM &amp; OpenMetrics 1.0 Exporter (`export_findings_to_cef`, `export_findings_to_ocsf`, `export_plan_to_prometheus`): Emits spec-compliant ArcSight/Splunk/Sentinel CEF v0, OCSF v1.1 Security Finding JSONL (`class_uid=2001`, `state_id`/`status_id`, `unmapped.epistemic_tag`, deterministic `finding.uid`), and OpenMetrics 1.0 gauge metrics (`socrate_cryptoshield_findings`, `socrate_cryptoshield_cbom_assets`, `socrate_cryptoshield_pqc_readiness_ratio`) with PEM/JWT/token/email/IP/host-path/C0/C1 redaction and `sec-*` token masking.</li><li>Multi-Layer Verification Gate: Validated via live GCP e2-micro Spot VM (`runux-crypto-fw-vm`) SHA-256 sealed benchmark, `bash -n` shell syntax verification, Python suite (`-W error::SyntaxWarning`), `10/10` Rust `#![no_std]` kernel tests, `5/5` constructive Lean 4.36.0 proofs, `10/10` Leak-Resilience Gate, and independent multi-loop Red-Team security audit.</li>
+</ul>
+
+<h3>2.1 New &amp; Updated Turnkey Plan B Artifacts</h3>
+<table>
+  <thead><tr><th>Artifact Path</th><th>Compliance Basis</th><th>Cryptographic Function</th></tr></thead>
+  <tbody><tr><td><code>patches/industry_plan_b/b6_cbom_siem_governance/prometheus_cryptoshield_alerts.yaml</code></td><td>Prometheus OpenMetrics / Kubernetes PrometheusRule / NSA PP-26-4956</td><td>Production alerting rules firing on FORBIDDEN algorithm regressions, CBOM gate failures, Chrome 164 DEPRECATED_DEADLINE budgets, and PQC readiness drops (0 self-audit findings).</td></tr><tr><td><code>patches/industry_plan_b/b6_cbom_siem_governance/splunk_sentinel_cryptoshield_cef_rules.yaml</code></td><td>CEF v0 / OCSF v1.1 (class_uid=2001) / Splunk SPL &amp; Sentinel KQL</td><td>Turnkey SOC correlation queries ingesting zero-PII SocrateAI CryptoShield findings across Splunk and Microsoft Sentinel (0 self-audit findings).</td></tr><tr><td><code>patches/industry_plan_b/b6_cbom_siem_governance/cbom_governance_policy.json</code></td><td>CycloneDX 1.6 CBOM / Chrome 164 Mar 15 2027 / CNSA 2.0</td><td>Declarative fail-closed release-gate policy enforcing zero forbidden/deprecated/unknown crypto assets and &gt;= 90% PQC/Interim readiness.</td></tr><tr><td><code>patches/industry_plan_b/b6_cbom_siem_governance/fleet_cbom_governance_gate.sh</code></td><td>Fail-Closed CI/CD Shell Wrapper (Zero Private Keys, Symlink Refusal)</td><td>Generates CycloneDX 1.6 CBOM, runs fail-closed governance gate, and exports CEF, OCSF JSONL, and Prometheus metrics in one pipeline step.</td></tr></tbody>
+</table>
+
+<h2>3. Local Cryptographic Engine Benchmarks</h2>
+<p>Measured deterministically on host environment (Python 3.11.2, 12 vCPU) with zero mandatory third-party runtime dependencies for CLI/GUI startup:</p>
+<table>
+  <thead>
+    <tr><th>Subsystem</th><th>Workload</th><th>p50</th><th>p95</th><th>p99</th><th>Throughput / Result</th></tr>
+  </thead>
+  <tbody>
+    <tr>
+      <td><strong>Standard Matcher</strong></td>
+      <td>225 lookups across 45 profiles</td>
+      <td>22.943 &micro;s</td>
+      <td>63.164 &micro;s</td>
+      <td>81.342 &micro;s</td>
+      <td>35446.3 ops/s (100.0% match)</td>
+    </tr>
+    <tr>
+      <td><strong>JEPA-Sec Micro Open-Weights</strong></td>
+      <td>200 latent inferences (<code>jepa-sec-micro-v1</code>)</td>
+      <td>22.556 &micro;s</td>
+      <td>30.12 &micro;s</td>
+      <td>60.877 &micro;s</td>
+      <td>41588.8 inf/s (100 flagged)</td>
+    </tr>
+    <tr>
+      <td><strong>Plan B Dry-Run Diff Engine</strong></td>
+      <td>Multi-stack scan (Nginx, Traefik, ALB, CloudFront, ECB/3DES)</td>
+      <td>3.999 ms</td>
+      <td>8.041 ms</td>
+      <td>9.733 ms</td>
+      <td>7 findings (7 P0), 4 diffs</td>
+    </tr>
+    <tr>
+      <td><strong>Plan B B2 BN254/ZK Auditor</strong></td>
+      <td>Solidity 0x08/Pairing + Rust ark_bn254/bn256 + snarkjs + EIP-2537</td>
+      <td>0.595 ms</td>
+      <td>0.636 ms</td>
+      <td>0.645 ms</td>
+      <td>5 findings, +25.0b STNFS gain</td>
+    </tr>
+    <tr>
+      <td><strong>Plan B B3 VPN/IPsec Auditor</strong></td>
+      <td>IKEv1 / dh22 / RFC 5114 / disabled PPK scan + safe dry-run diffs</td>
+      <td>2.263 ms</td>
+      <td>3.887 ms</td>
+      <td>3.892 ms</td>
+      <td>7 findings, 2 diffs</td>
+    </tr>
+    <tr>
+      <td><strong>Plan B B4 SSH/JWT/SupplyChain</strong></td>
+      <td>OpenSSH KEX/CBC/MAC + JWT alg:none/RS256 + unpinned Cosign GHA</td>
+      <td>3.267 ms</td>
+      <td>4.499 ms</td>
+      <td>4.872 ms</td>
+      <td>14 findings, 1 diffs</td>
+    </tr>
+    <tr>
+      <td><strong>Plan B B5 secp256k1 Custody</strong></td>
+      <td>BIP-360 P2MR + P2PK/P2TR + EIP-7702 + Safe Commit-Reveal audit</td>
+      <td>0.16 ms</td>
+      <td>0.202 ms</td>
+      <td>0.23 ms</td>
+      <td>4 sweeps, 1 P2MR</td>
+    </tr>
+    <tr>
+      <td><strong>REX-004 Data-Tier TLS 1.3</strong></td>
+      <td>PostgreSQL + Redis/Valkey + Apache Kafka TLS/mTLS/SCRAM diffs</td>
+      <td>4.58 ms</td>
+      <td>4.979 ms</td>
+      <td>5.005 ms</td>
+      <td>15 findings, 3 diffs</td>
+    </tr>
+    <tr>
+      <td><strong>REX-005 Doctor Preflight</strong></td>
+      <td>Python, OpenSSL ML-KEM, Docker, Rust, Ports, Feed, Kit, Lean 4</td>
+      <td>184.192 ms</td>
+      <td>187.282 ms</td>
+      <td>187.557 ms</td>
+      <td>WARN (9 checks, 0 req fail)</td>
+    </tr>
+    <tr>
+      <td><strong>REX-006 Top OSS Stacks TLS 1.3</strong></td>
+      <td>PHP + MySQL/MariaDB + MongoDB + RabbitMQ + Node.js + Python diffs</td>
+      <td>5.615 ms</td>
+      <td>6.07 ms</td>
+      <td>6.081 ms</td>
+      <td>13 findings, 4 diffs</td>
+    </tr>
+    <tr>
+      <td><strong>Plan B B6 CBOM/SIEM Gate</strong></td>
+      <td>CycloneDX 1.6 CBOM gate + CEF v0 + OCSF v1.1 + Prometheus export</td>
+      <td>1.268 ms</td>
+      <td>1.932 ms</td>
+      <td>4.367 ms</td>
+      <td>clean=PASS, legacy=FAIL, 2 CEF / 2 OCSF</td>
+    </tr>
+    <tr>
+      <td><strong>Rust <code>runux-crypto-fw</code></strong></td>
+      <td><code>cargo test</code> (zero-unsafe <code>#![no_std]</code> policy core + host)</td>
+      <td colspan="3">Wall-clock: 111.5 ms</td>
+      <td><span class="badge-pass">10/10 PASS</span></td>
+    </tr>
+  </tbody>
+</table>
+
+<div class="page-break"></div>
+
+<h2>4. Live GCP Low-Cost Spot VM Benchmarks (<code>runux-crypto-fw-vm</code>)</h2>
+<p>Executed live over WAN against an authorized Google Cloud <code>e2-micro</code> Spot VM (~$2&ndash;$6/month) in <code>us-central1-a</code> running the compiled Rust <code>runux-crypto-fw</code> daemon behind systemd hardening. Spot VM is stopped cleanly after each wave benchmark.</p>
+
+<div style="margin: 10px 0 12px 0;">
+  <svg viewBox="0 0 640 232" width="100%" xmlns="http://www.w3.org/2000/svg" style="font-family: -apple-system, BlinkMacSystemFont, Segoe UI, Roboto, sans-serif; background:#f8fafc; border:1px solid #e2e8f0; border-radius:6px;">
+<text x="16" y="18" font-size="11" font-weight="700" fill="#0f172a">Live GCP e2-micro Spot VM WAN Latency Distribution (ms) — p50 (Solid) vs p95 (Light)</text>
+<text x="16" y="41" font-size="10.5" font-weight="600" fill="#1e293b">TLS 1.3 P-384 ALLOW</text>
+<rect x="195" y="29" width="340.0" height="10" rx="2" fill="#93c5fd" />
+<rect x="195" y="40" width="220.4" height="10" rx="2" fill="#1d4ed8" />
+<text x="543.0" y="42" font-size="10" fill="#334155">p50=701.5ms | p95=1082.2ms</text>
+<text x="16" y="77" font-size="10.5" font-weight="600" fill="#1e293b">TLS 1.3 HRR+CCS ALLOW</text>
+<rect x="195" y="65" width="334.1" height="10" rx="2" fill="#93c5fd" />
+<rect x="195" y="76" width="226.6" height="10" rx="2" fill="#1d4ed8" />
+<text x="537.1" y="78" font-size="10" fill="#334155">p50=721.2ms | p95=1063.5ms</text>
+<text x="16" y="113" font-size="10.5" font-weight="600" fill="#1e293b">TLS 1.3 P-256 DROP</text>
+<rect x="195" y="101" width="176.0" height="10" rx="2" fill="#fca5a5" />
+<rect x="195" y="112" width="91.3" height="10" rx="2" fill="#b91c1c" />
+<text x="379.0" y="114" font-size="10" fill="#334155">p50=290.7ms | p95=560.2ms</text>
+<text x="16" y="149" font-size="10.5" font-weight="600" fill="#1e293b">TLS 1.3 X25519 DROP</text>
+<rect x="195" y="137" width="101.6" height="10" rx="2" fill="#fca5a5" />
+<rect x="195" y="148" width="93.5" height="10" rx="2" fill="#b91c1c" />
+<text x="304.6" y="150" font-size="10" fill="#334155">p50=297.5ms | p95=323.3ms</text>
+<text x="16" y="185" font-size="10.5" font-weight="600" fill="#1e293b">IKEv2 ECP-384+PPK ALLOW</text>
+<rect x="195" y="173" width="41.7" height="10" rx="2" fill="#93c5fd" />
+<rect x="195" y="184" width="37.8" height="10" rx="2" fill="#1d4ed8" />
+<text x="244.7" y="186" font-size="10" fill="#334155">p50=120.5ms | p95=132.7ms</text>
+<text x="16" y="224" font-size="9.5" fill="#64748b">Blue = Compliant Traffic Allowed End-to-End | Red = Hostile/Legacy Traffic Dropped at Firewall Ingress</text>
+</svg>
+</div>
+
+<h3>4.1 WAN Cryptographic Enforcement Latency &amp; Block-Rate Matrix</h3>
+<table>
+  <thead>
+    <tr><th>Wire Protocol Profile</th><th>Samples (N)</th><th>Min (ms)</th><th>p50 (ms)</th><th>p95 (ms)</th><th>p99 (ms)</th><th>Policy Enforcement Rate</th></tr>
+  </thead>
+  <tbody>
+    
+    <tr>
+      <td>TLS 1.3 <code>P-384</code> (<code>TLS_AES_256_GCM_SHA384</code>)</td>
+      <td>15</td>
+      <td>534.657</td>
+      <td><strong>701.486</strong></td>
+      <td>1082.209</td>
+      <td>1101.469</td>
+      <td><span class="badge-pass">100.0% ALLOWED</span></td>
+    </tr>
+    <tr>
+      <td>TLS 1.3 HRR + RFC 8446 &sect;D.4 Dummy CCS (<code>P-521:P-384</code>)</td>
+      <td>15</td>
+      <td>705.985</td>
+      <td><strong>721.24</strong></td>
+      <td>1063.451</td>
+      <td>1624.782</td>
+      <td><span class="badge-pass">100.0% ALLOWED</span></td>
+    </tr>
+    <tr>
+      <td>TLS 1.3 <code>P-256</code> Downgrade Probe (Chrome 164 / PP-26-4956)</td>
+      <td>15</td>
+      <td>285.037</td>
+      <td><strong>290.688</strong></td>
+      <td>560.18</td>
+      <td>972.113</td>
+      <td><span class="badge-pass">100.0% DROPPED</span></td>
+    </tr>
+    <tr>
+      <td>TLS 1.3 Standalone <code>X25519</code> Probe</td>
+      <td>15</td>
+      <td>281.94</td>
+      <td><strong>297.482</strong></td>
+      <td>323.304</td>
+      <td>324.368</td>
+      <td><span class="badge-pass">100.0% DROPPED</span></td>
+    </tr>
+    <tr>
+      <td>UDP IKEv2 <code>ECP-384 + RFC 8784 USE_PPK</code></td>
+      <td>15</td>
+      <td>118.98</td>
+      <td><strong>120.463</strong></td>
+      <td>132.721</td>
+      <td>150.932</td>
+      <td><span class="badge-pass">100.0% ALLOWED</span></td>
+    </tr>
+    <tr>
+      <td>UDP IKEv2 Forbidden <code>Group 22</code> (NSA Action 2)</td>
+      <td>15</td>
+      <td colspan="4">Silent fail-closed drop at UDP ingress (0 echoed bytes)</td>
+      <td><span class="badge-pass">100.0% DROPPED</span></td>
+    </tr>
+  </tbody>
+</table>
+
+<h3>4.2 Concurrent Adversarial Burst, Resource Footprint &amp; Telemetry Deltas</h3>
+<table>
+  <thead><tr><th>Metric</th><th>Observed Value on Live GCP Spot VM</th></tr></thead>
+  <tbody>
+    <tr><td><strong>Concurrent Mixed Attack Burst (16&times;)</strong></td><td>All hostile probes blocked: <strong>True</strong> | Post-burst legitimate P-384 OK: <strong>True</strong> | Elapsed: 724.72 ms (22.1 probes/s)</td></tr>
+    <tr><td><strong>Live <code>/metrics</code> Delta Accounting</strong></td><td><code>tls_allowed=+33</code>, <code>tls_dropped=+49</code>, <code>ike_allowed=+25</code>, <code>ike_dropped=+25</code>, <code>active_conns_end=0</code></td></tr>
+    <tr><td><strong>Spot VM Runtime Footprint</strong></td><td>RSS: <strong>1.12 MB</strong> (1152 KB) on 969 MB RAM | CPU: AMD EPYC 7B12 | Systemd: → Overall exposure level for runux-crypto-fw.service: 1.2 OK :-)</td></tr>
+  </tbody>
+</table>
+
+<h3>4.3 Full 19-Scenario Live Adversarial &amp; Integration Matrix (Spot VM WAN)</h3>
+<table>
+  <thead><tr><th>Scenario ID</th><th>Category</th><th>Status</th><th>Observed Wire Result</th></tr></thead>
+  <tbody><tr><td><code>healthz_200</code></td><td>integration</td><td><span class="badge-pass">PASS</span></td><td>HTTP 200 {&quot;status&quot;:&quot;ok&quot;,&quot;service&quot;:&quot;runux-crypto-fw&quot;}</td></tr><tr><td><code>metrics_baseline</code></td><td>integration</td><td><span class="badge-pass">PASS</span></td><td>HTTP 200 {&quot;tls_allowed&quot;:0,&quot;tls_dropped&quot;:0,&quot;ike_allowed&quot;:0,&quot;ike_dropped&quot;:0,&quot;active_conns&quot;:0,&quot;ike_inflight&quot;:0,&quot;require_hybrid_pqc&quot;:false,&quot;strict_client_groups&quot;:false,&quot;ppk_mandatory&quot;:true}</td></tr><tr><td><code>health_unknown_route_and_bad_http_ver_404</code></td><td>attack</td><td><span class="badge-pass">PASS</span></td><td>GET /secret -&gt; HTTP 404, JUNK_NO_HTTP -&gt; 404=True</td></tr><tr><td><code>health_concurrent_no_hol_stall</code></td><td>attack</td><td><span class="badge-pass">PASS</span></td><td>Concurrent /healthz while idle socket open: HTTP 200 in 0.247s</td></tr><tr><td><code>tls13_p256_downgrade_blocked</code></td><td>attack</td><td><span class="badge-pass">PASS</span></td><td>Real OpenSSL s_client -groups P-256 dropped before backend</td></tr><tr><td><code>tls13_x25519_downgrade_blocked</code></td><td>attack</td><td><span class="badge-pass">PASS</span></td><td>Real OpenSSL s_client -groups X25519 dropped before backend</td></tr><tr><td><code>tls13_p384_direct_allowed</code></td><td>integration</td><td><span class="badge-pass">PASS</span></td><td>Real OpenSSL P-384 TLS 1.3 completed end-to-end</td></tr><tr><td><code>tls13_hrr_dummy_ccs_allowed</code></td><td>integration</td><td><span class="badge-pass">PASS</span></td><td>Real OpenSSL P-521:P-384 HRR + dummy CCS completed end-to-end</td></tr><tr><td><code>tls_duplicate_ext_smuggling_dropped</code></td><td>attack</td><td><span class="badge-pass">PASS</span></td><td>Received 0B (expected 0B EOF)</td></tr><tr><td><code>tls_grease_ssl3_smuggling_dropped</code></td><td>attack</td><td><span class="badge-pass">PASS</span></td><td>Received 0B (expected 0B EOF)</td></tr><tr><td><code>tls13_cipher_confusion_dropped</code></td><td>attack</td><td><span class="badge-pass">PASS</span></td><td>Received 0B (expected 0B EOF)</td></tr><tr><td><code>tls_direction_confusion_serverhello_as_client_dropped</code></td><td>attack</td><td><span class="badge-pass">PASS</span></td><td>Received 0B (expected 0B EOF)</td></tr><tr><td><code>tls_pipelined_multirecord_smuggling_dropped</code></td><td>attack</td><td><span class="badge-pass">PASS</span></td><td>Received 0B (expected 0B EOF)</td></tr><tr><td><code>tls_slowloris_cumulative_deadline_enforced</code></td><td>attack</td><td><span class="badge-pass">PASS</span></td><td>Closed=True in 6.03s (expected &lt;= ~5-8s)</td></tr><tr><td><code>ikev2_group22_and_group25_dropped</code></td><td>attack</td><td><span class="badge-pass">PASS</span></td><td>g22_dropped=True, g25_dropped=True</td></tr><tr><td><code>ikev2_missing_and_malformed_use_ppk_dropped</code></td><td>attack</td><td><span class="badge-pass">PASS</span></td><td>missing_dropped=True, malformed_dropped=True</td></tr><tr><td><code>ikev2_cleartext_presk_auth_dropped</code></td><td>attack</td><td><span class="badge-pass">PASS</span></td><td>pre_sk_dropped=True</td></tr><tr><td><code>ikev2_compliant_and_10x_concurrent_burst_allowed</code></td><td>integration</td><td><span class="badge-pass">PASS</span></td><td>10/10 concurrent compliant UDP relays echoed</td></tr><tr><td><code>metrics_delta_and_zero_leak_verified</code></td><td>integration</td><td><span class="badge-pass">PASS</span></td><td>deltas: tls_allow=+2, tls_drop=+8, ike_allow=+10, ike_drop=+5, active_conns=0, ike_inflight=0</td></tr></tbody>
+</table>
+
+<div class="page-break"></div>
+
+<h2>5. Constructive Formal Verification (Lean 4.36.0 — Scanned From <code>lean/*.lean</code>)</h2>
+<p>Core algebraic cryptanalysis bounds, Golay/Leech lattice reconciliation invariants, and Mini-CIRG gate soundness theorems are machine-checked in Lean 4.36.0 without <code>sorry</code>, <code>admit</code>, or classical choice axioms:</p>
+<table>
+  <thead><tr><th>Lean 4 Module (<code>lean/</code>)</th><th>Theorems</th><th>Axiom Hygiene</th><th>Verified Cryptographic Property</th></tr></thead>
+  <tbody><tr><td><code>CMjZero.lean</code></td><td>19</td><td>0 sorry / 0 Classical.choice</td><td>Constructive j=0 complex-multiplication endomorphism invariants (secp256k1 / BN254 / BLS12-381 GLV-Gallant-Lambert-Vanstone)</td></tr><tr><td><code>ChevignardLegendre.lean</code></td><td>13</td><td>0 sorry / 0 Classical.choice</td><td>Constructive Legendre-symbol &amp; residue-class algebraic bounds for Chevignard ePrint 2026/280 low-space quantum ECDLP</td></tr><tr><td><code>GolayLeechReconciliation.lean</code></td><td>29</td><td>0 sorry / 0 Classical.choice</td><td>Constructive extended binary Golay [24,12,8] &amp; Leech/E8 lattice reconciliation bounds (zero classical axioms)</td></tr><tr><td><code>MiniCirgGateSoundness.lean</code></td><td>16</td><td>0 sorry / 0 Classical.choice</td><td>Formal fail-closed soundness invariants for Mini-CIRG cryptographic policy gates &amp; timing-leakage verdicts</td></tr><tr><td><code>SemaevS3Root.lean</code></td><td>13</td><td>0 sorry / 0 Classical.choice</td><td>Constructive Semaev S_3 summation-polynomial root symmetry &amp; degree invariants for ECDLP index-calculus bounds</td></tr></tbody>
+</table>
+
+<h2>6. Independent Red-Team Validation &amp; Release Gate Sign-Off</h2>
+<table>
+  <thead><tr><th>Verification Gate</th><th>Result</th><th>Evidence &amp; Scope</th></tr></thead>
+  <tbody>
+    <tr><td><strong>Python Unit &amp; Adversarial Suite</strong></td><td><span class="badge-pass">85/85 PASS (-W error::SyntaxWarning)</span></td><td><code>python3 -W error::SyntaxWarning -m unittest discover -s tests -v</code></td></tr>
+    <tr><td><strong>Rust <code>#![no_std]</code> Policy &amp; Host Firewall</strong></td><td><span class="badge-pass">10/10 PASS</span></td><td><code>cargo test --manifest-path patches/wave3/runux_kernel/Cargo.toml</code> (10/10 PASS, 0 <code>unsafe</code>)</td></tr>
+    <tr><td><strong>Lean 4.36.0 Constructive Proofs</strong></td><td><span class="badge-pass">5/5 modules (90 theorems, 0 sorry)</span></td><td>Real modules audited directly from <code>lean/*.lean</code> (90 constructive theorems)</td></tr>
+    <tr><td><strong>Portable Agent Skills &amp; Rules Lint</strong></td><td><span class="badge-pass">PASS</span></td><td>YAML frontmatter, zero hardcoded host paths, executable <code>--selftest</code> checks</td></tr>
+    <tr><td><strong>Independent Red-Team Sign-Off</strong></td><td><span class="badge-pass">APPROVED (3-Loop Independent crypto-redteam-attacker: 0 CRITICAL, 0 HIGH, 0 MEDIUM, 0 LOW; 21/21 Loop 1+2 findings closed)</span></td><td>Adversarial differential audit by <code>crypto-redteam-attacker</code> (Trail of Bits methodology)</td></tr>
+  </tbody>
+</table>
+
+<div class="footer-seal">
+  <strong>Cryptographic Artifact Integrity Seal (Verified Fail-Closed):</strong> Benchmark JSON SHA-256 = <code>168db7cba57e865f538ec3fd5d75a71037c58b1a06d6c3fff27cbee607f19c10</code><br/>
+  <strong>Defensive Authorization Notice:</strong> All network probes targeted exclusively localhost and the owner's authorized GCP <code>e2-micro</code> Spot VM (<code>runux-crypto-fw-vm</code>). Zero third-party hosts were probed.
+</div>
+
+</body>
+</html>

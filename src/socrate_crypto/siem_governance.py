@@ -1,0 +1,608 @@
+"""Plan B Wave B6 — CBOM Governance Gate & Zero-PII SIEM Exporter (CEF / OCSF v1.1 / Prometheus).
+
+Provides enterprise and SME operations teams with:
+  1. Fail-closed CycloneDX 1.6 CBOM Governance Gate (`evaluate_cbom_governance_gate` / `evaluate_cbom_governance_file`)
+     enforcing zero forbidden algorithms, Chrome 164 P-256 CA freeze budgets, optional AT_RISK_HNDL ceilings,
+     unknown-algorithm & empty-CBOM fail-closed checks, and SHA-256 sealed governance attestations.
+  2. Injection-proof, zero-PII/secret-scrubbed SIEM alert exporters:
+     - Common Event Format v0 (`export_findings_to_cef`) with strict CEF header (`|`, `\`) and extension (`=`, `\`,
+       `\r`, `\n`) escaping + PII/secret/host-path redaction (`_scrub_siem_text`) + `sec-*` token masking.
+     - OCSF v1.1 Security Finding (`export_findings_to_ocsf`, `class_uid=2001`, `category_uid=2`, `state_id=1`,
+       `status_id=1`, Title-Case severity captions, `unmapped.epistemic_tag`, deterministic `finding.uid`).
+     - OpenMetrics 1.0 compliant Prometheus exposition (`export_plan_to_prometheus`) with strict gauge naming,
+       per-workstream series aggregation, strict non-negative integer/finite-ratio validation, and label escaping.
+
+Security & Epistemic Invariants:
+- Strictly read-only, zero network egress, zero PII/secret/host-path leakage.
+- Rejects symlinked CBOM & output paths (including ancestor symlinks) via `reject_symlink_components`, enforces
+  non-blocking regular-file reads (`O_NONBLOCK` + `S_ISREG` + 4 MiB cap) and strict JSON parsing (`strict_json_loads`,
+  rejecting `NaN`/`Infinity`, duplicate object keys, and lone surrogates), and writes atomically via `atomic_write_text`.
+- Strictly separates `OFFICIAL_POLICY / OPERATIONAL_GOVERNANCE` from `PEER_REVIEWED`, `COMMUNITY_TELEMETRY`,
+  and `HYPOTHETICAL_STRESS_TEST`.
+"""
+
+from __future__ import annotations
+
+import datetime as dt
+import hashlib
+import ipaddress
+import json
+import math
+import os
+import re
+import tempfile
+from pathlib import Path
+from typing import Any, Dict, List, Optional, Sequence, Tuple
+
+from .doctor import sanitize_doctor_text
+from .standard_matcher import match_cbom_to_plan_b
+from .threat_feed import read_regular_file_bounded, strict_json_loads
+from .user_rex import reject_symlink_components
+
+SIEM_SCHEMA_VERSION = "1.0.0"
+B6_EPISTEMIC_TAG = "OFFICIAL_POLICY / OPERATIONAL_GOVERNANCE"
+MAX_CBOM_BYTES = 4 * 1024 * 1024  # 4 MiB hard read cap
+MAX_EXPORT_FINDINGS = 5000
+
+_CEF_SEVERITY_MAP: Dict[str, int] = {
+    "CRITICAL": 10,
+    "HIGH": 8,
+    "MEDIUM": 5,
+    "LOW": 3,
+    "INFO": 1,
+}
+
+_OCSF_SEVERITY_MAP: Dict[str, Tuple[int, str]] = {
+    "CRITICAL": (5, "Critical"),
+    "HIGH": (4, "High"),
+    "MEDIUM": (3, "Medium"),
+    "LOW": (2, "Low"),
+    "INFO": (1, "Informational"),
+}
+
+# Zero-PII & secret redaction patterns (aligned with user_rex.py + per-family lookaheads + forward-slash Windows paths)
+_SIEM_REDACT_PATTERNS: Tuple[Tuple[re.Pattern[str], str], ...] = (
+    (
+        re.compile(
+            r"-----BEGIN [A-Z0-9 ]*PRIVATE KEY(?: BLOCK)?-----[\s\S]*?(?:-----END [A-Z0-9 ]*PRIVATE KEY(?: BLOCK)?-----|$)",
+            re.IGNORECASE,
+        ),
+        "<REDACTED_KEY>",
+    ),
+    (
+        re.compile(
+            r"(?<![A-Za-z0-9+/_-])(?:LS0tLS1CRUdJTi|MII[A-Za-z0-9+/_-]{3}|MIGH[A-Za-z0-9+/_-]{2}|MIG2[A-Za-z0-9+/_-]{2}|MC4CAQ|MHQCAQ|b3BlbnNzaC1rZXktdjE)[A-Za-z0-9+/_-]{20,}={0,2}"
+        ),
+        "<REDACTED_KEY>",
+    ),
+    (re.compile(r"\b(?:ssh-(?:ed25519|rsa|dss)|ecdsa-sha2-nistp(?:256|384|521))\s+[A-Za-z0-9+/=]{16,}", re.IGNORECASE), "<REDACTED_KEY>"),
+    (re.compile(r"(?<![A-Za-z0-9_-])eyJ[A-Za-z0-9_-]{8,}\.eyJ[A-Za-z0-9_-]{8,}\.[A-Za-z0-9_-]*(?![A-Za-z0-9_-])"), "<REDACTED_JWT>"),
+    (re.compile(r"(?<![A-Za-z0-9])(?:AKIA|ASIA)[0-9A-Z]{16}(?![0-9A-Z])"), "<REDACTED_TOKEN>"),
+    (re.compile(r"(?<![A-Za-z0-9])ghp_[A-Za-z0-9]{20,}(?![A-Za-z0-9])"), "<REDACTED_TOKEN>"),
+    (re.compile(r"(?<![A-Za-z0-9])github_pat_[A-Za-z0-9_]{20,}(?![A-Za-z0-9_])"), "<REDACTED_TOKEN>"),
+    (re.compile(r"(?<![A-Za-z0-9])sk_(?:live|test)_[A-Za-z0-9]{16,}(?![A-Za-z0-9])"), "<REDACTED_TOKEN>"),
+    (re.compile(r"(?<![A-Za-z0-9])sk-[A-Za-z0-9]{20,}(?![A-Za-z0-9])"), "<REDACTED_TOKEN>"),
+    (re.compile(r"(?<![A-Za-z0-9])xox[baprs]-[A-Za-z0-9-]{10,}(?![A-Za-z0-9-])", re.IGNORECASE), "<REDACTED_TOKEN>"),
+    (re.compile(r"\bbearer\s+[A-Za-z0-9._+/=-]{16,}", re.IGNORECASE), "<REDACTED_TOKEN>"),
+    (re.compile(r"(?<![0-9A-Fa-f])[0-9A-Fa-f]{64,}(?![0-9A-Fa-f])"), "<REDACTED_HEX>"),
+    (re.compile(r"\b[A-Za-z0-9._%+-]+@[A-Za-z0-9.-]+\.[A-Za-z]{2,}\b"), "<REDACTED_EMAIL>"),
+    (re.compile(r"(?<![0-9.])(?:(?:25[0-5]|2[0-4]\d|1?\d?\d)\.){3}(?:25[0-5]|2[0-4]\d|1?\d?\d)(?![0-9.])"), "<REDACTED_IP>"),
+    (re.compile(r"[A-Za-z]:/Users/[A-Za-z0-9._-]+", re.IGNORECASE), "<HOME>"),
+)
+_IPV6_BRACKETED_RE = re.compile(r"\[([0-9A-Fa-f:.]{2,45})\]")
+_IPV6_TOKEN_RE = re.compile(r"(?<![0-9A-Za-z])([0-9A-Fa-f:.]{2,45})(?![0-9A-Za-z])")
+
+
+def _canonical_sha256(payload: Dict[str, Any]) -> str:
+    body = {k: v for k, v in payload.items() if k != "integrity_sha256"}
+    canonical = json.dumps(body, sort_keys=True, separators=(",", ":"), ensure_ascii=True, allow_nan=False)
+    return hashlib.sha256(canonical.encode("utf-8")).hexdigest()
+
+
+def _redact_ipv6(text: str) -> str:
+    def _repl_bracketed(m: re.Match[str]) -> str:
+        cand = m.group(1)
+        if ":" not in cand:
+            return m.group(0)
+        try:
+            ipaddress.IPv6Address(cand)
+            return "<REDACTED_IP>"
+        except ValueError:
+            return m.group(0)
+
+    def _repl_bare(m: re.Match[str]) -> str:
+        raw = m.group(1)
+        if ":" not in raw:
+            return raw
+        prefix = ""
+        suffix = ""
+        cand = raw
+        if cand.startswith(":") and not cand.startswith("::"):
+            prefix = ":"
+            cand = cand[1:]
+        if cand.endswith("."):
+            suffix = "." + suffix
+            cand = cand[:-1]
+        elif cand.endswith(":") and not cand.endswith("::"):
+            suffix = ":" + suffix
+            cand = cand[:-1]
+        if ":" not in cand:
+            return raw
+        try:
+            ipaddress.IPv6Address(cand)
+            return f"{prefix}<REDACTED_IP>{suffix}"
+        except ValueError:
+            return raw
+
+    out = _IPV6_BRACKETED_RE.sub(_repl_bracketed, text)
+    return _IPV6_TOKEN_RE.sub(_repl_bare, out)
+
+
+def _scrub_siem_text(value: Any, *, default: str = "", max_len: int = 240) -> str:
+    """Strip host paths, ANSI/C0/C1 controls, secrets, tokens, emails, and IPs from SIEM output fields."""
+    raw = default if value is None else str(value)
+    # Apply IPv6 redaction before IPv4 so IPv4-mapped IPv6 (e.g. ::ffff:192.0.2.1) collapses cleanly,
+    # and run redaction BEFORE truncation so secrets near the end are never missed.
+    scrubbed = _redact_ipv6(raw)
+    for rx, repl in _SIEM_REDACT_PATTERNS:
+        scrubbed = rx.sub(repl, scrubbed)
+    cleaned = sanitize_doctor_text(scrubbed, max_len=max_len)
+    if not cleaned.strip() and default:
+        return sanitize_doctor_text(default, max_len=max_len)
+    return cleaned
+
+
+def _cef_escape_header(value: Any, *, default: str = "", max_len: int = 128) -> str:
+    cleaned = _scrub_siem_text(value, default=default, max_len=max_len)
+    return cleaned.replace("\\", "\\\\").replace("|", "\\|")
+
+
+def _cef_escape_ext_value(value: Any, *, default: str = "", max_len: int = 320) -> str:
+    cleaned = _scrub_siem_text(value, default=default, max_len=max_len)
+    return cleaned.replace("\\", "\\\\").replace("=", "\\=").replace("\r", " ").replace("\n", " ")
+
+
+def _prom_escape_label_value(value: Any, max_len: int = 128) -> str:
+    cleaned = _scrub_siem_text(value, default="UNKNOWN", max_len=max_len)
+    return cleaned.replace("\\", "\\\\").replace('"', '\\"').replace("\r", " ").replace("\n", " ")
+
+
+def _validate_nonneg_int(value: Any, name: str) -> int:
+    if isinstance(value, bool) or not isinstance(value, int) or value < 0:
+        raise ValueError(f"{name} must be a non-negative integer (got {value!r})")
+    return value
+
+
+def _validate_ratio(value: Any, name: str) -> float:
+    if isinstance(value, bool) or not isinstance(value, (int, float)):
+        raise ValueError(f"{name} must be a finite number in [0.0, 1.0]")
+    fval = float(value)
+    if not math.isfinite(fval) or not (0.0 <= fval <= 1.0):
+        raise ValueError(f"{name} must be a finite number in [0.0, 1.0] (got {value!r})")
+    return fval
+
+
+def atomic_write_text(path: Path, content: str, *, mode: int = 0o644) -> None:
+    """Atomically write UTF-8 text to `path`, refusing symlinks and symlinked ancestors fail-closed."""
+    p = Path(path)
+    reject_symlink_components(p)
+    p.parent.mkdir(parents=True, exist_ok=True)
+    reject_symlink_components(p)
+    fd, tmp_name = tempfile.mkstemp(prefix=f".{p.name}.", suffix=".tmp", dir=str(p.parent))
+    try:
+        with os.fdopen(fd, "w", encoding="utf-8") as fh:
+            fh.write(content)
+            fh.flush()
+            os.fsync(fh.fileno())
+        os.chmod(tmp_name, mode)
+        reject_symlink_components(p)
+        os.replace(tmp_name, p)
+    except Exception:
+        try:
+            os.unlink(tmp_name)
+        except OSError:
+            pass
+        raise
+
+
+def export_findings_to_cef(
+    findings: Sequence[Dict[str, Any]],
+    *,
+    device_vendor: str = "SocrateAI",
+    device_product: str = "CryptoShield",
+    device_version: str = "2.8.0",
+) -> List[str]:
+    """Export audit findings as injection-proof, zero-PII CEF v0 lines."""
+    if not isinstance(findings, (list, tuple)):
+        raise ValueError("findings must be a sequence of finding objects")
+    if len(findings) > MAX_EXPORT_FINDINGS:
+        raise ValueError(f"findings count ({len(findings)}) exceeds hard cap of {MAX_EXPORT_FINDINGS}")
+
+    v_hdr = _cef_escape_header(device_vendor, max_len=64)
+    p_hdr = _cef_escape_header(device_product, max_len=64)
+    ver_hdr = _cef_escape_header(device_version, max_len=32)
+    lines: List[str] = []
+
+    for item in findings:
+        if not isinstance(item, dict):
+            raise ValueError("Every finding entry must be a dict")
+        rule_id_raw = "unknown-rule" if item.get("rule_id") is None else str(item.get("rule_id"))
+        sev_raw = "MEDIUM" if item.get("severity") is None else str(item.get("severity"))
+        sev_u = sev_raw.strip().upper()
+        cef_sev = _CEF_SEVERITY_MAP.get(sev_u, 5)
+        summary_raw = item.get("summary")
+        location_raw = item.get("location")
+        standard_raw = item.get("standard")
+        remediation_raw = item.get("remediation")
+        token_raw = "<REDACTED_SECRET>" if rule_id_raw.strip().lower().startswith("sec-") else item.get("matched_token")
+
+        ext_parts = [
+            f"filePath={_cef_escape_ext_value(location_raw, default='unknown', max_len=180)}",
+            "cs1Label=Standard",
+            f"cs1={_cef_escape_ext_value(standard_raw, default='NSA PP-26-4956', max_len=160)}",
+            "cs2Label=MatchedToken",
+            f"cs2={_cef_escape_ext_value(token_raw, default='', max_len=120)}",
+            "cs3Label=EpistemicTag",
+            f"cs3={_cef_escape_ext_value(B6_EPISTEMIC_TAG, max_len=80)}",
+            f"msg={_cef_escape_ext_value(summary_raw, default='Cryptographic policy finding', max_len=280)}",
+        ]
+        if remediation_raw is not None and str(remediation_raw).strip():
+            ext_parts.append("cs4Label=Remediation")
+            ext_parts.append(f"cs4={_cef_escape_ext_value(remediation_raw, max_len=280)}")
+
+        line = (
+            f"CEF:0|{v_hdr}|{p_hdr}|{ver_hdr}|"
+            f"{_cef_escape_header(rule_id_raw, default='unknown-rule', max_len=96)}|"
+            f"{_cef_escape_header(summary_raw, default='Cryptographic policy finding', max_len=120)}|"
+            f"{cef_sev}|"
+            + " ".join(ext_parts)
+        )
+        lines.append(line)
+    return lines
+
+
+def export_findings_to_ocsf(
+    findings: Sequence[Dict[str, Any]],
+    *,
+    product_version: str = "2.8.0",
+) -> List[Dict[str, Any]]:
+    """Export audit findings as OCSF v1.1 Security Finding objects (`class_uid=2001`, `category_uid=2`)."""
+    if not isinstance(findings, (list, tuple)):
+        raise ValueError("findings must be a sequence of finding objects")
+    if len(findings) > MAX_EXPORT_FINDINGS:
+        raise ValueError(f"findings count ({len(findings)}) exceeds hard cap of {MAX_EXPORT_FINDINGS}")
+
+    now_ms = int(dt.datetime.now(dt.timezone.utc).timestamp() * 1000)
+    records: List[Dict[str, Any]] = []
+    tuple_counts: Dict[Tuple[str, str, str], int] = {}
+
+    for item in findings:
+        if not isinstance(item, dict):
+            raise ValueError("Every finding entry must be a dict")
+        rule_id_raw = "unknown-rule" if item.get("rule_id") is None else str(item.get("rule_id"))
+        rule_id = _scrub_siem_text(rule_id_raw, default="unknown-rule", max_len=96)
+        sev_raw = "MEDIUM" if item.get("severity") is None else str(item.get("severity"))
+        sev_u = sev_raw.strip().upper()
+        sev_id, sev_caption = _OCSF_SEVERITY_MAP.get(sev_u, (3, "Medium"))
+        summary = _scrub_siem_text(item.get("summary"), default="Cryptographic policy finding", max_len=320)
+        location = _scrub_siem_text(item.get("location"), default="unknown", max_len=200)
+        standard = _scrub_siem_text(item.get("standard"), default="NSA PP-26-4956", max_len=180)
+        remediation = _scrub_siem_text(item.get("remediation"), default="", max_len=360)
+        token_src = "<REDACTED_SECRET>" if rule_id_raw.strip().lower().startswith("sec-") else item.get("matched_token")
+        token = _scrub_siem_text(token_src, default="", max_len=120)
+
+        tok_hash = hashlib.sha256(token.encode("utf-8")).hexdigest()[:16]
+        dedup_key = (rule_id, location, tok_hash)
+        occ = tuple_counts.get(dedup_key, 0)
+        tuple_counts[dedup_key] = occ + 1
+        uid_seed = json.dumps([rule_id, location, tok_hash, occ], separators=(",", ":"), ensure_ascii=True)
+        finding_uid = hashlib.sha256(uid_seed.encode("utf-8")).hexdigest()[:24]
+
+        records.append(
+            {
+                "class_uid": 2001,
+                "class_name": "Security Finding",
+                "category_uid": 2,
+                "category_name": "Findings",
+                "activity_id": 1,
+                "activity_name": "Create",
+                "type_uid": 200101,
+                "time": now_ms,
+                "severity_id": sev_id,
+                "severity": sev_caption,
+                "state_id": 1,
+                "state": "New",
+                "status_id": 1,
+                "status": "Success",
+                "metadata": {
+                    "version": "1.1.0",
+                    "product": {
+                        "name": "SocrateAI CryptoShield",
+                        "vendor_name": "SocrateAI",
+                        "version": _scrub_siem_text(product_version, default="2.8.0", max_len=32),
+                    },
+                },
+                "finding": {
+                    "uid": finding_uid,
+                    "title": rule_id,
+                    "desc": summary,
+                    "types": ["Cryptographic Policy Violation"],
+                },
+                "resources": [
+                    {
+                        "name": location,
+                        "type": "ConfigurationOrSourceFile",
+                        "data": {"matched_token": token},
+                    }
+                ],
+                "compliance": {
+                    "standards": [standard],
+                    "status": "Fail",
+                },
+                "remediation": {
+                    "desc": remediation,
+                },
+                "unmapped": {
+                    "epistemic_tag": B6_EPISTEMIC_TAG,
+                },
+            }
+        )
+    return records
+
+
+def export_plan_to_prometheus(
+    plan: Dict[str, Any],
+    *,
+    cbom_governance: Optional[Dict[str, Any]] = None,
+) -> str:
+    """Export Plan B remediation & optional CBOM governance metrics in strict OpenMetrics 1.0 text format."""
+    if not isinstance(plan, dict):
+        raise ValueError("plan must be a dict")
+
+    total_findings = _validate_nonneg_int(plan.get("total_findings", 0), "plan.total_findings")
+    dry_run_diffs = _validate_nonneg_int(plan.get("dry_run_patch_diffs_count", 0), "plan.dry_run_patch_diffs_count")
+    workstreams = plan.get("workstreams", [])
+    if not isinstance(workstreams, list):
+        raise ValueError("plan.workstreams must be a list")
+
+    # Aggregate per normalized workstream label so duplicate entries NEVER produce duplicate OpenMetrics series
+    agg: Dict[str, List[int]] = {}
+    for ws in workstreams:
+        if not isinstance(ws, dict):
+            raise ValueError("Every entry in plan.workstreams must be a dict")
+        ws_id = _prom_escape_label_value(ws.get("workstream", "UNKNOWN"), 32)
+        p0 = _validate_nonneg_int(ws.get("p0_findings", 0), f"workstream[{ws_id}].p0_findings")
+        p1 = _validate_nonneg_int(ws.get("p1_findings", 0), f"workstream[{ws_id}].p1_findings")
+        ws_total = _validate_nonneg_int(ws.get("findings", p0 + p1), f"workstream[{ws_id}].findings")
+        other = max(0, ws_total - p0 - p1)
+        if ws_id not in agg:
+            agg[ws_id] = [0, 0, 0]
+        agg[ws_id][0] += p0
+        agg[ws_id][1] += p1
+        agg[ws_id][2] += other
+
+    lines: List[str] = []
+    if agg:
+        lines.extend(
+            [
+                "# HELP socrate_cryptoshield_findings Active cryptographic findings grouped by Plan B workstream and priority.",
+                "# TYPE socrate_cryptoshield_findings gauge",
+            ]
+        )
+        for ws_id, (p0, p1, other) in agg.items():
+            lines.append(f'socrate_cryptoshield_findings{{workstream="{ws_id}",priority="P0"}} {p0}')
+            lines.append(f'socrate_cryptoshield_findings{{workstream="{ws_id}",priority="P1"}} {p1}')
+            if other > 0:
+                lines.append(f'socrate_cryptoshield_findings{{workstream="{ws_id}",priority="OTHER"}} {other}')
+
+    lines.extend(
+        [
+            "# HELP socrate_cryptoshield_total_findings Total active cryptographic findings across all Plan B workstreams.",
+            "# TYPE socrate_cryptoshield_total_findings gauge",
+            f"socrate_cryptoshield_total_findings {total_findings}",
+            "# HELP socrate_cryptoshield_dry_run_diffs Safe read-only remediation diffs generated.",
+            "# TYPE socrate_cryptoshield_dry_run_diffs gauge",
+            f"socrate_cryptoshield_dry_run_diffs {dry_run_diffs}",
+        ]
+    )
+
+    if cbom_governance is not None:
+        if not isinstance(cbom_governance, dict):
+            raise ValueError("cbom_governance must be a dict")
+        counts = cbom_governance.get("counts")
+        if not isinstance(counts, dict):
+            raise ValueError("cbom_governance.counts must be a dict")
+        c_forb = _validate_nonneg_int(counts.get("forbidden_count", 0), "counts.forbidden_count")
+        c_depr = _validate_nonneg_int(counts.get("deprecated_deadline_count", 0), "counts.deprecated_deadline_count")
+        c_hndl = _validate_nonneg_int(counts.get("at_risk_hndl_count", 0), "counts.at_risk_hndl_count")
+        c_int = _validate_nonneg_int(counts.get("interim_ok_count", 0), "counts.interim_ok_count")
+        c_pqc = _validate_nonneg_int(counts.get("pqc_compliant_count", 0), "counts.pqc_compliant_count")
+        c_unm = _validate_nonneg_int(counts.get("unmatched_count", 0), "counts.unmatched_count")
+        ratio = _validate_ratio(cbom_governance.get("pqc_or_interim_ratio", 0.0), "pqc_or_interim_ratio")
+        gate_pass = 1 if cbom_governance.get("verdict") == "PASS" else 0
+        lines.extend(
+            [
+                "# HELP socrate_cryptoshield_cbom_assets CycloneDX 1.6 CBOM cryptographic assets by compliance status.",
+                "# TYPE socrate_cryptoshield_cbom_assets gauge",
+                f'socrate_cryptoshield_cbom_assets{{status="FORBIDDEN"}} {c_forb}',
+                f'socrate_cryptoshield_cbom_assets{{status="DEPRECATED_DEADLINE"}} {c_depr}',
+                f'socrate_cryptoshield_cbom_assets{{status="AT_RISK_HNDL"}} {c_hndl}',
+                f'socrate_cryptoshield_cbom_assets{{status="INTERIM_OK"}} {c_int}',
+                f'socrate_cryptoshield_cbom_assets{{status="PQC_COMPLIANT"}} {c_pqc}',
+                f'socrate_cryptoshield_cbom_assets{{status="UNMATCHED"}} {c_unm}',
+                "# HELP socrate_cryptoshield_pqc_readiness_ratio Fraction of CBOM crypto assets at INTERIM_OK or PQC_COMPLIANT.",
+                "# TYPE socrate_cryptoshield_pqc_readiness_ratio gauge",
+                f"socrate_cryptoshield_pqc_readiness_ratio {ratio:.4f}",
+                "# HELP socrate_cryptoshield_governance_gate_pass Fail-closed CBOM governance gate status (1=PASS, 0=FAIL).",
+                "# TYPE socrate_cryptoshield_governance_gate_pass gauge",
+                f"socrate_cryptoshield_governance_gate_pass {gate_pass}",
+            ]
+        )
+
+    lines.append("# EOF")
+    return "\n".join(lines) + "\n"
+
+
+def evaluate_cbom_governance_gate(
+    cbom_doc: Dict[str, Any],
+    *,
+    max_forbidden: int = 0,
+    max_deprecated_deadline: int = 0,
+    max_at_risk_hndl: Optional[int] = None,
+    min_pqc_or_interim_ratio: float = 0.0,
+    allow_unknown: bool = False,
+    allow_empty: bool = False,
+) -> Dict[str, Any]:
+    """Evaluate a CycloneDX 1.6 CBOM against fail-closed Plan B Wave B6 governance policy."""
+    if not isinstance(cbom_doc, dict):
+        raise ValueError("CBOM document must be a JSON object")
+    if cbom_doc.get("bomFormat") != "CycloneDX":
+        raise ValueError(f"Unsupported CBOM bomFormat: {cbom_doc.get('bomFormat')!r} (expected 'CycloneDX')")
+    comps = cbom_doc.get("components")
+    if not isinstance(comps, list):
+        raise ValueError("CBOM document missing 'components' list")
+    if len(comps) > MAX_EXPORT_FINDINGS:
+        raise ValueError(f"CBOM components count ({len(comps)}) exceeds hard cap of {MAX_EXPORT_FINDINGS}")
+
+    max_forb = _validate_nonneg_int(max_forbidden, "max_forbidden")
+    max_depr = _validate_nonneg_int(max_deprecated_deadline, "max_deprecated_deadline")
+    max_hndl: Optional[int] = (
+        _validate_nonneg_int(max_at_risk_hndl, "max_at_risk_hndl")
+        if max_at_risk_hndl is not None
+        else None
+    )
+    min_ratio = _validate_ratio(min_pqc_or_interim_ratio, "min_pqc_or_interim_ratio")
+    if not isinstance(allow_unknown, bool):
+        raise ValueError("allow_unknown must be a boolean")
+    if not isinstance(allow_empty, bool):
+        raise ValueError("allow_empty must be a boolean")
+
+    matched_report = match_cbom_to_plan_b(cbom_doc)
+    assets = matched_report.get("matches", [])
+    unmatched = matched_report.get("unmapped_components", [])
+
+    forbidden_count = 0
+    deprecated_deadline_count = 0
+    at_risk_hndl_count = 0
+    interim_ok_count = 0
+    pqc_compliant_count = 0
+
+    for a in assets:
+        st = str(a.get("current_status", "")).upper()
+        if st == "FORBIDDEN":
+            forbidden_count += 1
+        elif st == "DEPRECATED_DEADLINE":
+            deprecated_deadline_count += 1
+        elif st == "AT_RISK_HNDL":
+            at_risk_hndl_count += 1
+        elif st == "INTERIM_OK":
+            interim_ok_count += 1
+        elif st in ("COMMERCIAL_PQC_COMPLIANT", "CNSA_2_0_COMPLIANT"):
+            pqc_compliant_count += 1
+        else:
+            raise ValueError(f"Unrecognized CBOM asset current_status: {st!r}")
+
+    unmatched_count = len(unmatched)
+    total_crypto_assets = len(assets) + unmatched_count
+    raw_pqc_or_interim_ratio = (
+        (interim_ok_count + pqc_compliant_count) / total_crypto_assets
+        if total_crypto_assets > 0
+        else 0.0
+    )
+    # Exact integer floor-truncation to 4 decimals (no IEEE-754 drift, and below-floor CBOMs NEVER round up to PASS)
+    pqc_or_interim_ratio = (
+        (((interim_ok_count + pqc_compliant_count) * 10000) // total_crypto_assets) / 10000.0
+        if total_crypto_assets > 0
+        else 0.0
+    )
+
+    violations: List[str] = []
+    if total_crypto_assets == 0 and not allow_empty:
+        violations.append(
+            "Empty CBOM (0 cryptographic-asset components) rejected fail-closed (allow_empty=False)"
+        )
+    if forbidden_count > max_forb:
+        violations.append(
+            f"FORBIDDEN algorithms ({forbidden_count}) exceed policy ceiling ({max_forb})"
+        )
+    if deprecated_deadline_count > max_depr:
+        violations.append(
+            f"DEPRECATED_DEADLINE algorithms ({deprecated_deadline_count}, e.g. Chrome 164 P-256) exceed policy ceiling ({max_depr})"
+        )
+    if max_hndl is not None and at_risk_hndl_count > max_hndl:
+        violations.append(
+            f"AT_RISK_HNDL algorithms ({at_risk_hndl_count}) exceed policy ceiling ({max_hndl})"
+        )
+    if not allow_unknown and unmatched_count > 0:
+        violations.append(
+            f"Unrecognized cryptographic assets ({unmatched_count}) rejected fail-closed (allow_unknown=False)"
+        )
+    if total_crypto_assets > 0 and raw_pqc_or_interim_ratio < min_ratio:
+        violations.append(
+            f"PQC/Interim readiness ratio ({pqc_or_interim_ratio:.4f}) is below policy floor ({min_ratio:.4f})"
+        )
+
+    verdict = "PASS" if not violations else "FAIL"
+    result: Dict[str, Any] = {
+        "schema_version": SIEM_SCHEMA_VERSION,
+        "gate": "SocrateAI-PlanB-WaveB6-CBOM-Governance",
+        "epistemic_tag": B6_EPISTEMIC_TAG,
+        "evaluated_utc": dt.datetime.now(dt.timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ"),
+        "verdict": verdict,
+        "exit_code": 0 if verdict == "PASS" else 1,
+        "policy": {
+            "max_forbidden": max_forb,
+            "max_deprecated_deadline": max_depr,
+            "max_at_risk_hndl": max_hndl,
+            "min_pqc_or_interim_ratio": min_ratio,
+            "allow_unknown": allow_unknown,
+            "allow_empty": allow_empty,
+        },
+        "counts": {
+            "total_crypto_assets": total_crypto_assets,
+            "forbidden_count": forbidden_count,
+            "deprecated_deadline_count": deprecated_deadline_count,
+            "at_risk_hndl_count": at_risk_hndl_count,
+            "interim_ok_count": interim_ok_count,
+            "pqc_compliant_count": pqc_compliant_count,
+            "unmatched_count": unmatched_count,
+        },
+        "pqc_or_interim_ratio": pqc_or_interim_ratio,
+        "chrome_164_p256_freeze_compliant": (
+            (total_crypto_assets > 0 or allow_empty)
+            and deprecated_deadline_count == 0
+            and forbidden_count == 0
+            and unmatched_count == 0
+        ),
+        "violations": violations,
+        "unmatched_assets": [_scrub_siem_text(u, default="unknown", max_len=160) for u in unmatched[:50]],
+        "unmatched_assets_truncated": unmatched_count > 50,
+    }
+    result["integrity_sha256"] = _canonical_sha256(result)
+    return result
+
+
+def evaluate_cbom_governance_file(
+    cbom_path: Path,
+    *,
+    max_forbidden: int = 0,
+    max_deprecated_deadline: int = 0,
+    max_at_risk_hndl: Optional[int] = None,
+    min_pqc_or_interim_ratio: float = 0.0,
+    allow_unknown: bool = False,
+    allow_empty: bool = False,
+) -> Dict[str, Any]:
+    """Load a CycloneDX 1.6 CBOM JSON safely (ancestor-symlink refusal, O_NONBLOCK 4 MiB cap, strict JSON) and evaluate governance gate."""
+    p = Path(cbom_path)
+    reject_symlink_components(p)
+    raw = read_regular_file_bounded(p, MAX_CBOM_BYTES)
+    doc = strict_json_loads(raw.decode("utf-8"))
+    return evaluate_cbom_governance_gate(
+        doc,
+        max_forbidden=max_forbidden,
+        max_deprecated_deadline=max_deprecated_deadline,
+        max_at_risk_hndl=max_at_risk_hndl,
+        min_pqc_or_interim_ratio=min_pqc_or_interim_ratio,
+        allow_unknown=allow_unknown,
+        allow_empty=allow_empty,
+    )
