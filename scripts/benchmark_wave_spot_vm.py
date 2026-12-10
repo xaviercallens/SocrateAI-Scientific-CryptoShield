@@ -577,6 +577,50 @@ def run_local_benchmarks(iterations: int = 200) -> Dict[str, Any]:
         **_summarize_ms(b12_times_ms),
     }
 
+    # 3K. Plan B Wave B2.2 ZK Ecosystem (Noir/Barretenberg, Halo2, Vyper, BN254 SNARK-wrapped STARK) Benchmark
+    b22_times_ms: List[float] = []
+    last_b22_summary: Dict[str, Any] = {}
+    with tempfile.TemporaryDirectory(prefix="socrate_bench_b22_") as td_b22:
+        root_b22 = Path(td_b22)
+        (root_b22 / "SP1Gateway.sol").write_text(
+            "contract GW { SP1VerifierGroth16 public verifier; }\n",
+            encoding="utf-8",
+        )
+        (root_b22 / "circuit.nr").write_text(
+            "fn main(x: Field, y: pub Field) { assert(x * x == y); }\n",
+            encoding="utf-8",
+        )
+        (root_b22 / "Nargo.toml").write_text(
+            '[package]\nname = "demo"\ntype = "bin"\n',
+            encoding="utf-8",
+        )
+        (root_b22 / "halo2_prover.rs").write_text(
+            "use halo2curves::bn256::Bn256;\nfn prove() {}\n",
+            encoding="utf-8",
+        )
+        (root_b22 / "pairing.vy").write_text(
+            "@external\ndef check(d: Bytes[384]) -> Bytes[32]:\n    return raw_call(convert(8, address), d, max_outsize=32, is_static_call=True)\n",
+            encoding="utf-8",
+        )
+        (root_b22 / "prove.ts").write_text(
+            'import { UltraHonkBackend } from "@aztec/bb.js";\n',
+            encoding="utf-8",
+        )
+        for _ in range(15):
+            t0 = time.perf_counter_ns()
+            b22_rep = audit_bn254_directory(root_b22)
+            b22_times_ms.append((time.perf_counter_ns() - t0) / 1_000_000.0)
+            last_b22_summary = {
+                "bn254_exposed": b22_rep["bn254_exposed"],
+                "finding_count": b22_rep["finding_count"],
+                "files_scanned": b22_rep["files_scanned"],
+                "readiness": b22_rep["migration_readiness"],
+            }
+    results["plan_b_wave_b2_2_zk_ecosystem_audit"] = {
+        **last_b22_summary,
+        **_summarize_ms(b22_times_ms),
+    }
+
     # 4. Rust `#![no_std]` `runux-crypto-fw` cargo test timing & exact count
     cargo_toml = ROOT / "patches" / "wave3" / "runux_kernel" / "Cargo.toml"
     cargo_bin = shutil.which("cargo") or (
@@ -1048,6 +1092,10 @@ def main(argv: Optional[List[str]] = None) -> int:
     b12_res = lb.get("plan_b_wave_b1_2_enterprise_runtimes_audit")
     if not isinstance(b12_res, dict) or int(b12_res.get("total_findings", 0)) < 10 or int(b12_res.get("dry_run_patch_diffs_count", 0)) < 5:
         print("ERROR: Wave B1.2 Enterprise Runtimes local benchmark gate failed!", file=sys.stderr)
+        return 1
+    b22_res = lb.get("plan_b_wave_b2_2_zk_ecosystem_audit")
+    if not isinstance(b22_res, dict) or not b22_res.get("bn254_exposed") or int(b22_res.get("finding_count", 0)) < 6:
+        print("ERROR: Wave B2.2 ZK Ecosystem local benchmark gate failed!", file=sys.stderr)
         return 1
     rust_res = lb.get("rust_runux_crypto_fw_tests")
     if rust_res is not None and rust_res.get("passed") is False:

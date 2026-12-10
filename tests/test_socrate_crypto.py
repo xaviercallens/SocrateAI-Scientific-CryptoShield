@@ -1500,7 +1500,7 @@ class TestIndustryPlanBSolution(unittest.TestCase):
         with tempfile.TemporaryDirectory() as td:
             out = Path(td) / "plan_b"
             manifest = generate_industry_plan_b_kit(out)
-            self.assertEqual(manifest["file_count"], 43)
+            self.assertEqual(manifest["file_count"], 46)
             self.assertTrue((out / "b1_webpki_proxies/traefik_p384_tls13.yaml").is_file())
             self.assertTrue((out / "b1_webpki_proxies/aws_alb_tls13_pq_policy.tf").is_file())
             self.assertTrue((out / "b1_webpki_proxies/aws_cloudfront_tls13_policy.tf").is_file())
@@ -1538,6 +1538,8 @@ class TestIndustryPlanBSolution(unittest.TestCase):
                     and (
                         "gnark_bls12_381_migration.go" in f["location"]
                         or "circom_to_bls12_381_or_stark.sh" in f["location"]
+                        or "eip2537_bls12_381_groth16_verifier.sol" in f["location"]
+                        or "zk_bridge_circuit_breaker_policy.yaml" in f["location"]
                         or "manifest.json" in f["location"]
                     )
                 )
@@ -6348,8 +6350,8 @@ class TestPlanBWaveB12EnterpriseRuntimes(unittest.TestCase):
             root = Path(td)
             kit_out = root / "plan_b"
             manifest = generate_industry_plan_b_kit(kit_out)
-            self.assertEqual(manifest["kit_version"], "2.9.0-planb-wave-b1-enterprise-runtimes")
-            self.assertEqual(manifest["file_count"], 43)
+            self.assertIn("planb", manifest["kit_version"])
+            self.assertGreaterEqual(manifest["file_count"], 43)
 
             # 1. All 23 B1 templates (incl. 5 new Wave B1.2 templates) pass self-audit with 0 findings
             b1_dir = kit_out / "b1_webpki_proxies"
@@ -6793,6 +6795,279 @@ class TestPlanBWaveB12EnterpriseRuntimes(unittest.TestCase):
             self.assertIn("+  security: { disabled: false }", flow_diff)
             self.assertIn("+  ssl: { protocol: TLS }", flow_diff)
             self.assertIn("+      ssl: { verification_mode: full }", flow_diff)
+
+
+class TestPlanBWaveB22ZkEcosystem(unittest.TestCase):
+    """Plan B Wave B2.2: Modern ZK Ecosystem (Noir/Barretenberg, Halo2, Vyper, BN254 SNARK-wrapped STARKs) & EIP-2537/FRI Templates."""
+
+    def test_wave_b22_templates_auditor_zero_fp_and_matcher(self) -> None:
+        import shutil
+        from socrate_crypto.bn254_migration import audit_bn254_directory
+        from socrate_crypto.industry_plan_b import (
+            generate_industry_plan_b_kit,
+            generate_industry_remediation_plan,
+        )
+        from socrate_crypto.standard_matcher import match_standard_algorithm
+
+        with tempfile.TemporaryDirectory() as td:
+            root = Path(td)
+            kit_out = root / "plan_b"
+            manifest = generate_industry_plan_b_kit(kit_out)
+            self.assertEqual(manifest["kit_version"], "2.10.0-planb-wave-b2-zk-ecosystem")
+            self.assertEqual(manifest["file_count"], 46)
+
+            # 1. All 6 B2 templates pass audit_bn254_directory with bn254_exposed=False, EIP-2537=True, STARK=True
+            b2_dir = kit_out / "b2_bn254_zk"
+            bn_self = audit_bn254_directory(b2_dir)
+            self.assertFalse(bn_self["bn254_exposed"], f"B2 templates flagged BN254: {bn_self['findings']}")
+            self.assertTrue(bn_self["eip2537_bls12_381_detected"])
+            self.assertTrue(bn_self["hash_based_stark_detected"])
+
+            sol_txt = (b2_dir / "eip2537_bls12_381_groth16_verifier.sol").read_text(encoding="utf-8")
+            for tok in ("address(0x0b)", "address(0x0c)", "address(0x0f)", "BLS12_381_P_HI", "BLS12_381_R", "_checkFp", "_g1Msm", "verifyGroth16Proof"):
+                self.assertIn(tok, sol_txt)
+
+            rs_path = b2_dir / "halo2_kzg_to_fri_stark_migration.rs"
+            rs_txt = rs_path.read_text(encoding="utf-8")
+            self.assertIn("#![forbid(unsafe_code)]", rs_txt)
+            self.assertIn("FriStarkSettlementGate", rs_txt)
+            rustc = shutil.which("rustc") or str(Path.home() / ".cargo" / "bin" / "rustc")
+            if Path(rustc).is_file():
+                rlib_out = root / "libhalo2_fri_test.rlib"
+                subprocess.run(
+                    [rustc, "--edition", "2021", "--crate-type", "lib", "-D", "warnings", "-o", str(rlib_out), str(rs_path)],
+                    check=True,
+                    capture_output=True,
+                    text=True,
+                )
+
+            # 2. Modern BN254 ecosystem exposure (SP1Groth16/RISC0Groth16/UltraHonk, Noir .nr + Nargo.toml, Barretenberg, Halo2 bn256, Vyper 0x08/0x06)
+            vuln = root / "vuln_zk"
+            vuln.mkdir()
+            (vuln / "SP1Gateway.sol").write_text(
+                "contract SP1Gateway { SP1VerifierGroth16 public verifier; RiscZeroGroth16Verifier public r0; UltraHonkVerifier public uh; }\n",
+                encoding="utf-8",
+            )
+            (vuln / "circuit.nr").write_text(
+                "fn main(x: Field, y: pub Field) { assert(x * x == y); }\n",
+                encoding="utf-8",
+            )
+            (vuln / "Nargo.toml").write_text(
+                '[package]\nname = "private_transfer"\ntype = "bin"\n',
+                encoding="utf-8",
+            )
+            (vuln / "prover.ts").write_text(
+                'import { UltraHonkBackend } from "@aztec/bb.js";\n'
+                "const b = new UltraHonkBackend(circuit);\n",
+                encoding="utf-8",
+            )
+            (vuln / "halo2_kzg.rs").write_text(
+                "use halo2curves::bn256::Bn256;\nfn prove() {}\n",
+                encoding="utf-8",
+            )
+            (vuln / "verifier.vy").write_text(
+                "@external\ndef verify(p: Bytes[384], a: Bytes[128]) -> Bytes[32]:\n"
+                "    _ = raw_call(convert(6, address), a, max_outsize=64, is_static_call=True)\n"
+                "    return raw_call(convert(8, address), p, max_outsize=32, is_static_call=True)\n",
+                encoding="utf-8",
+            )
+
+            v_rep = audit_bn254_directory(vuln)
+            self.assertTrue(v_rep["bn254_exposed"])
+            self.assertFalse(v_rep["hash_based_stark_detected"], "BN254 SNARK-wrapped STARK must NOT spoof STARK readiness!")
+            rules_found = {f["rule_id"] for f in v_rep["findings"]}
+            self.assertIn("bn254-snark-wrapped-stark", rules_found)
+            self.assertIn("bn254-zk-toolchain-default", rules_found)
+            self.assertIn("bn254-precompile-ecpairing", rules_found)
+            self.assertIn("bn254-precompile-ecadd-ecmul", rules_found)
+            self.assertIn("bn254-curve-identifier", rules_found)
+
+            plan = generate_industry_remediation_plan(vuln)
+            b2_ws = next(w for w in plan["workstreams"] if w["workstream"] == "B2")
+            self.assertGreaterEqual(b2_ws["p0_findings"], 6)
+
+            # 3. Clean migrated controls (Vyper EIP-2537 0x0f, Rust cr#"..."# comment/string, clean STARK) -> ZERO findings
+            clean = root / "clean_zk"
+            clean.mkdir()
+            (clean / "bls_verifier.vy").write_text(
+                "# Migrated off BN254 0x08 to EIP-2537 BLS12-381\n"
+                "@external\ndef verify_bls(p: Bytes[384]) -> Bytes[32]:\n"
+                "    return raw_call(convert(0x0f, address), p, max_outsize=32, is_static_call=True)\n",
+                encoding="utf-8",
+            )
+            (clean / "clean_stark.rs").write_text(
+                'fn doc() -> &\'static std::ffi::CStr { cr#"Avoid SP1VerifierGroth16"# }\n'
+                "struct MyPlonky3Verifier { field: Goldilocks }\n",
+                encoding="utf-8",
+            )
+            c_rep = audit_bn254_directory(clean)
+            self.assertFalse(c_rep["bn254_exposed"], f"False positives on clean ZK controls: {c_rep['findings']}")
+            self.assertTrue(c_rep["eip2537_bls12_381_detected"])
+            self.assertTrue(c_rep["hash_based_stark_detected"])
+
+            # 4. Standard Matcher resolves all Wave B2.2 tokens to BN254 with all 3 new B2.2 templates
+            for tok in ("sp1verifiergroth16", "risczerogroth16verifier", "ultrahonkbackend", "halo2curves::bn256", "noir-nargo-bn254", "@aztec/bb.js"):
+                m = match_standard_algorithm(tok)
+                self.assertIsNotNone(m, f"Missing standard matcher alias {tok!r}")
+                self.assertEqual(m["canonical_name"], "BN254")
+                for art in (
+                    "patches/industry_plan_b/b2_bn254_zk/eip2537_bls12_381_groth16_verifier.sol",
+                    "patches/industry_plan_b/b2_bn254_zk/halo2_kzg_to_fri_stark_migration.rs",
+                    "patches/industry_plan_b/b2_bn254_zk/zk_bridge_circuit_breaker_policy.yaml",
+                ):
+                    self.assertIn(art, m["patch_kit_artifacts"])
+
+    def test_wave_b22_redteam_loop1_regressions_c1_h1_to_h4_m1_m2_l1(self) -> None:
+        """Lock all 8 Wave B2.2 Red-Team Loop 1 findings (CRITICAL-1, HIGH-1..4, MEDIUM-1..2, LOW-1)."""
+        import shutil
+        from socrate_crypto.bn254_migration import audit_bn254_directory
+        from socrate_crypto.industry_plan_b import generate_industry_plan_b_kit
+
+        with tempfile.TemporaryDirectory() as td:
+            root = Path(td)
+            kit_out = root / "plan_b"
+            generate_industry_plan_b_kit(kit_out)
+            b2_dir = kit_out / "b2_bn254_zk"
+
+            # CRITICAL-1, MEDIUM-1, LOW-1: Compile & execute Rust FIPS 180-4 SHA-256 CAVP vectors,
+            # collision PoC rejection, private fields + non-zero new() + MAX_PUBLIC_VALUES_BYTES + ct_eq_32 black_box
+            rs_path = b2_dir / "halo2_kzg_to_fri_stark_migration.rs"
+            rs_txt = rs_path.read_text(encoding="utf-8")
+            self.assertIn("core::hint::black_box", rs_txt)
+            self.assertIn("#[inline(never)]", rs_txt)
+            self.assertIn("MAX_PUBLIC_VALUES_BYTES", rs_txt)
+            self.assertNotIn("pub chain_id:", rs_txt)
+            self.assertNotIn("pub paused:", rs_txt)
+
+            rustc = shutil.which("rustc") or str(Path.home() / ".cargo" / "bin" / "rustc")
+            if Path(rustc).is_file():
+                harness = root / "test_fri_gate.rs"
+                harness.write_text(
+                    rs_txt
+                    + r"""
+fn hex(b: &[u8; 32]) -> String {
+    let mut s = String::with_capacity(64);
+    for x in b { s.push_str(&format!("{:02x}", x)); }
+    s
+}
+struct DummyVerifier;
+impl HashBasedFriStarkVerifier for DummyVerifier {
+    fn verify_fri_stark_proof(&self, _: &[u8; 32], _: &[u8], _: &[u8]) -> Result<bool, &'static str> { Ok(true) }
+}
+fn main() {
+    // Official NIST FIPS 180-4 SHA-256 CAVP vectors
+    assert_eq!(hex(&sha256(b"")), "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855");
+    assert_eq!(hex(&sha256(b"abc")), "ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad");
+    assert_eq!(
+        hex(&sha256(b"abcdbcdecdefdefgefghfghighijhijkijkljklmklmnlmnomnopnopq")),
+        "248d6a61d20638b8e5c026930c3e6039a33ce45964ff2167f6ecedd419db06c1"
+    );
+    // CRITICAL-1 Loop 1 algebraic collision PoC MUST yield distinct nullifiers under SHA-256!
+    let contract = [0x11u8; 20];
+    let vkey = [0x22u8; 32];
+    let pv1 = vec![0x10u8; 40];
+    let mut pv2 = pv1.clone();
+    pv2[0] = pv1[0] ^ 0x42;
+    let d0 = (pv2[0]).wrapping_sub(pv1[0]);
+    pv2[32] = (pv1[32] ^ 32).wrapping_sub(31u8.wrapping_mul(d0)) ^ 32;
+    let n1 = compute_domain_nullifier(1, &contract, &vkey, &pv1);
+    let n2 = compute_domain_nullifier(1, &contract, &vkey, &pv2);
+    assert_ne!(n1, n2);
+    // MEDIUM-1: Reject zero config & oversized public_values, enforce pause & replay protection
+    assert!(FriStarkSettlementGate::new(0, contract, vkey, DummyVerifier).is_err());
+    assert!(FriStarkSettlementGate::new(1, [0u8; 20], vkey, DummyVerifier).is_err());
+    assert!(FriStarkSettlementGate::new(1, contract, [0u8; 32], DummyVerifier).is_err());
+    let mut gate = FriStarkSettlementGate::new(1, contract, vkey, DummyVerifier).unwrap();
+    let proof = vec![0xAAu8; 128];
+    let big_pv = vec![1u8; MAX_PUBLIC_VALUES_BYTES + 1];
+    assert_eq!(gate.settle(&vkey, &big_pv, &proof), Err(SettlementError::PublicValuesTooLarge));
+    assert!(gate.settle(&vkey, &pv1, &proof).is_ok());
+    assert_eq!(gate.settle(&vkey, &pv1, &proof), Err(SettlementError::NullifierAlreadyConsumed));
+    assert!(gate.settle(&vkey, &pv2, &proof).is_ok());
+    gate.set_paused(true);
+    assert!(gate.is_paused());
+    assert_eq!(gate.settle(&vkey, b"new", &proof), Err(SettlementError::AdapterPaused));
+    assert!(ct_eq_32(&vkey, &vkey));
+    assert!(!ct_eq_32(&vkey, &[0x23u8; 32]));
+    println!("RUST_FRI_SHA256_CAVP_AND_GATE_PASS");
+}
+""",
+                    encoding="utf-8",
+                )
+                bin_out = root / "test_fri_gate_bin"
+                subprocess.run([rustc, "--edition", "2021", "-D", "warnings", "-o", str(bin_out), str(harness)], check=True, capture_output=True, text=True)
+                run_out = subprocess.run([str(bin_out)], check=True, capture_output=True, text=True)
+                self.assertIn("RUST_FRI_SHA256_CAVP_AND_GATE_PASS", run_out.stdout)
+
+            # HIGH-1: EIP-2537 Groth16 verifier constructor-pins VK, rejects zero points, keeps _g1Add internal, uses mstore payload
+            sol_txt = (b2_dir / "eip2537_bls12_381_groth16_verifier.sol").read_text(encoding="utf-8")
+            self.assertIn("constructor(", sol_txt)
+            self.assertIn("_checkNonZeroG1(", sol_txt)
+            self.assertIn("_checkNonZeroG2(", sol_txt)
+            self.assertIn("function _g1Add(", sol_txt)
+            self.assertNotIn("function g1Add(", sol_txt)
+            self.assertNotIn("abi.encodePacked(", sol_txt)
+            self.assertIn("_writePairingPair(", sol_txt)
+            self.assertIn("function _writeG1(", sol_txt)
+            self.assertIn("function _writeFp2(", sol_txt)
+            self.assertIn("c0` (real part) BEFORE `c1`", sol_txt)
+
+            # HIGH-2: Bare SP1Verifier / RiscZeroVerifier must NOT spoof POST_QUANTUM_STARK_READY; Gateways/Routers/UltraVerifier caught
+            sp1_bare = root / "sp1_bare"
+            sp1_bare.mkdir()
+            (sp1_bare / "Bridge.sol").write_text("contract Bridge { SP1Verifier public verifier; RiscZeroVerifier public r0; }\n", encoding="utf-8")
+            r_bare = audit_bn254_directory(sp1_bare)
+            self.assertFalse(r_bare["hash_based_stark_detected"])
+            self.assertNotEqual(r_bare["migration_readiness"], "POST_QUANTUM_STARK_READY")
+
+            gw_dir = root / "gw_zk"
+            gw_dir.mkdir()
+            (gw_dir / "Gateways.sol").write_text(
+                "contract G { SP1VerifierGateway public sp1; RiscZeroVerifierRouter public r0; UltraVerifier public uv; }\n",
+                encoding="utf-8",
+            )
+            r_gw = audit_bn254_directory(gw_dir)
+            self.assertTrue(r_gw["bn254_exposed"])
+            self.assertIn("bn254-snark-wrapped-stark", {f["rule_id"] for f in r_gw["findings"]})
+
+            # HIGH-3: Vyper constant convert(8, address) caught + triple-quoted docstring cannot spoof STARK readiness
+            vy_dir = root / "vy_evasion"
+            vy_dir.mkdir()
+            (vy_dir / "bridge.vy").write_text(
+                '"""\nTODO: eventually migrate to Plonky3 / Goldilocks\n"""\n'
+                "PAIRING: constant(address) = convert(8, address)\n"
+                "@external\ndef verify(d: Bytes[384]) -> Bytes[32]:\n"
+                "    return raw_call(PAIRING, d, max_outsize=32, is_static_call=True)\n",
+                encoding="utf-8",
+            )
+            r_vy = audit_bn254_directory(vy_dir)
+            self.assertTrue(r_vy["bn254_exposed"])
+            self.assertFalse(r_vy["hash_based_stark_detected"], "Vyper triple-quoted docstring spoofed STARK readiness!")
+            self.assertIn("bn254-precompile-ecpairing", {f["rule_id"] for f in r_vy["findings"]})
+
+            # HIGH-4: Noir Nargo.toml without type=, Aztec #[aztec] contract .nr, and Barretenberg bb prove_ultra_honk / write_solidity_verifier
+            noir_dir = root / "noir_evasion"
+            noir_dir.mkdir()
+            (noir_dir / "Nargo.toml").write_text('[package]\nname = "default_bin"\n', encoding="utf-8")
+            (noir_dir / "aztec_bridge.nr").write_text(
+                "#[aztec]\ncontract PrivateBridge {\n  #[private]\n  fn withdraw(secret: Field) {}\n}\n",
+                encoding="utf-8",
+            )
+            (noir_dir / "prove.ts").write_text(
+                'const cmd = "bb prove_ultra_honk -b target/c.json && bb write_solidity_verifier";\n'
+                "const sync = await BarretenbergSync.new();\n",
+                encoding="utf-8",
+            )
+            r_noir = audit_bn254_directory(noir_dir)
+            self.assertTrue(r_noir["bn254_exposed"])
+            noir_files = {f["location"].split(":")[0] for f in r_noir["findings"]}
+            self.assertEqual(noir_files, {"Nargo.toml", "aztec_bridge.nr", "prove.ts"})
+
+            # MEDIUM-2: Python docstring mentioning SP1VerifierGroth16 MUST NOT false-trigger CRITICAL bn254-snark-wrapped-stark
+            py_fp = root / "py_doc_fp"
+            py_fp.mkdir()
+            (py_fp / "notes.py").write_text('"""Never deploy SP1VerifierGroth16 in production."""\nX = 1\n', encoding="utf-8")
+            self.assertFalse(audit_bn254_directory(py_fp)["bn254_exposed"])
 
 
 class TestSkillSelftests(unittest.TestCase):

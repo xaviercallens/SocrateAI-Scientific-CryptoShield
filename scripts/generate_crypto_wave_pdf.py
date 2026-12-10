@@ -279,6 +279,7 @@ def build_wave_report_html(
     rex6 = local_b.get("rex006_oss_stacks_tls13_audit")
     planb6 = local_b.get("plan_b_wave_b6_cbom_siem_governance")
     planb12 = local_b.get("plan_b_wave_b1_2_enterprise_runtimes_audit")
+    planb22 = local_b.get("plan_b_wave_b2_2_zk_ecosystem_audit")
     rust_t = local_b.get("rust_runux_crypto_fw_tests", {})
 
     b2_bench_row = ""
@@ -379,6 +380,17 @@ def build_wave_report_html(
             f"      <td>{_esc(planb12.get('p95_ms', 0))} ms</td>\n"
             f"      <td>{_esc(planb12.get('p99_ms', 0))} ms</td>\n"
             f"      <td>{_esc(planb12.get('total_findings', 0))} findings, {_esc(planb12.get('dry_run_patch_diffs_count', 0))} diffs</td>\n"
+            "    </tr>\n"
+        )
+    if isinstance(planb22, dict):
+        b2_bench_row += (
+            "    <tr>\n"
+            "      <td><strong>Plan B B2.2 ZK Ecosystem Audit</strong></td>\n"
+            "      <td>Noir/Barretenberg + Halo2 + Vyper 0x08 + BN254 SNARK-wrapped STARKs</td>\n"
+            f"      <td>{_esc(planb22.get('p50_ms', 0))} ms</td>\n"
+            f"      <td>{_esc(planb22.get('p95_ms', 0))} ms</td>\n"
+            f"      <td>{_esc(planb22.get('p99_ms', 0))} ms</td>\n"
+            f"      <td>{_esc(planb22.get('finding_count', 0))} findings across {_esc(planb22.get('files_scanned', 0))} files ({_esc(planb22.get('readiness', 'N/A'))})</td>\n"
             "    </tr>\n"
         )
 

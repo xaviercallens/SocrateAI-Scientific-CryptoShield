@@ -1229,6 +1229,564 @@ circom "$CIRCUIT_FILE" --r1cs --wasm --sym --prime bls12381 -o "$OUT_DIR"
 echo "CIRCOM_BLS12381_COMPILE: PASS -> $OUT_DIR"
 """
 
+EIP2537_BLS12_381_GROTH16_VERIFIER_SOL = r"""// SPDX-License-Identifier: MIT
+pragma solidity ^0.8.24;
+
+/// @title Plan B [P0.2 / Wave B2.2] — Hardened Ethereum Pectra EIP-2537 BLS12-381 Groth16 Verifier
+/// @notice Uses live EIP-2537 precompiles (`0x0b` G1ADD, `0x0c` G1MSM, `0x0f` PAIRING_CHECK) for +25 bits STNFS
+///         security margin (120.4b vs legacy 95.4b, Botrel ePrint 2026/2831).
+///         - Constructor-pins the Groth16 Verifying Key (`vkAlpha`, `vkBeta`, `vkGamma`, `vkDelta`, `ic[]`),
+///           rejecting all-zero/identity VK elements and validating canonical Fp (< p) bounds at deployment.
+///         - Enforces canonical Fp (< p) and Fr (< r) bounds on proofs & public inputs, rejects identity proof points,
+///           and relies on EIP-2537 `0x0c` (G1MSM) & `0x0f` (PAIRING_CHECK) for G1/G2 subgroup membership checks.
+///         - Keeps subgroup-unchecked `0x0b` (G1ADD) strictly `internal` on already-validated VK/MSM points.
+/// @dev Interim classical bridge ONLY — pair with a hash-based STARK/FRI permanent exit (StarkBridgeSettlementAdapter.sol).
+///      EIP-2537 Fp2 ordering: `x = c0 || c1` (real component FIRST, imaginary SECOND — opposite to legacy EIP-197).
+contract EIP2537BLS12381Groth16Verifier {
+    // EIP-2537 Pectra precompile addresses
+    address internal constant BLS12_G1ADD = address(0x0b);
+    address internal constant BLS12_G1MSM = address(0x0c);
+    address internal constant BLS12_PAIRING_CHECK = address(0x0f);
+
+    // Canonical BLS12-381 base field modulus p (381-bit, EIP-2537 64-byte big-endian (hi, lo)):
+    // p = 0x1a0111ea397fe69a4b1ba7b6434bacd764774b84f38512bf6730d2a0f6b0f6241eabfffeb153ffffb9feffffffffaaab
+    uint256 internal constant BLS12_381_P_HI = 0x000000000000000000000000000000001a0111ea397fe69a4b1ba7b6434bacd7;
+    uint256 internal constant BLS12_381_P_LO = 0x64774b84f38512bf6730d2a0f6b0f6241eabfffeb153ffffb9feffffffffaaab;
+
+    // Canonical BLS12-381 prime subgroup order r (255-bit)
+    uint256 internal constant BLS12_381_R = 0x73eda753299d7d483339d80809a1d80553bda402fffe5bfeffffffff00000001;
+
+    struct Fp {
+        bytes32 hi; // Upper 16 bytes MUST be zero per EIP-2537 canonical 64-byte encoding
+        bytes32 lo;
+    }
+
+    struct G1Point {
+        Fp x;
+        Fp y;
+    }
+
+    /// @dev EIP-2537 Fp2 encoding: `c0` (real part) BEFORE `c1` (imaginary part).
+    struct G2Point {
+        Fp xC0;
+        Fp xC1;
+        Fp yC0;
+        Fp yC1;
+    }
+
+    // Constructor-pinned immutable/storage Groth16 Verifying Key (never caller-supplied at verify time)
+    G1Point internal vkAlpha;
+    G2Point internal vkBeta;
+    G2Point internal vkGamma;
+    G2Point internal vkDelta;
+    G1Point[] internal ic;
+
+    error NonCanonicalFpElement();
+    error IdentityPointForbidden();
+    error ScalarOutOfField();
+    error InvalidInputCount();
+    error InvalidVerifyingKey();
+    error PrecompileCallFailed(address precompile);
+
+    constructor(
+        G1Point memory _vkAlpha,
+        G2Point memory _vkBeta,
+        G2Point memory _vkGamma,
+        G2Point memory _vkDelta,
+        G1Point[] memory _ic
+    ) {
+        if (_ic.length == 0) revert InvalidVerifyingKey();
+        _checkNonZeroG1(_vkAlpha);
+        _checkNonZeroG2(_vkBeta);
+        _checkNonZeroG2(_vkGamma);
+        _checkNonZeroG2(_vkDelta);
+        vkAlpha = _vkAlpha;
+        vkBeta = _vkBeta;
+        vkGamma = _vkGamma;
+        vkDelta = _vkDelta;
+        for (uint256 i = 0; i < _ic.length; ++i) {
+            _checkNonZeroG1(_ic[i]);
+            ic.push(_ic[i]);
+        }
+    }
+
+    function icLength() external view returns (uint256) {
+        return ic.length;
+    }
+
+    function _isZeroFp(Fp memory el) internal pure returns (bool) {
+        return el.hi == bytes32(0) && el.lo == bytes32(0);
+    }
+
+    function _checkFp(Fp memory el) internal pure {
+        uint256 hi = uint256(el.hi);
+        uint256 lo = uint256(el.lo);
+        if ((hi >> 128) != 0) revert NonCanonicalFpElement();
+        if (hi > BLS12_381_P_HI || (hi == BLS12_381_P_HI && lo >= BLS12_381_P_LO)) {
+            revert NonCanonicalFpElement();
+        }
+    }
+
+    function _checkG1(G1Point memory pt) internal pure {
+        _checkFp(pt.x);
+        _checkFp(pt.y);
+    }
+
+    function _checkNonZeroG1(G1Point memory pt) internal pure {
+        _checkG1(pt);
+        if (_isZeroFp(pt.x) && _isZeroFp(pt.y)) revert IdentityPointForbidden();
+    }
+
+    function _checkNonZeroG2(G2Point memory pt) internal pure {
+        _checkFp(pt.xC0);
+        _checkFp(pt.xC1);
+        _checkFp(pt.yC0);
+        _checkFp(pt.yC1);
+        if (_isZeroFp(pt.xC0) && _isZeroFp(pt.xC1) && _isZeroFp(pt.yC0) && _isZeroFp(pt.yC1)) {
+            revert IdentityPointForbidden();
+        }
+    }
+
+    function _negateG1(G1Point memory pt) internal pure returns (G1Point memory out) {
+        _checkG1(pt);
+        out.x = pt.x;
+        uint256 yHi = uint256(pt.y.hi);
+        uint256 yLo = uint256(pt.y.lo);
+        if (yHi == 0 && yLo == 0) {
+            return out;
+        }
+        uint256 resLo;
+        uint256 borrow;
+        unchecked {
+            if (BLS12_381_P_LO >= yLo) {
+                resLo = BLS12_381_P_LO - yLo;
+                borrow = 0;
+            } else {
+                resLo = type(uint256).max - yLo + BLS12_381_P_LO + 1;
+                borrow = 1;
+            }
+            uint256 resHi = BLS12_381_P_HI - yHi - borrow;
+            out.y = Fp(bytes32(resHi), bytes32(resLo));
+        }
+    }
+
+    /// @dev Write 128-byte EIP-2537 G1 point at `off` inside `buf` (<= 8 EVM stack slots; legacy solc DUP16-safe).
+    function _writeG1(bytes memory buf, uint256 off, G1Point memory pt) internal pure {
+        bytes32 xh = pt.x.hi;
+        bytes32 xl = pt.x.lo;
+        bytes32 yh = pt.y.hi;
+        bytes32 yl = pt.y.lo;
+        assembly {
+            mstore(add(buf, off), xh)
+            mstore(add(buf, add(off, 32)), xl)
+            mstore(add(buf, add(off, 64)), yh)
+            mstore(add(buf, add(off, 96)), yl)
+        }
+    }
+
+    /// @dev Write 128-byte EIP-2537 Fp2 element (`c0 || c1`) at `off` inside `buf` (<= 8 EVM stack slots; DUP16-safe).
+    function _writeFp2(bytes memory buf, uint256 off, Fp memory c0, Fp memory c1) internal pure {
+        bytes32 c0h = c0.hi;
+        bytes32 c0l = c0.lo;
+        bytes32 c1h = c1.hi;
+        bytes32 c1l = c1.lo;
+        assembly {
+            mstore(add(buf, off), c0h)
+            mstore(add(buf, add(off, 32)), c0l)
+            mstore(add(buf, add(off, 64)), c1h)
+            mstore(add(buf, add(off, 96)), c1l)
+        }
+    }
+
+    /// @dev Strictly internal: EIP-2537 G1ADD (`0x0b`) omits subgroup check; called only on pinned VK + `0x0c` G1MSM outputs.
+    function _g1Add(G1Point memory a, G1Point memory b) internal view returns (G1Point memory out) {
+        _checkG1(a);
+        _checkG1(b);
+        bytes memory input = new bytes(256);
+        _writeG1(input, 32, a);
+        _writeG1(input, 160, b);
+        (bool ok, bytes memory ret) = BLS12_G1ADD.staticcall(input);
+        if (!ok || ret.length != 128) revert PrecompileCallFailed(BLS12_G1ADD);
+        (bytes32 xh, bytes32 xl, bytes32 yh, bytes32 yl) = abi.decode(ret, (bytes32, bytes32, bytes32, bytes32));
+        out = G1Point(Fp(xh, xl), Fp(yh, yl));
+    }
+
+    /// @dev Compute EIP-2537 G1MSM (`0x0c`, enforces G1 subgroup check on every point) for public inputs.
+    function _g1Msm(G1Point[] memory points, uint256[] calldata scalars) internal view returns (G1Point memory out) {
+        uint256 k = points.length;
+        if (k == 0 || k != scalars.length) revert InvalidInputCount();
+        bytes memory input = new bytes(160 * k);
+        for (uint256 i = 0; i < k; ++i) {
+            _checkG1(points[i]);
+            uint256 sc = scalars[i];
+            if (sc >= BLS12_381_R) revert ScalarOutOfField();
+            uint256 off = 32 + i * 160;
+            _writeG1(input, off, points[i]);
+            assembly {
+                mstore(add(input, add(off, 128)), sc)
+            }
+        }
+        (bool ok, bytes memory ret) = BLS12_G1MSM.staticcall(input);
+        if (!ok || ret.length != 128) revert PrecompileCallFailed(BLS12_G1MSM);
+        (bytes32 rxHi, bytes32 rxLo, bytes32 ryHi, bytes32 ryLo) = abi.decode(ret, (bytes32, bytes32, bytes32, bytes32));
+        out = G1Point(Fp(rxHi, rxLo), Fp(ryHi, ryLo));
+    }
+
+    /// @dev Write one 384-byte `(G1, G2)` pair into a pre-allocated 1536-byte EIP-2537 `0x0f` payload (<= 6 stack slots; DUP16-safe).
+    function _writePairingPair(bytes memory payload, uint256 pairIdx, G1Point memory g1, G2Point memory g2) internal pure {
+        uint256 base = 32 + pairIdx * 384;
+        _writeG1(payload, base, g1);
+        _writeFp2(payload, base + 128, g2.xC0, g2.xC1);
+        _writeFp2(payload, base + 256, g2.yC0, g2.yC1);
+    }
+
+    /// @notice Verify a Groth16 proof against the constructor-pinned Verifying Key using EIP-2537 (`0x0c` & `0x0f`).
+    /// @dev Checks e(-A, B) * e(alpha, beta) * e(vk_x, gamma) * e(C, delta) == 1 with G1/G2 subgroup verification.
+    function verifyGroth16Proof(
+        G1Point calldata proofA,
+        G2Point calldata proofB,
+        G1Point calldata proofC,
+        uint256[] calldata publicInputs
+    ) external view returns (bool valid) {
+        uint256 nInputs = publicInputs.length;
+        if (nInputs + 1 != ic.length) revert InvalidInputCount();
+
+        G1Point memory pA = proofA;
+        G2Point memory pB = proofB;
+        G1Point memory pC = proofC;
+        _checkNonZeroG1(pA);
+        _checkNonZeroG2(pB);
+        _checkNonZeroG1(pC);
+
+        G1Point memory vkX = ic[0];
+        if (nInputs > 0) {
+            G1Point[] memory icTail = new G1Point[](nInputs);
+            for (uint256 i = 0; i < nInputs; ++i) {
+                icTail[i] = ic[i + 1];
+            }
+            G1Point memory msmAcc = _g1Msm(icTail, publicInputs);
+            vkX = _g1Add(vkX, msmAcc);
+        }
+
+        bytes memory payload = new bytes(1536);
+        _writePairingPair(payload, 0, _negateG1(pA), pB);
+        _writePairingPair(payload, 1, vkAlpha, vkBeta);
+        _writePairingPair(payload, 2, vkX, vkGamma);
+        _writePairingPair(payload, 3, pC, vkDelta);
+
+        (bool ok, bytes memory ret) = BLS12_PAIRING_CHECK.staticcall(payload);
+        if (!ok || ret.length != 32) return false;
+        return abi.decode(ret, (uint256)) == 1;
+    }
+}
+"""
+
+HALO2_KZG_TO_FRI_STARK_MIGRATION_RS = r"""// Plan B [P0.2 / Wave B2.2] — Rust Zero-Pairing FRI/STARK (Plonky3 / BabyBear / Goldilocks) Settlement Adapter
+// Replaces legacy Halo2 KZG pairing verification (`halo2curves::bn256` / BN254) with a pure hash-based FRI/STARK
+// verification boundary — ZERO elliptic-curve pairings, ZERO trusted setup, ZERO BN254 SNARK wrapper!
+//
+// Security invariants:
+//   1. `#![forbid(unsafe_code)]`, zero external crate dependencies, FIPS 180-4 SHA-256 domain-separated nullifiers.
+//   2. Private immutable domain configuration (`chain_id`, `contract_id`, `allowed_program_vkey`) + non-zero validation.
+//   3. Strict proof & public-value size bounds (`MIN_STARK_PROOF_BYTES..=MAX_STARK_PROOF_BYTES`, `MAX_PUBLIC_VALUES_BYTES`).
+//   4. Defense-in-depth constant-time 32-byte digest comparison (`#[inline(never)]` + `core::hint::black_box`).
+#![forbid(unsafe_code)]
+
+use std::collections::HashSet;
+
+pub const MIN_STARK_PROOF_BYTES: usize = 64;
+pub const MAX_STARK_PROOF_BYTES: usize = 512 * 1024; // 512 KiB proof DoS ceiling
+pub const MAX_PUBLIC_VALUES_BYTES: usize = 64 * 1024; // 64 KiB public-values DoS ceiling
+
+const DOMAIN_TAG: &[u8; 20] = b"SOCRATE-FRI-STARK-V1";
+
+const SHA256_K: [u32; 64] = [
+    0x428a2f98, 0x71374491, 0xb5c0fbcf, 0xe9b5dba5, 0x3956c25b, 0x59f111f1, 0x923f82a4, 0xab1c5ed5,
+    0xd807aa98, 0x12835b01, 0x243185be, 0x550c7dc3, 0x72be5d74, 0x80deb1fe, 0x9bdc06a7, 0xc19bf174,
+    0xe49b69c1, 0xefbe4786, 0x0fc19dc6, 0x240ca1cc, 0x2de92c6f, 0x4a7484aa, 0x5cb0a9dc, 0x76f988da,
+    0x983e5152, 0xa831c66d, 0xb00327c8, 0xbf597fc7, 0xc6e00bf3, 0xd5a79147, 0x06ca6351, 0x14292967,
+    0x27b70a85, 0x2e1b2138, 0x4d2c6dfc, 0x53380d13, 0x650a7354, 0x766a0abb, 0x81c2c92e, 0x92722c85,
+    0xa2bfe8a1, 0xa81a664b, 0xc24b8b70, 0xc76c51a3, 0xd192e819, 0xd6990624, 0xf40e3585, 0x106aa070,
+    0x19a4c116, 0x1e376c08, 0x2748774c, 0x34b0bcb5, 0x391c0cb3, 0x4ed8aa4a, 0x5b9cca4f, 0x682e6ff3,
+    0x748f82ee, 0x78a5636f, 0x84c87814, 0x8cc70208, 0x90befffa, 0xa4506ceb, 0xbef9a3f7, 0xc67178f2,
+];
+
+/// Pure-Rust `#![forbid(unsafe_code)]` FIPS 180-4 SHA-256 (verified against NIST CAVP vectors).
+pub fn sha256(data: &[u8]) -> [u8; 32] {
+    let mut h: [u32; 8] = [
+        0x6a09e667, 0xbb67ae85, 0x3c6ef372, 0xa54ff53a,
+        0x510e527f, 0x9b05688c, 0x1f83d9ab, 0x5be0cd19,
+    ];
+
+    let bit_len: u64 = (data.len() as u64).wrapping_mul(8);
+    let mut msg = Vec::with_capacity(data.len() + 72);
+    msg.extend_from_slice(data);
+    msg.push(0x80);
+    while (msg.len() % 64) != 56 {
+        msg.push(0x00);
+    }
+    msg.extend_from_slice(&bit_len.to_be_bytes());
+
+    for chunk in msg.chunks_exact(64) {
+        let mut w = [0u32; 64];
+        for i in 0..16 {
+            w[i] = u32::from_be_bytes([
+                chunk[4 * i],
+                chunk[4 * i + 1],
+                chunk[4 * i + 2],
+                chunk[4 * i + 3],
+            ]);
+        }
+        for i in 16..64 {
+            let s0 = w[i - 15].rotate_right(7) ^ w[i - 15].rotate_right(18) ^ (w[i - 15] >> 3);
+            let s1 = w[i - 2].rotate_right(17) ^ w[i - 2].rotate_right(19) ^ (w[i - 2] >> 10);
+            w[i] = w[i - 16]
+                .wrapping_add(s0)
+                .wrapping_add(w[i - 7])
+                .wrapping_add(s1);
+        }
+
+        let [mut a, mut b, mut c, mut d, mut e, mut f, mut g, mut hh] = h;
+        for i in 0..64 {
+            let s1 = e.rotate_right(6) ^ e.rotate_right(11) ^ e.rotate_right(25);
+            let ch = (e & f) ^ ((!e) & g);
+            let temp1 = hh
+                .wrapping_add(s1)
+                .wrapping_add(ch)
+                .wrapping_add(SHA256_K[i])
+                .wrapping_add(w[i]);
+            let s0 = a.rotate_right(2) ^ a.rotate_right(13) ^ a.rotate_right(22);
+            let maj = (a & b) ^ (a & c) ^ (b & c);
+            let temp2 = s0.wrapping_add(maj);
+
+            hh = g;
+            g = f;
+            f = e;
+            e = d.wrapping_add(temp1);
+            d = c;
+            c = b;
+            b = a;
+            a = temp1.wrapping_add(temp2);
+        }
+
+        h[0] = h[0].wrapping_add(a);
+        h[1] = h[1].wrapping_add(b);
+        h[2] = h[2].wrapping_add(c);
+        h[3] = h[3].wrapping_add(d);
+        h[4] = h[4].wrapping_add(e);
+        h[5] = h[5].wrapping_add(f);
+        h[6] = h[6].wrapping_add(g);
+        h[7] = h[7].wrapping_add(hh);
+    }
+
+    let mut out = [0u8; 32];
+    for (i, word) in h.iter().enumerate() {
+        out[4 * i..4 * i + 4].copy_from_slice(&word.to_be_bytes());
+    }
+    out
+}
+
+/// Pure hash-based FRI/STARK backend trait (implemented via Plonky3 / BabyBear / Goldilocks verifier crate).
+pub trait HashBasedFriStarkVerifier {
+    fn verify_fri_stark_proof(
+        &self,
+        program_vkey: &[u8; 32],
+        public_values: &[u8],
+        proof_bytes: &[u8],
+    ) -> Result<bool, &'static str>;
+}
+
+#[derive(Debug, PartialEq, Eq)]
+pub enum SettlementError {
+    InvalidGateConfig,
+    AdapterPaused,
+    EmptyPublicValues,
+    PublicValuesTooLarge,
+    ProofLengthOutOfBounds,
+    ProgramVKeyMismatch,
+    NullifierAlreadyConsumed,
+    StarkVerificationFailed(&'static str),
+}
+
+/// Defense-in-depth constant-time 32-byte digest comparison (no early-exit byte branch).
+#[inline(never)]
+pub fn ct_eq_32(a: &[u8; 32], b: &[u8; 32]) -> bool {
+    let mut diff: u8 = 0;
+    for i in 0..32 {
+        diff |= a[i] ^ b[i];
+    }
+    core::hint::black_box(diff) == 0
+}
+
+/// Cryptographic FIPS 180-4 SHA-256 length-prefixed domain nullifier binding.
+pub fn compute_domain_nullifier(
+    chain_id: u64,
+    contract_id: &[u8; 20],
+    program_vkey: &[u8; 32],
+    public_values: &[u8],
+) -> [u8; 32] {
+    let mut preimage = Vec::with_capacity(20 + 8 + 20 + 32 + 8 + public_values.len());
+    preimage.extend_from_slice(DOMAIN_TAG);
+    preimage.extend_from_slice(&chain_id.to_be_bytes());
+    preimage.extend_from_slice(contract_id);
+    preimage.extend_from_slice(program_vkey);
+    preimage.extend_from_slice(&(public_values.len() as u64).to_be_bytes());
+    preimage.extend_from_slice(public_values);
+    sha256(&preimage)
+}
+
+/// Fail-closed FRI/STARK settlement gate with private immutable config, pause guard, and SHA-256 replay protection.
+pub struct FriStarkSettlementGate<V: HashBasedFriStarkVerifier> {
+    chain_id: u64,
+    contract_id: [u8; 20],
+    allowed_program_vkey: [u8; 32],
+    paused: bool,
+    verifier: V,
+    consumed_nullifiers: HashSet<[u8; 32]>,
+}
+
+impl<V: HashBasedFriStarkVerifier> FriStarkSettlementGate<V> {
+    pub fn new(
+        chain_id: u64,
+        contract_id: [u8; 20],
+        allowed_program_vkey: [u8; 32],
+        verifier: V,
+    ) -> Result<Self, SettlementError> {
+        if chain_id == 0 || contract_id == [0u8; 20] || allowed_program_vkey == [0u8; 32] {
+            return Err(SettlementError::InvalidGateConfig);
+        }
+        Ok(Self {
+            chain_id,
+            contract_id,
+            allowed_program_vkey,
+            paused: false,
+            verifier,
+            consumed_nullifiers: HashSet::new(),
+        })
+    }
+
+    pub fn chain_id(&self) -> u64 {
+        self.chain_id
+    }
+
+    pub fn contract_id(&self) -> &[u8; 20] {
+        &self.contract_id
+    }
+
+    pub fn allowed_program_vkey(&self) -> &[u8; 32] {
+        &self.allowed_program_vkey
+    }
+
+    pub fn is_paused(&self) -> bool {
+        self.paused
+    }
+
+    pub fn set_paused(&mut self, paused: bool) {
+        self.paused = paused;
+    }
+
+    pub fn settle(
+        &mut self,
+        program_vkey: &[u8; 32],
+        public_values: &[u8],
+        proof_bytes: &[u8],
+    ) -> Result<[u8; 32], SettlementError> {
+        if self.paused {
+            return Err(SettlementError::AdapterPaused);
+        }
+        if !ct_eq_32(program_vkey, &self.allowed_program_vkey) {
+            return Err(SettlementError::ProgramVKeyMismatch);
+        }
+        if public_values.is_empty() {
+            return Err(SettlementError::EmptyPublicValues);
+        }
+        if public_values.len() > MAX_PUBLIC_VALUES_BYTES {
+            return Err(SettlementError::PublicValuesTooLarge);
+        }
+        if proof_bytes.len() < MIN_STARK_PROOF_BYTES || proof_bytes.len() > MAX_STARK_PROOF_BYTES {
+            return Err(SettlementError::ProofLengthOutOfBounds);
+        }
+        let nullifier = compute_domain_nullifier(
+            self.chain_id,
+            &self.contract_id,
+            program_vkey,
+            public_values,
+        );
+        if self.consumed_nullifiers.contains(&nullifier) {
+            return Err(SettlementError::NullifierAlreadyConsumed);
+        }
+        let verified = self
+            .verifier
+            .verify_fri_stark_proof(program_vkey, public_values, proof_bytes)
+            .map_err(SettlementError::StarkVerificationFailed)?;
+        if !verified {
+            return Err(SettlementError::StarkVerificationFailed("invalid_fri_stark_proof"));
+        }
+        self.consumed_nullifiers.insert(nullifier);
+        Ok(nullifier)
+    }
+}
+"""
+
+ZK_BRIDGE_CIRCUIT_BREAKER_POLICY_YAML = """# Plan B [P0.2 / Wave B2.2] — Operational ZK Bridge Circuit-Breaker & Staged Pairing Exit Policy
+# Addresses Botrel ePrint 2026/2831 (PEER_REVIEWED: BN254 STNFS 2^95.4 vs BLS12-381 2^120.4) and
+# NSA PP-26-4956 (OFFICIAL_POLICY: Dec 2, 2026 pairing-curve warning).
+# Governs live DeFi/L2 bridges transitioning off legacy 254-bit pairing verifiers without emergency TVL loss.
+
+apiVersion: zksecurity.socrateai.io/v1alpha1
+kind: ZkBridgeCircuitBreakerPolicy
+metadata:
+  name: planb-b2-staged-pairing-exit
+  labels:
+    workstream: B2
+    priority: P0
+spec:
+  epistemic_basis:
+    classical_stnfs_model: "PEER_REVIEWED (Botrel ePrint 2026/2831)"
+    evm_precompiles: "OFFICIAL_POLICY (Ethereum Pectra EIP-2537 0x0b..0x11)"
+    regulatory_guidance: "OFFICIAL_POLICY (NSA PP-26-4956 Dec 2, 2026)"
+
+  day1_circuit_breaker:
+    # Reference guard contract: patches/wave2/p0_bn254_migration/BN254TimelockGuard.sol
+    guard_pattern: "TimelockGuard25BucketRolling"
+    rolling_window_hours: 24
+    rolling_bucket_count: 25
+    max_daily_outflow_pct_tvl: 5.0
+    large_withdrawal_timelock_hours: 48
+    guardian_pause_quorum_min: "2-of-3"
+    auto_pause_triggers:
+      - "Rolling 24h outflow exceeds 5% of bridge TVL"
+      - "Duplicate nullifier or non-canonical Fp/Fr proof element submission burst"
+      - "Unexpected verifier verification-key hash mutation"
+
+  staged_migration_targets:
+    stage_1_interim_classical_bridge:
+      curve: "BLS12-381"
+      evm_standard: "EIP-2537"
+      precompiles:
+        - "0x0b (BLS12_G1ADD)"
+        - "0x0c (BLS12_G1MSM)"
+        - "0x0f (BLS12_PAIRING_CHECK)"
+      stnfs_classical_bits: 120.4
+      require_canonical_fp_fr_bounds: true
+      require_g1_g2_subgroup_checks: true
+      shadow_dual_proof_ramp_days: 14
+      # Reference verifier: patches/industry_plan_b/b2_bn254_zk/eip2537_bls12_381_groth16_verifier.sol
+      reference_verifier_contract: "EIP2537BLS12381Groth16Verifier"
+
+    stage_2_permanent_post_quantum_exit:
+      proof_system: "Hash-Based STARK / FRI"
+      allowed_fields:
+        - "Goldilocks"
+        - "BabyBear"
+      pairing_assumption: false
+      forbid_legacy_254bit_snark_wrapper_on_chain: true
+      # Reference adapters: StarkBridgeSettlementAdapter.sol & halo2_kzg_to_fri_stark_migration.rs
+      reference_adapters:
+        - "StarkBridgeSettlementAdapter"
+        - "FriStarkSettlementGate"
+"""
+
 # ---------------------------------------------------------------------------
 # Workstream B3 [P1]: Enterprise VPN & IPsec HNDL Shield (Libreswan + WG Rotator)
 # ---------------------------------------------------------------------------
@@ -2354,6 +2912,9 @@ def generate_industry_plan_b_kit(out_dir: Path) -> Dict[str, Any]:
         "b2_bn254_zk/gnark_bls12_381_migration.go": GNARK_BLS12_381_MIGRATION_GO,
         "b2_bn254_zk/StarkBridgeSettlementAdapter.sol": STARK_VERIFIER_BRIDGE_ADAPTER_SOL,
         "b2_bn254_zk/circom_to_bls12_381_or_stark.sh": CIRCOM_TO_BLS12_381_OR_STARK_SH,
+        "b2_bn254_zk/eip2537_bls12_381_groth16_verifier.sol": EIP2537_BLS12_381_GROTH16_VERIFIER_SOL,
+        "b2_bn254_zk/halo2_kzg_to_fri_stark_migration.rs": HALO2_KZG_TO_FRI_STARK_MIGRATION_RS,
+        "b2_bn254_zk/zk_bridge_circuit_breaker_policy.yaml": ZK_BRIDGE_CIRCUIT_BREAKER_POLICY_YAML,
         "b3_vpn_ipsec/libreswan_rfc8784_ppk.conf": LIBRESWAN_RFC8784_PPK_CONF,
         "b3_vpn_ipsec/strongswan_rfc8784_ppk_swanctl.conf": STRONGSWAN_RFC8784_PPK_SWANCTL_CONF,
         "b3_vpn_ipsec/rosenpass_wireguard_hybrid.toml": ROSENPASS_WIREGUARD_HYBRID_TOML,
@@ -2383,7 +2944,7 @@ def generate_industry_plan_b_kit(out_dir: Path) -> Dict[str, Any]:
         written.append(rel)
 
     manifest = {
-        "kit_version": "2.9.0-planb-wave-b1-enterprise-runtimes",
+        "kit_version": "2.10.0-planb-wave-b2-zk-ecosystem",
         "scope": "Plan B General Industry Quick-Win Non-PQC & Hybrid Protection Suite (Workstreams B1-B6)",
         "epistemic_basis": "OFFICIAL_POLICY (Chrome 164 Mar 15 2027, NSA PP-26-4956, NIST IR 8547, RFC 8784, RFC 8725, RFC 10024, EIP-2537, BIP-360 P2MR)",
         "workstreams": {
@@ -2412,6 +2973,9 @@ def generate_industry_plan_b_kit(out_dir: Path) -> Dict[str, Any]:
                 "gnark BLS12-381 EIP-2537",
                 "Hash-Based STARK Settlement Adapter",
                 "Circom/snarkjs/Arkworks -> BLS12-381 / STARK Dry-Run Exit Helper",
+                "Hardened EIP-2537 BLS12-381 Groth16 Verifier (0x0b/0x0c/0x0f, Fp/Fr bounds)",
+                "Rust Zero-Pairing FRI/STARK Settlement Adapter (Plonky3/BabyBear/Goldilocks)",
+                "ZK Bridge Circuit-Breaker & Staged Pairing Exit Policy YAML",
             ],
             "B3_P1_VPN_IPsec": [
                 "Libreswan RFC 8784 Mandatory PPK",
@@ -2730,7 +3294,8 @@ _RULE_TO_WORKSTREAM: Dict[str, Tuple[str, str, str]] = {
     "bn254-precompile-ecpairing": ("B2", "P0", "Wrap bridge in 25-bucket rolling BN254TimelockGuard.sol -> migrate to EIP-2537 BLS12-381 or STARK"),
     "bn254-precompile-ecadd-ecmul": ("B2", "P0", "Recompile circuit onto EIP-2537 BLS12-381 (gnark/snarkjs) or SP1/Plonky3 STARK"),
     "bn254-curve-identifier": ("B2", "P0", "Replace BN254/alt_bn128/bn256/ark_bn254 dependency with EIP-2537 BLS12-381 or hash-based STARK"),
-    "bn254-zk-toolchain-default": ("B2", "P0", "Recompile snarkjs/Circom/ZoKrates circuit onto --prime bls12381 (EIP-2537) or hash-based STARK/FRI"),
+    "bn254-zk-toolchain-default": ("B2", "P0", "Recompile snarkjs/Circom/Noir/Halo2/ZoKrates circuit onto --prime bls12381 (EIP-2537) or hash-based STARK/FRI"),
+    "bn254-snark-wrapped-stark": ("B2", "P0", "Eliminate BN254 Groth16/PLONK/UltraHonk on-chain wrapper around STARK proofs; verify native FRI/STARK or interim EIP-2537 BLS12-381"),
     "bn254-hardcoded-field-prime": ("B2", "P0", "Eliminate hardcoded BN254 field modulus; recompile onto BLS12-381 or hash-based STARK"),
     # B3 [P1] VPN / IKE / DH
     "crypto-deprecated-dh-ike": ("B3", "P1", "Strip IKE groups 22-24 & MODP<=2048/ffdhe2048; enable RFC 8784 mandatory PPK / WireGuard PSK"),
@@ -3428,6 +3993,7 @@ _RULE_TO_STANDARD_FALLBACK: Dict[str, str] = {
     "bn254-precompile-ecadd-ecmul": "bn254",
     "bn254-curve-identifier": "bn254",
     "bn254-zk-toolchain-default": "bn254",
+    "bn254-snark-wrapped-stark": "bn254",
     "bn254-hardcoded-field-prime": "bn254",
     "crypto-deprecated-dh-ike": "modp2048",
     "jwt-unsafe-alg-policy": "jwt-none",
