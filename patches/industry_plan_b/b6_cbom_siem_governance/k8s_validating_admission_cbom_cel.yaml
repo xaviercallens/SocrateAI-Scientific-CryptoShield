@@ -1,0 +1,57 @@
+# Plan B [P1.4 / Wave B6.3] — Kubernetes 1.30+ Native ValidatingAdmissionPolicy (CEL) for CBOM Gate
+# Epistemic basis: OFFICIAL_POLICY / OPERATIONAL_GOVERNANCE (NSA PP-26-4956, Chrome 164, K8s admissionregistration.k8s.io/v1).
+# Fail-closed native admission (zero webhook latency): requires SHA-256 CBOM digest & PASS verdict on production workloads.
+apiVersion: admissionregistration.k8s.io/v1
+kind: ValidatingAdmissionPolicy
+metadata:
+  name: cryptoshield-cbom-pqc-gate-cel
+spec:
+  failurePolicy: Fail
+  matchConstraints:
+    resourceRules:
+      - apiGroups: ["apps"]
+        apiVersions: ["v1"]
+        operations: ["CREATE", "UPDATE"]
+        resources: ["deployments", "statefulsets", "daemonsets"]
+  validations:
+    - expression: >-
+        has(object.spec.template.metadata) &&
+        has(object.spec.template.metadata.annotations) &&
+        'cryptoshield.socrateai.org/cbom-sha256' in object.spec.template.metadata.annotations &&
+        object.spec.template.metadata.annotations['cryptoshield.socrateai.org/cbom-sha256'].matches('^[0-9a-f]{64}$')
+      message: "Workload must declare a valid 64-hex cryptoshield.socrateai.org/cbom-sha256 annotation."
+    - expression: >-
+        has(object.spec.template.metadata) &&
+        has(object.spec.template.metadata.annotations) &&
+        'cryptoshield.socrateai.org/pqc-gate-verdict' in object.spec.template.metadata.annotations &&
+        object.spec.template.metadata.annotations['cryptoshield.socrateai.org/pqc-gate-verdict'] == 'PASS'
+      message: "Workload requires cryptoshield.socrateai.org/pqc-gate-verdict=PASS from CryptoShield CBOM gate."
+    - expression: >-
+        !has(object.spec.template.spec.hostNetwork) || !object.spec.template.spec.hostNetwork
+      message: "Production workloads must not enable hostNetwork."
+    - expression: >-
+        object.spec.template.spec.containers.all(c,
+          has(c.securityContext) &&
+          (!has(c.securityContext.privileged) || !c.securityContext.privileged) &&
+          has(c.securityContext.allowPrivilegeEscalation) && !c.securityContext.allowPrivilegeEscalation
+        ) &&
+        (!has(object.spec.template.spec.initContainers) ||
+         object.spec.template.spec.initContainers.all(c,
+          has(c.securityContext) &&
+          (!has(c.securityContext.privileged) || !c.securityContext.privileged) &&
+          has(c.securityContext.allowPrivilegeEscalation) && !c.securityContext.allowPrivilegeEscalation
+        ))
+      message: "All containers and initContainers must disable privileged mode and allowPrivilegeEscalation."
+---
+apiVersion: admissionregistration.k8s.io/v1
+kind: ValidatingAdmissionPolicyBinding
+metadata:
+  name: cryptoshield-cbom-pqc-gate-cel-binding
+spec:
+  policyName: cryptoshield-cbom-pqc-gate-cel
+  validationActions:
+    - Deny
+  matchResources:
+    namespaceSelector:
+      matchLabels:
+        cryptoshield.socrateai.org/enforce: "true"

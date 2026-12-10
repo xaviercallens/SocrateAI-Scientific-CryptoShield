@@ -289,6 +289,7 @@ def build_wave_report_html(
     planb33 = local_b.get("plan_b_wave_b3_3_multi_cloud_vpn_mesh_ztna_audit")
     planb43 = local_b.get("plan_b_wave_b4_3_ci_oidc_supplychain_audit")
     planb53 = local_b.get("plan_b_wave_b5_3_psbt_hsm_mpc_custody_audit")
+    planb63 = local_b.get("plan_b_wave_b6_3_attestation_admission_compliance")
     rust_t = local_b.get("rust_runux_crypto_fw_tests", {})
 
     b2_bench_row = ""
@@ -499,6 +500,17 @@ def build_wave_report_html(
             f"      <td>{_esc(planb53.get('p95_ms', 0))} ms</td>\n"
             f"      <td>{_esc(planb53.get('p99_ms', 0))} ms</td>\n"
             f"      <td>{_esc(planb53.get('psbt_findings', 0))} PSBT + {_esc(planb53.get('policy_findings', 0))} policy findings, {_esc(planb53.get('dry_run_patch_diffs_count', 0))} diffs</td>\n"
+            "    </tr>\n"
+        )
+    if isinstance(planb63, dict):
+        b2_bench_row += (
+            "    <tr>\n"
+            "      <td><strong>Plan B B6.3 In-Toto, K8s VAP, OTel &amp; Compliance</strong></td>\n"
+            "      <td>In-Toto v1 DSSE CBOM + K8s CEL VAP + OTel TLS 1.3 + 5-Framework Matrix + Rule 21 diffs</td>\n"
+            f"      <td>{_esc(planb63.get('p50_ms', 0))} ms</td>\n"
+            f"      <td>{_esc(planb63.get('p95_ms', 0))} ms</td>\n"
+            f"      <td>{_esc(planb63.get('p99_ms', 0))} ms</td>\n"
+            f"      <td>att={_esc(planb63.get('attestation_verified', False))}, {_esc(planb63.get('compliance_frameworks_passed', 0))}/{_esc(planb63.get('compliance_frameworks_total', 5))} fw, {_esc(planb63.get('policy_findings', 0))} findings / {_esc(planb63.get('dry_run_patch_diffs_count', 0))} diffs</td>\n"
             "    </tr>\n"
         )
 

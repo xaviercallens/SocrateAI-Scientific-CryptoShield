@@ -1,0 +1,19 @@
+{
+  "schema": "socrateai.in_toto_cbom_attestation_policy/v1",
+  "epistemic_tag": "OFFICIAL_POLICY / OPERATIONAL_GOVERNANCE",
+  "statement_type": "https://in-toto.io/Statement/v1",
+  "dsse_payload_type": "application/vnd.in-toto+json",
+  "allowed_predicate_types": [
+    "https://cyclonedx.org/bom/v1.6",
+    "https://socrateai.org/attestations/cbom-gate/v1"
+  ],
+  "allowed_dsse_signature_algs": [
+    "ES384",
+    "PS384",
+    "ML-DSA-87"
+  ],
+  "forbid_unsigned_envelopes": true,
+  "require_rekor_tlog_inclusion": true,
+  "require_subject_sha256_digest": true,
+  "max_attestation_age_hours": 168
+}

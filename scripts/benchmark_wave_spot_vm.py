@@ -1145,6 +1145,93 @@ def run_local_benchmarks(iterations: int = 200) -> Dict[str, Any]:
         **_summarize_ms(b53_times_ms),
     }
 
+    # 3U. Plan B Wave B6.3 In-Toto v1 Attestation, K8s VAP (CEL), OTel Collector & Multi-Framework Compliance Benchmark
+    from socrate_crypto.siem_governance import (
+        build_in_toto_cbom_attestation,
+        evaluate_compliance_frameworks,
+        verify_in_toto_cbom_attestation,
+    )
+
+    b63_times_ms: List[float] = []
+    last_b63_summary: Dict[str, Any] = {}
+    _b63_cbom = {
+        "bomFormat": "CycloneDX",
+        "specVersion": "1.6",
+        "components": [
+            {"type": "cryptographic-asset", "name": "TLS-1.3", "cryptoProperties": {"assetType": "protocol"}},
+            {"type": "cryptographic-asset", "name": "ML-KEM-1024", "cryptoProperties": {"assetType": "algorithm"}},
+            {"type": "cryptographic-asset", "name": "ML-DSA-87", "cryptoProperties": {"assetType": "algorithm"}},
+            {"type": "cryptographic-asset", "name": "NIST-P384", "cryptoProperties": {"assetType": "algorithm"}},
+        ],
+    }
+    _b63_sha = "c" * 64
+    with tempfile.TemporaryDirectory() as td_b63:
+        root_b63 = Path(td_b63)
+        (root_b63 / "vap_bad.yaml").write_text(
+            "apiVersion: admissionregistration.k8s.io/v1\n"
+            "kind: ValidatingAdmissionPolicy\n"
+            "metadata:\n"
+            "  name: bad-vap\n"
+            "spec:\n"
+            "  failurePolicy: Ignore\n"
+            "---\n"
+            "apiVersion: admissionregistration.k8s.io/v1\n"
+            "kind: ValidatingAdmissionPolicyBinding\n"
+            "metadata:\n"
+            "  name: bad-vap-bind\n"
+            "spec:\n"
+            "  policyName: bad-vap\n"
+            "  validationActions: [Audit]\n",
+            encoding="utf-8",
+        )
+        (root_b63 / "otel_bad.yaml").write_text(
+            "receivers:\n"
+            "  otlp:\n"
+            "    protocols:\n"
+            "      grpc:\n"
+            "        tls:\n"
+            '          min_version: "1.2"\n'
+            "exporters:\n"
+            "  otlp/siem:\n"
+            "    endpoint: siem.internal:4317\n"
+            "    tls:\n"
+            "      insecure: true\n"
+            "service:\n"
+            "  pipelines:\n"
+            "    logs:\n"
+            "      receivers: [otlp]\n"
+            "      exporters: [otlp/siem]\n",
+            encoding="utf-8",
+        )
+        (root_b63 / "intoto_bad.json").write_text(
+            '{\n'
+            '  "schema": "socrateai.in_toto_cbom_attestation_policy/v1",\n'
+            '  "allowed_dsse_signature_algs": ["RS256"],\n'
+            '  "forbid_unsigned_envelopes": false,\n'
+            '  "require_rekor_tlog_inclusion": false,\n'
+            '  "max_attestation_age_hours": 2000\n'
+            '}\n',
+            encoding="utf-8",
+        )
+        for _ in range(15):
+            t0 = time.perf_counter_ns()
+            att_b = build_in_toto_cbom_attestation(_b63_cbom, subject_name="ghcr.io/org/svc:v2.20", subject_sha256=_b63_sha)
+            ver_b = verify_in_toto_cbom_attestation(att_b, expected_subject_sha256=_b63_sha)
+            comp_b = evaluate_compliance_frameworks(_b63_cbom, attestation_verified=ver_b["verified"])
+            b63_plan = generate_industry_remediation_plan(root_b63)
+            b63_times_ms.append((time.perf_counter_ns() - t0) / 1_000_000.0)
+            last_b63_summary = {
+                "attestation_verified": ver_b["verified"],
+                "compliance_frameworks_passed": comp_b["frameworks_passed"],
+                "compliance_frameworks_total": comp_b["frameworks_total"],
+                "policy_findings": b63_plan["total_findings"],
+                "dry_run_patch_diffs_count": b63_plan["dry_run_patch_diffs_count"],
+            }
+    results["plan_b_wave_b6_3_attestation_admission_compliance"] = {
+        **last_b63_summary,
+        **_summarize_ms(b63_times_ms),
+    }
+
     # 4. Rust `#![no_std]` `runux-crypto-fw` cargo test timing & exact count
     cargo_toml = ROOT / "patches" / "wave3" / "runux_kernel" / "Cargo.toml"
     cargo_bin = shutil.which("cargo") or (
@@ -1673,6 +1760,16 @@ def main(argv: Optional[List[str]] = None) -> int:
         or int(b53_res.get("dry_run_patch_diffs_count", 0)) < 3
     ):
         print("ERROR: Wave B5.3 PSBT/HSM/Safe/MPC Custody local benchmark gate failed!", file=sys.stderr)
+        return 1
+    b63_res = lb.get("plan_b_wave_b6_3_attestation_admission_compliance")
+    if (
+        not isinstance(b63_res, dict)
+        or not b63_res.get("attestation_verified")
+        or int(b63_res.get("compliance_frameworks_passed", 0)) != 5
+        or int(b63_res.get("policy_findings", 0)) < 8
+        or int(b63_res.get("dry_run_patch_diffs_count", 0)) < 3
+    ):
+        print("ERROR: Wave B6.3 In-Toto/VAP/OTel/Compliance local benchmark gate failed!", file=sys.stderr)
         return 1
     rust_res = lb.get("rust_runux_crypto_fw_tests")
     if rust_res is not None and rust_res.get("passed") is False:

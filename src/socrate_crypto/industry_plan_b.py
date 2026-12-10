@@ -6117,6 +6117,180 @@ spec:
 """
 
 # ---------------------------------------------------------------------------
+# Plan B Round 3 — Wave B6.3: Native K8s ValidatingAdmissionPolicy (CEL),
+# In-Toto v1 CBOM Attestation Policy, OpenTelemetry Hardened Collector &
+# Multi-Framework Compliance Matrix (CNSA 2.0 / NIST IR 8547 / Chrome 164 / DORA / PCI 4.0.1)
+# ---------------------------------------------------------------------------
+
+K8S_VALIDATING_ADMISSION_CBOM_CEL_YAML = """# Plan B [P1.4 / Wave B6.3] — Kubernetes 1.30+ Native ValidatingAdmissionPolicy (CEL) for CBOM Gate
+# Epistemic basis: OFFICIAL_POLICY / OPERATIONAL_GOVERNANCE (NSA PP-26-4956, Chrome 164, K8s admissionregistration.k8s.io/v1).
+# Fail-closed native admission (zero webhook latency): requires SHA-256 CBOM digest & PASS verdict on production workloads.
+apiVersion: admissionregistration.k8s.io/v1
+kind: ValidatingAdmissionPolicy
+metadata:
+  name: cryptoshield-cbom-pqc-gate-cel
+spec:
+  failurePolicy: Fail
+  matchConstraints:
+    resourceRules:
+      - apiGroups: ["apps"]
+        apiVersions: ["v1"]
+        operations: ["CREATE", "UPDATE"]
+        resources: ["deployments", "statefulsets", "daemonsets"]
+  validations:
+    - expression: >-
+        has(object.spec.template.metadata) &&
+        has(object.spec.template.metadata.annotations) &&
+        'cryptoshield.socrateai.org/cbom-sha256' in object.spec.template.metadata.annotations &&
+        object.spec.template.metadata.annotations['cryptoshield.socrateai.org/cbom-sha256'].matches('^[0-9a-f]{64}$')
+      message: "Workload must declare a valid 64-hex cryptoshield.socrateai.org/cbom-sha256 annotation."
+    - expression: >-
+        has(object.spec.template.metadata) &&
+        has(object.spec.template.metadata.annotations) &&
+        'cryptoshield.socrateai.org/pqc-gate-verdict' in object.spec.template.metadata.annotations &&
+        object.spec.template.metadata.annotations['cryptoshield.socrateai.org/pqc-gate-verdict'] == 'PASS'
+      message: "Workload requires cryptoshield.socrateai.org/pqc-gate-verdict=PASS from CryptoShield CBOM gate."
+    - expression: >-
+        !has(object.spec.template.spec.hostNetwork) || !object.spec.template.spec.hostNetwork
+      message: "Production workloads must not enable hostNetwork."
+    - expression: >-
+        object.spec.template.spec.containers.all(c,
+          has(c.securityContext) &&
+          (!has(c.securityContext.privileged) || !c.securityContext.privileged) &&
+          has(c.securityContext.allowPrivilegeEscalation) && !c.securityContext.allowPrivilegeEscalation
+        ) &&
+        (!has(object.spec.template.spec.initContainers) ||
+         object.spec.template.spec.initContainers.all(c,
+          has(c.securityContext) &&
+          (!has(c.securityContext.privileged) || !c.securityContext.privileged) &&
+          has(c.securityContext.allowPrivilegeEscalation) && !c.securityContext.allowPrivilegeEscalation
+        ))
+      message: "All containers and initContainers must disable privileged mode and allowPrivilegeEscalation."
+---
+apiVersion: admissionregistration.k8s.io/v1
+kind: ValidatingAdmissionPolicyBinding
+metadata:
+  name: cryptoshield-cbom-pqc-gate-cel-binding
+spec:
+  policyName: cryptoshield-cbom-pqc-gate-cel
+  validationActions:
+    - Deny
+  matchResources:
+    namespaceSelector:
+      matchLabels:
+        cryptoshield.socrateai.org/enforce: "true"
+"""
+
+IN_TOTO_CBOM_ATTESTATION_POLICY_JSON = """{
+  "schema": "socrateai.in_toto_cbom_attestation_policy/v1",
+  "epistemic_tag": "OFFICIAL_POLICY / OPERATIONAL_GOVERNANCE",
+  "statement_type": "https://in-toto.io/Statement/v1",
+  "dsse_payload_type": "application/vnd.in-toto+json",
+  "allowed_predicate_types": [
+    "https://cyclonedx.org/bom/v1.6",
+    "https://socrateai.org/attestations/cbom-gate/v1"
+  ],
+  "allowed_dsse_signature_algs": [
+    "ES384",
+    "PS384",
+    "ML-DSA-87"
+  ],
+  "forbid_unsigned_envelopes": true,
+  "require_rekor_tlog_inclusion": true,
+  "require_subject_sha256_digest": true,
+  "max_attestation_age_hours": 168
+}
+"""
+
+OTEL_COLLECTOR_CRYPTOSHIELD_PIPELINE_YAML = """# Plan B [P1.4 / Wave B6.3] — Hardened OpenTelemetry Collector Pipeline for Zero-PII CryptoShield Telemetry
+# Epistemic basis: OFFICIAL_POLICY / OPERATIONAL_GOVERNANCE (NSA PP-26-4956 Action 2 TLS 1.3 + P-384 mTLS).
+extensions:
+  health_check:
+    endpoint: 127.0.0.1:13133
+
+receivers:
+  otlp:
+    protocols:
+      grpc:
+        endpoint: 127.0.0.1:4317
+        tls:
+          min_version: "1.3"
+          cert_file: /etc/otelcol/certs/collector-p384.crt
+          key_file: /etc/otelcol/certs/collector-p384.key
+          client_ca_file: /etc/otelcol/certs/ca-p384.crt
+
+processors:
+  memory_limiter:
+    check_interval: 5s
+    limit_mib: 256
+  batch:
+    timeout: 5s
+    send_batch_size: 512
+  attributes/scrub_pii:
+    actions:
+      - key: user.email
+        action: delete
+      - key: client.address
+        action: delete
+      - key: http.request.header.authorization
+        action: delete
+
+exporters:
+  otlp/siem:
+    endpoint: siem-ingest.example.internal:4317
+    tls:
+      insecure: false
+      insecure_skip_verify: false
+      min_version: "1.3"
+      ca_file: /etc/otelcol/certs/ca-p384.crt
+      cert_file: /etc/otelcol/certs/collector-p384.crt
+      key_file: /etc/otelcol/certs/collector-p384.key
+
+service:
+  extensions: [health_check]
+  pipelines:
+    logs:
+      receivers: [otlp]
+      processors: [memory_limiter, attributes/scrub_pii, batch]
+      exporters: [otlp/siem]
+    metrics:
+      receivers: [otlp]
+      processors: [memory_limiter, batch]
+      exporters: [otlp/siem]
+"""
+
+COMPLIANCE_CONTROL_MATRIX_CNSA2_DORA_PCI4_YAML = """# Plan B [P1.4 / Wave B6.3] — Multi-Framework Cryptographic Compliance Control Matrix Policy
+# Epistemic basis: OFFICIAL_POLICY / OPERATIONAL_GOVERNANCE (NSA PP-26-4956, CNSA 2.0, NIST IR 8547, Chrome 164, EU DORA, PCI-DSS 4.0.1).
+apiVersion: compliance.socrateai.org/v1
+kind: CryptoComplianceControlMatrix
+metadata:
+  name: enterprise-cnsa2-dora-pci4-matrix
+spec:
+  require_signed_cbom_attestation: true
+  forbid_unverified_waivers: true
+  max_evidence_age_days: 30
+  max_waiver_duration_days: 90
+  frameworks:
+    - id: NSA-PP-26-4956-CNSA2
+      controls: ["PP-26-4956-A2", "PP-26-4956-A3", "CNSA-2.0"]
+      max_forbidden: 0
+      max_deprecated_deadline: 0
+    - id: CHROME-164-CA-FREEZE
+      controls: ["CHROME-164-CA-P384"]
+      cutoff_date: "2027-03-15"
+      max_deprecated_deadline: 0
+    - id: NIST-IR-8547
+      controls: ["NIST-IR-8547-INV", "FIPS-203-204-205"]
+      pqc_hybrid_required_before: "2030-01-01"
+    - id: EU-DORA-ART9
+      controls: ["DORA-ART9-2", "DORA-RTS-ART6"]
+      require_tamper_evident_attestation: true
+    - id: PCI-DSS-4.0.1-R4
+      controls: ["PCI-4.2.1", "PCI-12.3.3"]
+      tls_min_version: "1.3"
+"""
+
+# ---------------------------------------------------------------------------
 # Industry Patch Kit Generator (`patches/industry_plan_b/`)
 # ---------------------------------------------------------------------------
 
@@ -6203,6 +6377,10 @@ def generate_industry_plan_b_kit(out_dir: Path) -> Dict[str, Any]:
         "b6_cbom_siem_governance/opa_cbom_pqc_gate.rego": OPA_CBOM_PQC_GATE_REGO,
         "b6_cbom_siem_governance/github_actions_cbom_diff_sarif.yml": GITHUB_ACTIONS_CBOM_DIFF_SARIF_YML,
         "b6_cbom_siem_governance/k8s_cronjob_cbom_fleet_audit.yaml": K8S_CRONJOB_CBOM_FLEET_AUDIT_YAML,
+        "b6_cbom_siem_governance/k8s_validating_admission_cbom_cel.yaml": K8S_VALIDATING_ADMISSION_CBOM_CEL_YAML,
+        "b6_cbom_siem_governance/in_toto_cbom_attestation_policy.json": IN_TOTO_CBOM_ATTESTATION_POLICY_JSON,
+        "b6_cbom_siem_governance/otel_collector_cryptoshield_pipeline.yaml": OTEL_COLLECTOR_CRYPTOSHIELD_PIPELINE_YAML,
+        "b6_cbom_siem_governance/compliance_control_matrix_cnsa2_dora_pci4.yaml": COMPLIANCE_CONTROL_MATRIX_CNSA2_DORA_PCI4_YAML,
     }
 
     written: List[str] = []
@@ -6215,7 +6393,7 @@ def generate_industry_plan_b_kit(out_dir: Path) -> Dict[str, Any]:
         written.append(rel)
 
     manifest = {
-        "kit_version": "2.19.0-planb-wave-b5-multisig-psbt-hsm-custody",
+        "kit_version": "2.20.0-planb-wave-b6-attestation-admission-compliance",
         "scope": "Plan B General Industry Quick-Win Non-PQC & Hybrid Protection Suite (Workstreams B1-B6)",
         "epistemic_basis": "OFFICIAL_POLICY (Chrome 164 Mar 15 2027, NSA PP-26-4956, NIST IR 8547, RFC 8784, RFC 8725, RFC 10024, EIP-2537, BIP-360 P2MR)",
         "workstreams": {
@@ -6306,6 +6484,10 @@ def generate_industry_plan_b_kit(out_dir: Path) -> Dict[str, Any]:
                 "Open Policy Agent (Rego v1) Strict-Allowlist CycloneDX 1.6 CBOM Gate",
                 "GitHub Actions SHA-Pinned CBOM Drift Gate & SARIF v2.1.0 Upload Workflow",
                 "Kubernetes Restricted-PSS Scheduled CBOM Fleet Audit CronJob YAML",
+                "Kubernetes 1.30+ Native ValidatingAdmissionPolicy (CEL) CBOM Gate YAML",
+                "In-Toto v1 / DSSE CBOM Attestation Verification Policy JSON",
+                "OpenTelemetry Collector Hardened TLS 1.3 P-384 Zero-PII Telemetry Pipeline YAML",
+                "Multi-Framework Compliance Control Matrix (NSA PP-26-4956 / NIST IR 8547 / Chrome 164 / DORA / PCI 4.0.1) YAML",
             ],
         },
         "file_count": len(written),
@@ -6633,6 +6815,7 @@ _RULE_TO_WORKSTREAM: Dict[str, Tuple[str, str, str]] = {
     "custody-psbt-hsm-mpc-weak": ("B5", "P0", "Enforce PSBT v2 SIGHASH_ALL + hash-hidden outputs (`btc_psbt_airgap_signing_policy.yaml`), FIPS 140-3 L3 non-extractable Hedged ECDSA HSM (`hsm_pkcs11_hedged_ecdsa_policy.yaml`), Safe Timelock Guard (`eth_safe_timelock_guard_policy.json`), and CGGMP21/DKLs23 MPC with ZKP & identifiable abort (`mpc_threshold_ecdsa_custody_policy.yaml`)"),
     # B6 [P1] CBOM / OPA / K8s Fleet Governance (mapped into B4 supply-chain/governance bucket)
     "governance-cbom-policy-weak": ("B4", "P1", "Enforce fail-closed CBOM governance (max_forbidden=0, max_deprecated_deadline=0, allow_unknown=false), OPA default allow := false (`opa_cbom_pqc_gate.rego`), and K8s Restricted PSS (`k8s_cronjob_cbom_fleet_audit.yaml`)"),
+    "governance-admission-otel-weak": ("B4", "P0", "Enforce K8s ValidatingAdmissionPolicy `failurePolicy: Fail` & `Deny` (`k8s_validating_admission_cbom_cel.yaml`), OTel Collector TLS 1.3 mTLS (`otel_collector_cryptoshield_pipeline.yaml`), signed in-toto v1 ES384/ML-DSA-87 attestations (`in_toto_cbom_attestation_policy.json`), and strict compliance waivers (`compliance_control_matrix_cnsa2_dora_pci4.yaml`)"),
 }
 
 
@@ -6827,6 +7010,8 @@ def _rewrite_config_line_safely(
     vault_pki_key_mode: str = "",
     is_custody_policy_file: bool = False,
     is_json_file: bool = False,
+    is_otel_file: bool = False,
+    is_gov_b63_policy_file: bool = False,
 ) -> Tuple[str, List[str]]:
     """Apply conservative, directive-anchored Plan B rewrites preserving comments, CRLF, and unrelated flags."""
     if is_go_file or is_rust_file:
@@ -7868,6 +8053,52 @@ def _rewrite_config_line_safely(
                     flags=re.IGNORECASE,
                 )
                 notes.append("Replace GitHub Actions permissions: write-all with least-privilege read-all (Wave B4.3)")
+            # Rule 21 (Wave B6.3): K8s ValidatingAdmissionPolicy `failurePolicy: Ignore` -> `Fail`
+            elif (
+                yaml_doc_kind == "validatingadmissionpolicy"
+                and ev_path == ("spec", "failurepolicy")
+                and ev_val_low == "ignore"
+            ):
+                updated = re.sub(
+                    r"(\bfailurePolicy\s*:\s*['\"]?)Ignore(['\"]?)(?![A-Za-z0-9_-])",
+                    r"\g<1>Fail\g<2>",
+                    updated,
+                    count=1,
+                    flags=re.IGNORECASE,
+                )
+                notes.append("Enforce K8s ValidatingAdmissionPolicy failurePolicy: Fail (Wave B6.3)")
+            # Rule 21 (Wave B6.3): OpenTelemetry Collector TLS hardening (strictly inside per-document OTel `tls:` blocks!)
+            elif (
+                is_otel_file
+                and len(ev_path) >= 2
+                and ev_path[-2] == "tls"
+                and ev_path[-1] in ("insecure", "insecure_skip_verify")
+                and ev_val_low in ("true", "yes", "on", "1")
+            ):
+                updated = re.sub(
+                    r"(\b(?:insecure_skip_verify|insecure)\s*:\s*['\"]?)(?:true|yes|on|1)(['\"]?)(?![A-Za-z0-9_-])",
+                    r"\g<1>false\g<2>",
+                    updated,
+                    count=1,
+                    flags=re.IGNORECASE,
+                )
+                notes.append("Disable OpenTelemetry Collector insecure/insecure_skip_verify TLS bypass (Wave B6.3)")
+            elif (
+                is_otel_file
+                and len(ev_path) >= 2
+                and ev_path[-2] == "tls"
+                and ev_path[-1] in ("min_version", "max_version")
+                and ev_val_low in ("1.0", "1.1", "1.2", "tlsv1.0", "tlsv1.1", "tlsv1.2", "tls1.0", "tls1.1", "tls1.2")
+            ):
+                m_otv = re.search(
+                    r"(\b(?:min_version|max_version)\s*:\s*)(['\"]?)(?:TLSv?|tls)?1\.[012]\2(?![A-Za-z0-9_.-])",
+                    updated,
+                    re.IGNORECASE,
+                )
+                if m_otv:
+                    q_ot = m_otv.group(2) or '"'
+                    updated = updated[: m_otv.start()] + f"{m_otv.group(1)}{q_ot}1.3{q_ot}" + updated[m_otv.end() :]
+                    notes.append(f'Upgrade OpenTelemetry Collector tls.{ev_path[-1]} to "1.3" (Wave B6.3)')
 
     # Rule 19 (Wave B4.3): SPIRE Server/Agent HCL P-384 CA key & bootstrap hardening
     if is_spire_conf:
@@ -7977,32 +8208,42 @@ def _rewrite_config_line_safely(
             updated = f"{vp_lead}{vp_body}"
             notes.append("Disable HashiCorp Vault PKI role allow_glob_domains (Wave B4.3)")
 
-    # Rule 20 (Wave B5.3 / RT-B53-10 / RT-B53-13): Custody Policy safe dry-run boolean guardrails
+    # Rule 20 & 21 (Wave B5.3 / B6.3): Custody & Governance Attestation Policy safe dry-run boolean guardrails
     # Strictly string-aware for JSON (never mutates JSON string values!) and line-anchored for YAML!
-    if is_custody_policy_file:
+    if is_custody_policy_file or is_gov_b63_policy_file:
         _CUSTODY_SET_FALSE_KEYS = frozenset({
             "key_extractable",
             "allow_raw_hash_blind_signing",
             "allow_delegatecall",
             "allow_blind_eth_sign",
             "allow_unlimited_erc20_approvals",
-        })
-        _CUSTODY_SET_TRUE_KEYS = frozenset({
-            "post_sign_self_verify_required",
-            "forbid_p2tr_and_p2pk_outputs",
-            "require_change_output_verification",
-            "mandatory_hedged_rfc6979_and_post_sign_verify",
-            "require_identifiable_abort",
-            "require_paillier_blum_and_no_small_factors_zkp",
-            "forbid_single_vendor_colocated_shares",
-            "forbid_eip7702_delegated_owners",
-            "require_full_utxo_verification",
-            "require_bip32_derivation_origin",
-            "require_zero_private_key_export",
-            "key_sensitive",
-            "require_contract_only_safe",
-            "require_eip712_domain_chain_id_binding",
-        })
+        }) if is_custody_policy_file else frozenset()
+        _CUSTODY_SET_TRUE_KEYS = (
+            frozenset({
+                "post_sign_self_verify_required",
+                "forbid_p2tr_and_p2pk_outputs",
+                "require_change_output_verification",
+                "mandatory_hedged_rfc6979_and_post_sign_verify",
+                "require_identifiable_abort",
+                "require_paillier_blum_and_no_small_factors_zkp",
+                "forbid_single_vendor_colocated_shares",
+                "forbid_eip7702_delegated_owners",
+                "require_full_utxo_verification",
+                "require_bip32_derivation_origin",
+                "require_zero_private_key_export",
+                "key_sensitive",
+                "require_contract_only_safe",
+                "require_eip712_domain_chain_id_binding",
+            }) if is_custody_policy_file else frozenset()
+        ) | (
+            frozenset({
+                "forbid_unsigned_envelopes",
+                "require_rekor_tlog_inclusion",
+                "require_subject_sha256_digest",
+                "require_signed_cbom_attestation",
+                "forbid_unverified_waivers",
+            }) if is_gov_b63_policy_file else frozenset()
+        )
         if is_json_file:
             # Walk JSON tokens on the line so string VALUES like `"notes": "Never set allow_delegatecall: true"` are NEVER mutated!
             out_chunks: List[str] = []
@@ -8052,28 +8293,31 @@ def _rewrite_config_line_safely(
             if changed_f or changed_t:
                 updated = "".join(out_chunks)
                 if changed_f:
-                    notes.append("Harden custody policy guardrail to fail-closed false (Wave B5.3)")
+                    notes.append("Harden custody/governance policy guardrail to fail-closed false (Wave B5.3/B6.3)")
                 if changed_t:
-                    notes.append("Harden custody policy guardrail to fail-closed true (Wave B5.3)")
+                    notes.append("Harden custody/governance policy guardrail to fail-closed true (Wave B5.3/B6.3)")
         else:
             # YAML: strictly line-start anchored so prose values like `description: "Never set key_extractable: true"` are NEVER mutated!
-            _cf_yaml = re.compile(
-                r'^(\s*(?:-\s+)?(?:"(?:' + "|".join(_CUSTODY_SET_FALSE_KEYS) + r')"|\'(?:' + "|".join(_CUSTODY_SET_FALSE_KEYS) + r')\'|(?:' + "|".join(_CUSTODY_SET_FALSE_KEYS) + r'))\s*:\s*)(?:true|yes|on)(\s*)$',
-                re.IGNORECASE,
-            )
-            _ct_yaml = re.compile(
-                r'^(\s*(?:-\s+)?(?:"(?:' + "|".join(_CUSTODY_SET_TRUE_KEYS) + r')"|\'(?:' + "|".join(_CUSTODY_SET_TRUE_KEYS) + r')\'|(?:' + "|".join(_CUSTODY_SET_TRUE_KEYS) + r'))\s*:\s*)(?:false|no|off)(\s*)$',
-                re.IGNORECASE,
-            )
-            m_cfy = _cf_yaml.match(updated)
+            if _CUSTODY_SET_FALSE_KEYS:
+                _cf_yaml = re.compile(
+                    r'^(\s*(?:-\s+)?(?:"(?:' + "|".join(sorted(_CUSTODY_SET_FALSE_KEYS)) + r')"|\'(?:' + "|".join(sorted(_CUSTODY_SET_FALSE_KEYS)) + r')\'|(?:' + "|".join(sorted(_CUSTODY_SET_FALSE_KEYS)) + r'))\s*:\s*)(?:true|yes|on)(\s*)$',
+                    re.IGNORECASE,
+                )
+                m_cfy = _cf_yaml.match(updated)
+            else:
+                m_cfy = None
             if m_cfy:
                 updated = f"{m_cfy.group(1)}false{m_cfy.group(2)}"
-                notes.append("Harden custody policy guardrail to fail-closed false (Wave B5.3)")
-            else:
+                notes.append("Harden custody/governance policy guardrail to fail-closed false (Wave B5.3/B6.3)")
+            elif _CUSTODY_SET_TRUE_KEYS:
+                _ct_yaml = re.compile(
+                    r'^(\s*(?:-\s+)?(?:"(?:' + "|".join(sorted(_CUSTODY_SET_TRUE_KEYS)) + r')"|\'(?:' + "|".join(sorted(_CUSTODY_SET_TRUE_KEYS)) + r')\'|(?:' + "|".join(sorted(_CUSTODY_SET_TRUE_KEYS)) + r'))\s*:\s*)(?:false|no|off)(\s*)$',
+                    re.IGNORECASE,
+                )
                 m_cty = _ct_yaml.match(updated)
                 if m_cty:
                     updated = f"{m_cty.group(1)}true{m_cty.group(2)}"
-                    notes.append("Harden custody policy guardrail to fail-closed true (Wave B5.3)")
+                    notes.append("Harden custody/governance policy guardrail to fail-closed true (Wave B5.3/B6.3)")
 
     return f"{updated}{trail_ws}{comment}{eol}", notes
 
@@ -8123,6 +8367,7 @@ _RULE_TO_STANDARD_FALLBACK: Dict[str, str] = {
     "custody-eip7702-or-descriptor-weak": "secp256k1",
     "custody-psbt-hsm-mpc-weak": "secp256k1",
     "governance-cbom-policy-weak": "cbom-policy-fail-open",
+    "governance-admission-otel-weak": "k8s-vap-failure-policy-ignore",
 }
 
 
@@ -8303,8 +8548,17 @@ def generate_industry_remediation_plan(
                 )
             )
         )
-        # Keep `.json` scoped strictly to Wave B5.3 custody policies so zero unrelated JSON files are ever mutated!
-        if is_json_file and not is_custody_policy_file:
+        is_gov_b63_policy_file = (
+            path.suffix.lower() in {".yaml", ".yml", ".json"}
+            and bool(
+                re.search(
+                    r"\b(?:in_toto_cbom_attestation_policy|CryptoComplianceControlMatrix|allowed_dsse_signature_algs|forbid_unsigned_envelopes|require_rekor_tlog_inclusion|require_subject_sha256_digest|require_signed_cbom_attestation|forbid_unverified_waivers|max_attestation_age_hours|max_waiver_duration_days)\b",
+                    custody_probe_text,
+                )
+            )
+        )
+        # Keep `.json` scoped strictly to Wave B5.3 custody & Wave B6.3 governance attestation policies!
+        if is_json_file and not (is_custody_policy_file or is_gov_b63_policy_file):
             continue
         is_swanctl = path.name.lower() == "swanctl.conf" or (
             bool(re.search(r"\bconnections\s*\{", full_orig, re.IGNORECASE))
@@ -8409,6 +8663,7 @@ def generate_industry_remediation_plan(
         yaml_doc_is_linkerd_by_lineno: Dict[int, bool] = {}
         yaml_doc_is_sigstore_by_lineno: Dict[int, bool] = {}
         yaml_doc_is_gha_by_lineno: Dict[int, bool] = {}
+        yaml_doc_is_otel_by_lineno: Dict[int, bool] = {}
         if path.suffix.lower() in {".yml", ".yaml"}:
             active_for_yaml = [
                 (idx + 1, _split_line_and_comment(ln, is_properties=False)[0])
@@ -8454,6 +8709,10 @@ def generate_industry_remediation_plan(
                     and bool(re.search(r"^['\"]?on['\"]?\s*:", doc_text_rw, re.IGNORECASE | re.MULTILINE))
                     and bool(re.search(r"^['\"]?jobs['\"]?\s*:", doc_text_rw, re.IGNORECASE | re.MULTILINE))
                 )
+                doc_is_otel = (
+                    bool(re.search(r"^\s*(?:receivers|exporters)\s*:", doc_text_rw, re.IGNORECASE | re.MULTILINE))
+                    and bool(re.search(r"\b(?:pipelines|otlp|otelcol)\b", doc_text_rw, re.IGNORECASE))
+                )
                 for ev_lineno, ev_path, ev_val, ev_is_item in doc_evs:
                     yaml_events_by_lineno.setdefault(ev_lineno, []).append((ev_path, ev_val, ev_is_item))
                     yaml_doc_kind_by_lineno[ev_lineno] = doc_kind
@@ -8461,6 +8720,7 @@ def generate_industry_remediation_plan(
                     yaml_doc_is_linkerd_by_lineno[ev_lineno] = doc_is_linkerd
                     yaml_doc_is_sigstore_by_lineno[ev_lineno] = doc_is_sigstore
                     yaml_doc_is_gha_by_lineno[ev_lineno] = doc_is_gha
+                    yaml_doc_is_otel_by_lineno[ev_lineno] = doc_is_otel
                     if ev_is_item and ev_val.strip().strip("\"'").strip().lower() == "tlsv1.3":
                         yaml_paths_with_tls13.add(ev_path)
         is_ovpn_file = (
@@ -8747,6 +9007,8 @@ def generate_industry_remediation_plan(
                 vault_pki_key_mode=vault_pki_key_mode_by_lineno.get(idx + 1, ""),
                 is_custody_policy_file=is_custody_policy_file,
                 is_json_file=is_json_file,
+                is_otel_file=yaml_doc_is_otel_by_lineno.get(idx + 1, False),
+                is_gov_b63_policy_file=is_gov_b63_policy_file,
             )
             new_lines.append(rewritten)
             for n in line_notes:

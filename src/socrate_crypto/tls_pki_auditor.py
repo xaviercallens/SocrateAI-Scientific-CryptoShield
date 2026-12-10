@@ -7654,12 +7654,441 @@ def audit_config_directory(target_dir: Path, ignore_dirs: Optional[Sequence[str]
 
                             _walk_json_b53(j_root)
 
-    # REX-002, RT-B33-08 & RT-B53-05: Apply audited `.cryptoshieldignore` & inline suppressions (NEVER suppressing secret/key-leak, VPN PSK, or HSM key-extractable rules!)
+            # ------------------------------------------------------------------
+            # Plan B Wave B6.3: K8s ValidatingAdmissionPolicy (CEL), OpenTelemetry
+            # Collector TLS, In-Toto v1/DSSE Attestation & Compliance Matrix Auditor
+            # ------------------------------------------------------------------
+            if path.suffix.lower() in {".yml", ".yaml"}:
+                b63_docs: List[List[Tuple[int, str]]] = []
+                cur_b6d: List[Tuple[int, str]] = []
+                for bln, bact in active_lines:
+                    if bact.strip() in ("---", "..."):
+                        if cur_b6d:
+                            b63_docs.append(cur_b6d)
+                            cur_b6d = []
+                        continue
+                    cur_b6d.append((bln, bact))
+                if cur_b6d:
+                    b63_docs.append(cur_b6d)
+
+                for b6_doc in b63_docs:
+                    b6_joined = "\n".join(a for _, a in b6_doc)
+                    b6_evs = iter_yaml_key_path_events(b6_doc)
+                    b6_kind = ""
+                    b6_api = ""
+                    for _ln, ep, ev, _ii in b6_evs:
+                        if ep == ("kind",):
+                            b6_kind = ev.strip().strip("\"'").strip().lower()
+                        elif ep == ("apiversion",):
+                            b6_api = ev.strip().strip("\"'").strip().lower()
+
+                    # 1. K8s ValidatingAdmissionPolicy & ValidatingAdmissionPolicyBinding
+                    if b6_kind == "validatingadmissionpolicy":
+                        for bln, ep, ev, _ii in b6_evs:
+                            ev_l = ev.strip().strip("\"'").strip().lower()
+                            if ep == ("spec", "failurepolicy") and ev_l == "ignore":
+                                findings.append(
+                                    AuditFinding(
+                                        rule_id="governance-admission-otel-weak",
+                                        severity="CRITICAL",
+                                        standard="Kubernetes admissionregistration.k8s.io/v1 / Plan B Wave B6.3",
+                                        location=f"{rel}:{bln}",
+                                        summary="Kubernetes ValidatingAdmissionPolicy configures `spec.failurePolicy: Ignore`, failing open on admission/CEL errors.",
+                                        remediation="Enforce `spec.failurePolicy: Fail` (`k8s_validating_admission_cbom_cel.yaml`).",
+                                        matched_token="k8s-vap-failure-policy-ignore",
+                                    )
+                                )
+                    elif b6_kind == "validatingadmissionpolicybinding":
+                        va_vals: List[str] = []
+                        va_ln = 0
+                        spec_ln = 0
+                        kind_ln = 0
+                        for bln, ep, ev, _ii in b6_evs:
+                            if ep == ("kind",) and not kind_ln:
+                                kind_ln = bln
+                            elif ep and ep[0] == "spec" and not spec_ln:
+                                spec_ln = bln
+                            if ep == ("spec", "validationactions"):
+                                if not va_ln:
+                                    va_ln = bln
+                                s_c = ev.strip().strip("\"'").strip()
+                                if s_c.startswith("[") and s_c.endswith("]"):
+                                    for part in s_c[1:-1].split(","):
+                                        p_c = part.strip().strip("\"'").strip()
+                                        if p_c:
+                                            va_vals.append(p_c.lower())
+                                elif s_c:
+                                    va_vals.append(s_c.lower())
+                        if "deny" not in va_vals:
+                            loc_ln = va_ln or spec_ln or kind_ln or (b6_doc[0][0] if b6_doc else 1)
+                            findings.append(
+                                AuditFinding(
+                                    rule_id="governance-admission-otel-weak",
+                                    severity="HIGH",
+                                    standard="Kubernetes admissionregistration.k8s.io/v1 / Plan B Wave B6.3",
+                                    location=f"{rel}:{loc_ln}",
+                                    summary="Kubernetes ValidatingAdmissionPolicyBinding omits `Deny` in `spec.validationActions` (audit/warn only or omitted).",
+                                    remediation="Include `Deny` in `spec.validationActions` for fail-closed CBOM enforcement (`k8s_validating_admission_cbom_cel.yaml`).",
+                                    matched_token="k8s-vap-audit-only",
+                                )
+                            )
+
+                    # 2. OpenTelemetry Collector TLS Hardening
+                    is_otel_doc = (
+                        bool(re.search(r"^\s*(?:receivers|exporters)\s*:", b6_joined, re.IGNORECASE | re.MULTILINE))
+                        and bool(re.search(r"\b(?:pipelines|otlp|otelcol)\b", b6_joined, re.IGNORECASE))
+                    )
+                    if is_otel_doc:
+                        for bln, ep, ev, _ii in b6_evs:
+                            ev_l = ev.strip().strip("\"'").strip().lower()
+                            if len(ep) >= 2 and ep[-2] == "tls":
+                                if ep[-1] in ("insecure", "insecure_skip_verify") and ev_l in ("true", "yes", "on", "1"):
+                                    findings.append(
+                                        AuditFinding(
+                                            rule_id="governance-admission-otel-weak",
+                                            severity="CRITICAL",
+                                            standard="NSA PP-26-4956 Action 2 / OpenTelemetry Collector / Plan B Wave B6.3",
+                                            location=f"{rel}:{bln}",
+                                            summary=f"OpenTelemetry Collector TLS config enables `{ep[-1]}: {ev.strip()}` (plaintext or unverified telemetry transport).",
+                                            remediation="Set `insecure: false`, `insecure_skip_verify: false`, and `min_version: \"1.3\"` (`otel_collector_cryptoshield_pipeline.yaml`).",
+                                            matched_token="otel-tls-insecure-enabled",
+                                        )
+                                    )
+                                elif ep[-1] in ("min_version", "max_version") and ev_l in (
+                                    "1.0", "1.1", "1.2", "tlsv1.0", "tlsv1.1", "tlsv1.2", "tls1.0", "tls1.1", "tls1.2"
+                                ):
+                                    findings.append(
+                                        AuditFinding(
+                                            rule_id="governance-admission-otel-weak",
+                                            severity="HIGH",
+                                            standard="NSA PP-26-4956 Action 2 / OpenTelemetry Collector / Plan B Wave B6.3",
+                                            location=f"{rel}:{bln}",
+                                            summary=f"OpenTelemetry Collector sets legacy `tls.{ep[-1]}: {ev.strip()}` (below TLS 1.3 floor).",
+                                            remediation='Enforce `min_version: "1.3"` (and do not cap `max_version` below `"1.3"`) with P-384 mTLS (`otel_collector_cryptoshield_pipeline.yaml`).',
+                                            matched_token="otel-tls-legacy-min-version",
+                                        )
+                                    )
+
+            # 3. In-Toto v1 / DSSE Attestation & Multi-Framework Compliance Matrix Policy Auditor (.json / .yaml / .yml)
+            if path.suffix.lower() in {".yml", ".yaml", ".json"}:
+                _GOV_B63_MARKERS = re.compile(
+                    r"\b(?:in_toto_cbom_attestation_policy|CryptoComplianceControlMatrix|allowed_dsse_signature_algs|forbid_unsigned_envelopes|require_rekor_tlog_inclusion|require_subject_sha256_digest|require_signed_cbom_attestation|forbid_unverified_waivers|max_attestation_age_hours|max_waiver_duration_days)\b"
+                )
+                if _GOV_B63_MARKERS.search(full_active):
+                    b63_seen: set = set()
+                    _DSSE_SAFE_ALGS = frozenset({
+                        "ES384", "PS384", "ES512", "PS512",
+                        "ML-DSA-65", "ML-DSA-87", "SLH-DSA-SHA2-256F", "SLH-DSA-SHA2-256S",
+                    })
+                    _B63_POLICY_KEYS = frozenset({
+                        "allowed_dsse_signature_algs",
+                        "forbid_unsigned_envelopes",
+                        "require_rekor_tlog_inclusion",
+                        "require_subject_sha256_digest",
+                        "max_attestation_age_hours",
+                        "require_signed_cbom_attestation",
+                        "forbid_unverified_waivers",
+                        "max_evidence_age_days",
+                        "max_waiver_duration_days",
+                    })
+
+                    def _emit_b63(
+                        ln_i: int,
+                        sev: str,
+                        std: str,
+                        summary: str,
+                        rem: str,
+                        tok: str,
+                        key_low: str = "",
+                        detail_key: str = "",
+                    ) -> None:
+                        k_g = (tok, key_low, detail_key, ln_i)
+                        if k_g in b63_seen:
+                            return
+                        b63_seen.add(k_g)
+                        findings.append(
+                            AuditFinding(
+                                rule_id="governance-admission-otel-weak",
+                                severity=sev,
+                                standard=std,
+                                location=f"{rel}:{ln_i}",
+                                summary=summary,
+                                remediation=rem,
+                                matched_token=tok,
+                            )
+                        )
+
+                    def _parse_b63_bool(raw_v: Any, strict_json: bool = False) -> Optional[bool]:
+                        if isinstance(raw_v, bool):
+                            return raw_v
+                        if strict_json:
+                            # RT-B63-H1: In strict JSON mode, reject string `"true"`, int `1`, objects, and arrays!
+                            return None
+                        if isinstance(raw_v, int) and raw_v in (0, 1):
+                            return bool(raw_v)
+                        if isinstance(raw_v, str):
+                            sl = raw_v.strip().strip("\"'").strip().lower()
+                            if sl in ("true", "yes", "on", "1"):
+                                return True
+                            if sl in ("false", "no", "off", "0"):
+                                return False
+                        return None
+
+                    def _parse_b63_num(raw_v: Any, strict_json: bool = False) -> Tuple[Optional[float], bool]:
+                        if raw_v is None or isinstance(raw_v, bool):
+                            return None, True
+                        if isinstance(raw_v, (int, float)):
+                            fv = float(raw_v)
+                            return (fv, False) if math.isfinite(fv) else (None, True)
+                        if strict_json:
+                            return None, True
+                        s = str(raw_v).strip().strip("\"'").strip().lower()
+                        if not s or s in ("null", "none", "~", "nan", ".nan", "inf", ".inf", "-inf", "+inf"):
+                            return None, True
+                        try:
+                            fv = float(s)
+                            return (fv, False) if math.isfinite(fv) else (None, True)
+                        except ValueError:
+                            return None, True
+
+                    def _eval_b63_kv(key_low: str, raw_val: Any, ln_i: int, strict_json: bool = False) -> None:
+                        v_bool = _parse_b63_bool(raw_val, strict_json=strict_json)
+                        v_list: Optional[List[str]] = None
+                        v_list_invalid = False
+                        if strict_json:
+                            if isinstance(raw_val, list):
+                                # Reject JSON objects (pair-lists of tuples), nested lists `[[]]`, ints, bools, empty strings
+                                if any(not isinstance(x, str) or not x.strip() for x in raw_val):
+                                    v_list_invalid = True
+                                else:
+                                    v_list = [x.strip() for x in raw_val]
+                            else:
+                                v_list_invalid = True
+                        else:
+                            if isinstance(raw_val, list):
+                                if any(not isinstance(x, str) or not x.strip().strip("\"'").strip() for x in raw_val):
+                                    v_list_invalid = True
+                                else:
+                                    v_list = [x.strip().strip("\"'").strip() for x in raw_val]
+                            elif isinstance(raw_val, str):
+                                sc = raw_val.strip().strip("\"'").strip()
+                                if sc.lower() in ("", "null", "none", "~"):
+                                    v_list = []
+                                elif sc.startswith("[") and sc.endswith("]"):
+                                    v_list = [x.strip().strip("\"'").strip() for x in sc[1:-1].split(",") if x.strip().strip("\"'").strip()]
+                                else:
+                                    v_list = [sc]
+                            elif raw_val is None:
+                                v_list = []
+                            else:
+                                v_list_invalid = True
+
+                        if key_low == "allowed_dsse_signature_algs":
+                            if v_list_invalid or v_list is None or len(v_list) == 0:
+                                _emit_b63(
+                                    ln_i,
+                                    "CRITICAL",
+                                    "In-Toto v1 / DSSE / NSA PP-26-4956 / Plan B Wave B6.3",
+                                    f"In-toto CBOM attestation policy defines an empty, malformed, or non-string-list `allowed_dsse_signature_algs` ({raw_val!r}).",
+                                    'Restrict `allowed_dsse_signature_algs` to `["ES384", "PS384", "ML-DSA-87"]` (`in_toto_cbom_attestation_policy.json`).',
+                                    "intoto-weak-dsse-alg",
+                                    key_low=key_low,
+                                    detail_key="INVALID_OR_EMPTY",
+                                )
+                            else:
+                                for alg in v_list:
+                                    au = alg.upper()
+                                    if au not in _DSSE_SAFE_ALGS:
+                                        _emit_b63(
+                                            ln_i,
+                                            "CRITICAL" if au == "NONE" else "HIGH",
+                                            "In-Toto v1 / DSSE / NSA PP-26-4956 / Plan B Wave B6.3",
+                                            f"In-toto CBOM attestation policy allows weak/unapproved DSSE signing algorithm `{alg}`.",
+                                            'Restrict `allowed_dsse_signature_algs` to `["ES384", "PS384", "ML-DSA-87"]` (`in_toto_cbom_attestation_policy.json`).',
+                                            "intoto-weak-dsse-alg",
+                                            key_low=key_low,
+                                            detail_key=au,
+                                        )
+                        elif key_low == "forbid_unsigned_envelopes" and v_bool is not True:
+                            _emit_b63(
+                                ln_i,
+                                "CRITICAL",
+                                "In-Toto v1 / DSSE / Plan B Wave B6.3",
+                                f"In-toto CBOM attestation policy fails to enforce `forbid_unsigned_envelopes: true` (got `{raw_val}`).",
+                                "Set `forbid_unsigned_envelopes: true` (`in_toto_cbom_attestation_policy.json`).",
+                                "intoto-unsigned-envelopes-allowed",
+                                key_low=key_low,
+                            )
+                        elif key_low == "require_rekor_tlog_inclusion" and v_bool is not True:
+                            _emit_b63(
+                                ln_i,
+                                "HIGH",
+                                "In-Toto v1 / Rekor Transparency Log / Plan B Wave B6.3",
+                                f"In-toto CBOM attestation policy fails to enforce `require_rekor_tlog_inclusion: true` (got `{raw_val}`).",
+                                "Set `require_rekor_tlog_inclusion: true` (`in_toto_cbom_attestation_policy.json`).",
+                                "intoto-unsigned-or-no-tlog",
+                                key_low=key_low,
+                            )
+                        elif key_low == "require_subject_sha256_digest" and v_bool is not True:
+                            _emit_b63(
+                                ln_i,
+                                "HIGH",
+                                "In-Toto v1 Subject Binding / Plan B Wave B6.3",
+                                f"In-toto CBOM attestation policy fails to enforce `require_subject_sha256_digest: true` (got `{raw_val}`).",
+                                "Set `require_subject_sha256_digest: true` (`in_toto_cbom_attestation_policy.json`).",
+                                "intoto-unsigned-or-no-tlog",
+                                key_low=key_low,
+                            )
+                        elif key_low == "max_attestation_age_hours":
+                            vn, vbad = _parse_b63_num(raw_val, strict_json=strict_json)
+                            if vbad or vn is None or vn <= 0 or vn > 720:
+                                _emit_b63(
+                                    ln_i,
+                                    "HIGH",
+                                    "In-Toto v1 Freshness / Plan B Wave B6.3",
+                                    f"In-toto CBOM attestation policy sets invalid or stale `max_attestation_age_hours: {raw_val}` (must be in (0, 720]).",
+                                    "Set `max_attestation_age_hours` to `<= 168` (`in_toto_cbom_attestation_policy.json`).",
+                                    "intoto-unsigned-or-no-tlog",
+                                    key_low=key_low,
+                                )
+                        elif key_low == "require_signed_cbom_attestation" and v_bool is not True:
+                            _emit_b63(
+                                ln_i,
+                                "HIGH",
+                                "EU DORA Art. 9 / NIST IR 8547 / Plan B Wave B6.3",
+                                f"Compliance control matrix fails to enforce `require_signed_cbom_attestation: true` (got `{raw_val}`).",
+                                "Set `require_signed_cbom_attestation: true` (`compliance_control_matrix_cnsa2_dora_pci4.yaml`).",
+                                "compliance-unverified-waivers-or-stale",
+                                key_low=key_low,
+                            )
+                        elif key_low == "forbid_unverified_waivers" and v_bool is not True:
+                            _emit_b63(
+                                ln_i,
+                                "HIGH",
+                                "EU DORA Art. 9 / PCI-DSS 4.0.1 / Plan B Wave B6.3",
+                                f"Compliance control matrix fails to enforce `forbid_unverified_waivers: true` (got `{raw_val}`).",
+                                "Set `forbid_unverified_waivers: true` (`compliance_control_matrix_cnsa2_dora_pci4.yaml`).",
+                                "compliance-unverified-waivers-or-stale",
+                                key_low=key_low,
+                            )
+                        elif key_low == "max_evidence_age_days":
+                            vn, vbad = _parse_b63_num(raw_val, strict_json=strict_json)
+                            if vbad or vn is None or vn <= 0 or vn > 90:
+                                _emit_b63(
+                                    ln_i,
+                                    "HIGH",
+                                    "EU DORA / PCI-DSS 4.0.1 Evidence Freshness / Plan B Wave B6.3",
+                                    f"Compliance matrix sets invalid or stale `max_evidence_age_days: {raw_val}` (must be in (0, 90]).",
+                                    "Set `max_evidence_age_days` to `<= 30` (`compliance_control_matrix_cnsa2_dora_pci4.yaml`).",
+                                    "compliance-unverified-waivers-or-stale",
+                                    key_low=key_low,
+                                )
+                        elif key_low == "max_waiver_duration_days":
+                            vn, vbad = _parse_b63_num(raw_val, strict_json=strict_json)
+                            if vbad or vn is None or vn <= 0 or vn > 180:
+                                _emit_b63(
+                                    ln_i,
+                                    "HIGH",
+                                    "Compliance Waiver Governance / Plan B Wave B6.3",
+                                    f"Compliance matrix sets invalid or excessive `max_waiver_duration_days: {raw_val}` (must be in (0, 180]).",
+                                    "Set `max_waiver_duration_days` to `<= 90` (`compliance_control_matrix_cnsa2_dora_pci4.yaml`).",
+                                    "compliance-unverified-waivers-or-stale",
+                                    key_low=key_low,
+                                )
+
+                    if path.suffix.lower() in {".yml", ".yaml"}:
+                        for b6_doc in b63_docs:
+                            if not _GOV_B63_MARKERS.search("\n".join(a for _, a in b6_doc)):
+                                continue
+                            b6_pol_evs = iter_yaml_key_path_events(b6_doc)
+                            dsse_ev_lines = [bln for bln, ep, _ev, _ii in b6_pol_evs if ep and ep[-1] == "allowed_dsse_signature_algs"]
+                            for bln, ep, ev, _ii in b6_pol_evs:
+                                if ep:
+                                    _eval_b63_kv(ep[-1], ev, bln, strict_json=False)
+                            # RT-B63-H4 & RT-B63-L2-H1: Catch bare YAML block keys (`key:` -> implicit null or nested mapping) for ALL `_B63_POLICY_KEYS`!
+                            _bare_b63_re = re.compile(
+                                r'^(\s*(?:-\s+)?)["\']?(' + "|".join(sorted(_B63_POLICY_KEYS)) + r')["\']?\s*:\s*$',
+                                re.IGNORECASE,
+                            )
+                            for d_idx, (bln, bact) in enumerate(b6_doc):
+                                m_bare_b63 = _bare_b63_re.match(bact)
+                                if not m_bare_b63:
+                                    continue
+                                bare_key_low = m_bare_b63.group(2).lower()
+                                if bare_key_low == "allowed_dsse_signature_algs":
+                                    k_ind = len(m_bare_b63.group(1))
+                                    end_ln = 10**9
+                                    for nxt_ln, nxt_act in b6_doc[d_idx + 1 :]:
+                                        if not nxt_act.strip():
+                                            continue
+                                        nxt_ind = len(nxt_act) - len(nxt_act.lstrip(" "))
+                                        nxt_s = nxt_act.lstrip(" ")
+                                        if nxt_s.startswith("-") and nxt_ind >= k_ind:
+                                            continue
+                                        if nxt_ind <= k_ind:
+                                            end_ln = nxt_ln
+                                            break
+                                    if not any(bln < el < end_ln for el in dsse_ev_lines):
+                                        _eval_b63_kv("allowed_dsse_signature_algs", [], bln, strict_json=False)
+                                else:
+                                    # Scalar B6.3 policy key with empty inline RHS is ALWAYS YAML null or a nested mapping/list -> fail closed!
+                                    _eval_b63_kv(bare_key_low, None, bln, strict_json=False)
+                    else:
+                        try:
+                            j_root_b6 = json.loads(text, object_pairs_hook=list)
+                        except json.JSONDecodeError:
+                            j_root_b6 = None
+                        if j_root_b6 is not None:
+                            k_occ_b6: Dict[str, List[int]] = {}
+                            for j_idx, j_ln in enumerate(all_lines, start=1):
+                                for mk in re.finditer(r'"((?:[^"\\]|\\.)*)"\s*:', j_ln):
+                                    k_occ_b6.setdefault(mk.group(1), []).append(j_idx)
+                            k_cur_b6: Dict[str, int] = {}
+
+                            def _next_j_ln_b6(kn: str) -> int:
+                                lns = k_occ_b6.get(kn)
+                                if not lns:
+                                    return 1
+                                ci = k_cur_b6.get(kn, 0)
+                                k_cur_b6[kn] = ci + 1
+                                return lns[ci] if ci < len(lns) else lns[-1]
+
+                            def _is_pl_b6(o: Any) -> bool:
+                                return isinstance(o, list) and all(
+                                    isinstance(e, tuple) and len(e) == 2 and isinstance(e[0], str)
+                                    for e in o
+                                )
+
+                            def _walk_j_b6(node: Any) -> None:
+                                if _is_pl_b6(node):
+                                    for jk, jv in node:
+                                        ln_k = _next_j_ln_b6(jk)
+                                        key_low = jk.strip().lower()
+                                        if key_low in _B63_POLICY_KEYS:
+                                            # RT-B63-H1: Always fail-closed evaluate policy keys even when value is `{...}` or `[[]]`!
+                                            _eval_b63_kv(key_low, jv, ln_k, strict_json=True)
+                                            if _is_pl_b6(jv) and len(jv) > 0:
+                                                _walk_j_b6(jv)
+                                        elif isinstance(jv, list) and any(isinstance(x, list) for x in jv):
+                                            _walk_j_b6(jv)
+                                        elif _is_pl_b6(jv) and len(jv) > 0:
+                                            _walk_j_b6(jv)
+                                        else:
+                                            _eval_b63_kv(key_low, jv, ln_k, strict_json=True)
+                                elif isinstance(node, list):
+                                    for elem in node:
+                                        if isinstance(elem, list):
+                                            _walk_j_b6(elem)
+
+                            _walk_j_b6(j_root_b6)
+
+    # REX-002, RT-B33-08, RT-B53-05 & RT-B63-H4: Apply audited `.cryptoshieldignore` & inline suppressions (NEVER suppressing secret/key-leak, VPN PSK, HSM key-extractable, or unsigned in-toto envelope rules!)
     _NON_SUPPRESSIBLE_TOKENS = frozenset({
         "azure-vpn-hardcoded-shared-key",
         "gcp-vpn-hardcoded-shared-secret",
         "hsm-key-extractable-enabled",
         "psbt-xprv-leak",
+        "intoto-unsigned-envelopes-allowed",
     })
     active_findings: List[AuditFinding] = []
     suppressed_findings: List[Dict[str, str]] = []
