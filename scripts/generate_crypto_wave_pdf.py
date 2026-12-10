@@ -290,6 +290,7 @@ def build_wave_report_html(
     planb43 = local_b.get("plan_b_wave_b4_3_ci_oidc_supplychain_audit")
     planb53 = local_b.get("plan_b_wave_b5_3_psbt_hsm_mpc_custody_audit")
     planb63 = local_b.get("plan_b_wave_b6_3_attestation_admission_compliance")
+    planb14 = local_b.get("plan_b_wave_b1_4_edge_certmgr_gateway_etcd")
     rust_t = local_b.get("rust_runux_crypto_fw_tests", {})
 
     b2_bench_row = ""
@@ -511,6 +512,17 @@ def build_wave_report_html(
             f"      <td>{_esc(planb63.get('p95_ms', 0))} ms</td>\n"
             f"      <td>{_esc(planb63.get('p99_ms', 0))} ms</td>\n"
             f"      <td>att={_esc(planb63.get('attestation_verified', False))}, {_esc(planb63.get('compliance_frameworks_passed', 0))}/{_esc(planb63.get('compliance_frameworks_total', 5))} fw, {_esc(planb63.get('policy_findings', 0))} findings / {_esc(planb63.get('dry_run_patch_diffs_count', 0))} diffs</td>\n"
+            "    </tr>\n"
+        )
+    if isinstance(planb14, dict):
+        b2_bench_row += (
+            "    <tr>\n"
+            "      <td><strong>Plan B B1.4 Edge CDN, cert-manager, Gateway API &amp; etcd</strong></td>\n"
+            "      <td>Cloudflare Strict TLS 1.3 + cert-manager P-384 + K8s Gateway API + etcd mTLS + Rule 22 diffs</td>\n"
+            f"      <td>{_esc(planb14.get('p50_ms', 0))} ms</td>\n"
+            f"      <td>{_esc(planb14.get('p95_ms', 0))} ms</td>\n"
+            f"      <td>{_esc(planb14.get('p99_ms', 0))} ms</td>\n"
+            f"      <td>{_esc(planb14.get('total_findings', 0))} findings, {_esc(planb14.get('dry_run_patch_diffs_count', 0))} dry-run diffs</td>\n"
             "    </tr>\n"
         )
 

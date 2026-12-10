@@ -1,0 +1,38 @@
+# Plan B [P0.4 / Wave B1.4] — CNCF cert-manager v1 ECDSA P-384 ClusterIssuer & Rotating Certificate
+# Epistemic basis: OFFICIAL_POLICY (Chrome 164 Mar 15 2027 CA freeze, NSA PP-26-4956 Action 3 P-384 interim floor).
+# Eliminates default legacy 2048-bit key generation and enforces fresh private-key rotation on every renewal.
+apiVersion: cert-manager.io/v1
+kind: ClusterIssuer
+metadata:
+  name: letsencrypt-prod-p384
+spec:
+  acme:
+    server: https://acme-v02.api.letsencrypt.org/directory
+    email: pki-ops@example.internal
+    privateKeySecretRef:
+      name: acme-account-p384-key
+    solvers:
+      - http01:
+          ingress:
+            ingressClassName: nginx
+---
+apiVersion: cert-manager.io/v1
+kind: Certificate
+metadata:
+  name: prod-edge-p384-tls
+  namespace: production
+spec:
+  secretName: prod-edge-p384-tls-secret
+  duration: 720h
+  renewBefore: 240h
+  issuerRef:
+    name: letsencrypt-prod-p384
+    kind: ClusterIssuer
+    group: cert-manager.io
+  privateKey:
+    algorithm: ECDSA
+    size: 384
+    encoding: PKCS8
+    rotationPolicy: Always
+  dnsNames:
+    - api.example.internal

@@ -1,0 +1,22 @@
+# Plan B [P0.4 / Wave B1.4] — CNCF Kubernetes Control-Plane etcd v3.5+/v3.6 TLS 1.3 P-384 mTLS Config
+# Epistemic basis: OFFICIAL_POLICY (NSA PP-26-4956 Action 2 TLS 1.3, Action 3 P-384 mTLS, CIS Kubernetes Benchmark).
+# Enforces mandatory client & peer certificate authentication, TLS 1.3 minimum, zero cleartext HTTP, and zero auto-tls.
+name: etcd-prod-node-1
+data-dir: /var/lib/etcd
+listen-peer-urls: https://10.0.1.11:2380
+listen-client-urls: https://10.0.1.11:2379
+initial-advertise-peer-urls: https://10.0.1.11:2380
+advertise-client-urls: https://10.0.1.11:2379
+tls-min-version: "TLS1.3"
+client-transport-security:
+  cert-file: /etc/etcd/pki/server-p384.crt
+  key-file: /etc/etcd/pki/server-p384.key
+  client-cert-auth: true
+  trusted-ca-file: /etc/etcd/pki/ca-p384.crt
+  auto-tls: false
+peer-transport-security:
+  cert-file: /etc/etcd/pki/peer-p384.crt
+  key-file: /etc/etcd/pki/peer-p384.key
+  client-cert-auth: true
+  trusted-ca-file: /etc/etcd/pki/peer-ca-p384.crt
+  auto-tls: false

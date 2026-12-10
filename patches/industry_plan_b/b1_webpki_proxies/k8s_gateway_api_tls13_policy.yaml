@@ -1,0 +1,53 @@
+# Plan B [P0.4 / Wave B1.4] — Kubernetes Gateway API v1 + Envoy Gateway ClientTrafficPolicy & BackendTLSPolicy
+# Epistemic basis: OFFICIAL_POLICY (NSA PP-26-4956 Action 2 TLS 1.3 floor, Chrome 164 P-384 WebPKI, RFC 8446).
+# Replaces legacy Ingress annotations with typed Gateway API TLS 1.3 edge termination and strict backend CA validation.
+apiVersion: gateway.networking.k8s.io/v1
+kind: Gateway
+metadata:
+  name: cryptoshield-edge-gw
+  namespace: production
+spec:
+  gatewayClassName: eg
+  listeners:
+    - name: https-p384
+      protocol: HTTPS
+      port: 443
+      hostname: api.example.internal
+      tls:
+        mode: Terminate
+        certificateRefs:
+          - group: ""
+            kind: Secret
+            name: prod-edge-p384-tls-secret
+---
+apiVersion: gateway.envoyproxy.io/v1alpha1
+kind: ClientTrafficPolicy
+metadata:
+  name: cryptoshield-gw-tls13-policy
+  namespace: production
+spec:
+  targetRefs:
+    - group: gateway.networking.k8s.io
+      kind: Gateway
+      name: cryptoshield-edge-gw
+  tls:
+    minVersion: "1.3"
+    alpnProtocols:
+      - h2
+---
+apiVersion: gateway.networking.k8s.io/v1alpha3
+kind: BackendTLSPolicy
+metadata:
+  name: cryptoshield-backend-mtls-policy
+  namespace: production
+spec:
+  targetRefs:
+    - group: ""
+      kind: Service
+      name: backend-api
+  validation:
+    hostname: backend.production.svc.cluster.local
+    caCertificateRefs:
+      - group: ""
+        kind: ConfigMap
+        name: cluster-p384-ca-bundle

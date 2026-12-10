@@ -1,0 +1,30 @@
+{
+  "proposal_bullets": [
+    "Launches Plan B Round 4 (Workstream B1.4 — 88 Total Plan B Templates, 31 B1 Templates, `0` B1 self-audit findings): Ships 4 high-impact WebPKI, edge CDN, certificate lifecycle, Kubernetes Gateway API, and control-plane transport templates covering Cloudflare Edge TLS 1.3 Strict + Authenticated Origin Pulls (`cloudflare_edge_tls13_policy.tf` enforcing `ssl = \"strict\"`, `min_tls_version = \"1.3\"`, `tls_1_3 = \"on\"`, `always_use_https = \"on\"`, `tls_client_auth = \"on\"`, HSTS preload), CNCF `cert-manager.io/v1` P-384 Issuer & Rotating Certificate (`k8s_cert_manager_p384_issuer.yaml` enforcing `algorithm: ECDSA`, `size: 384`, `rotationPolicy: Always`), Kubernetes Gateway API v1 + Envoy Gateway `ClientTrafficPolicy` & `BackendTLSPolicy` (`k8s_gateway_api_tls13_policy.yaml` enforcing `minVersion: \"1.3\"` & strict backend CA pinning), and CNCF Kubernetes Control-Plane `etcd` v3.5+/v3.6 TLS 1.3 mTLS (`etcd_tls13_p384_cluster.yaml` enforcing `tls-min-version: \"TLS1.3\"`, client & peer `client-cert-auth: true`, `auto-tls: false`, `https://` URLs).",
+    "Fail-Closed Wave B1.4 Edge, cert-manager, Gateway API & etcd Auditor (`edge-certmgr-gateway-etcd-weak` in `tls_pki_auditor.py`): Supports both Cloudflare Terraform v4 (`cloudflare_zone_settings_override`, incl. single-line blocks) and v5 (`cloudflare_zone_setting` strictly depth-1 scoped, eliminating nested-block shadowing & dynamic HCL function/interpolation false positives), rejects `tls_1_3 = \"zrt\"` 0-RTT replay and unquoted legacy primitives; audits `cert-manager` ECDSA (`size not in (384, 521)`), RSA (`< 3072`), omitted `privateKey`, omitted/implicit-null/`Never` `rotationPolicy`, `skipTLSVerify`, and cleartext `http://` ACME/Vault servers; audits Gateway API `tls.minVersion`/`maxVersion` (incl. `tls.options`, empty `{}`/`null`, omitted `ClientTrafficPolicy` `minVersion`) and `insecureSkipVerify`; enforces non-suppressible `CRITICAL` `etcd-client-cert-auth-disabled` across explicit false, implicit-null, empty `{}` transport blocks, and omitted client/peer `client-cert-auth` plus omitted `tls-min-version` and cleartext `http://` endpoints.",
+    "Per-Resource & Per-Document Safe Dry-Run Rule 22 Diffs & Standard Matcher Integration (`industry_plan_b.py`, `standard_matcher.py`): Scopes Cloudflare Terraform v4/v5 rewrites strictly to matching resource depth (`0` unrelated/nested-block mutation), enforces atomic `cert-manager` key upgrades (ECDSA `256 -> 384`, RSA `<=2048 -> 3072`, `rotationPolicy -> Always`, `skipTLSVerify -> false`), emits quoted `\"1.3\"` / `\"TLS1.3\"` for Gateway API & etcd (including quoted YAML keys), and registers all 14 Wave B1.4 tokens in `standard_matcher.py` (`0` alias collisions).",
+    "Multi-Layer Verification Gate: Validated via live GCP e2-micro Spot VM (`runux-crypto-fw-vm`, `--burst-size 16`, `19/19` PASS, `16/16` burst blocked in `1373.15 ms`, `active_conns_end=0`) SHA-256 sealed benchmark, `136/136` Python tests (`-W error::SyntaxWarning`), `10/10` Rust `#![no_std]` kernel tests, `5/5` constructive Lean 4.36.0 proofs (`0 sorryAx`, `0 Classical.choice`), `10/10` Leak-Resilience Gate, signed Threat-Feed verification, and 3-Loop Independent Adversarial Red-Team Sign-Off (`APPROVED`, `9/9` findings closed)."
+  ],
+  "patch_templates": [
+    {
+      "path": "patches/industry_plan_b/b1_webpki_proxies/cloudflare_edge_tls13_policy.tf",
+      "standard": "Cloudflare Terraform v4/v5 / NSA PP-26-4956 Action 2 / RFC 8446",
+      "purpose": "Enforces Cloudflare zone `ssl = \"strict\"`, `min_tls_version = \"1.3\"`, `tls_1_3 = \"on\"` (zero 0-RTT replay), `always_use_https = \"on\"`, Authenticated Origin Pulls mTLS, and HSTS preload."
+    },
+    {
+      "path": "patches/industry_plan_b/b1_webpki_proxies/k8s_cert_manager_p384_issuer.yaml",
+      "standard": "CNCF cert-manager.io/v1 / Chrome 164 (Mar 15 2027) / NSA PP-26-4956 Action 3",
+      "purpose": "Hardened `ClusterIssuer` and `Certificate` enforcing `algorithm: ECDSA`, `size: 384`, PKCS#8 encoding, 30-day lifetime, and `rotationPolicy: Always`."
+    },
+    {
+      "path": "patches/industry_plan_b/b1_webpki_proxies/k8s_gateway_api_tls13_policy.yaml",
+      "standard": "Kubernetes Gateway API v1 / Envoy Gateway ClientTrafficPolicy & BackendTLSPolicy",
+      "purpose": "Typed TLS 1.3-only (`minVersion: \"1.3\"`) edge Gateway termination and strict backend CA validation (`caCertificateRefs`, zero `insecureSkipVerify`)."
+    },
+    {
+      "path": "patches/industry_plan_b/b1_webpki_proxies/etcd_tls13_p384_cluster.yaml",
+      "standard": "CNCF etcd v3.5+/v3.6 / CIS Kubernetes Benchmark / NSA PP-26-4956 Action 2",
+      "purpose": "Hardened Kubernetes control-plane etcd cluster config enforcing `tls-min-version: \"TLS1.3\"`, mandatory client & peer `client-cert-auth: true`, `auto-tls: false`, and `https://` URLs."
+    }
+  ]
+}

@@ -8082,13 +8082,601 @@ def audit_config_directory(target_dir: Path, ignore_dirs: Optional[Sequence[str]
 
                             _walk_j_b6(j_root_b6)
 
-    # REX-002, RT-B33-08, RT-B53-05 & RT-B63-H4: Apply audited `.cryptoshieldignore` & inline suppressions (NEVER suppressing secret/key-leak, VPN PSK, HSM key-extractable, or unsigned in-toto envelope rules!)
+            # ------------------------------------------------------------------
+            # Plan B Round 4 — Wave B1.4: Cloudflare Edge TLS, CNCF cert-manager,
+            # Kubernetes Gateway API & CNCF etcd Control-Plane TLS 1.3 Auditor
+            # ------------------------------------------------------------------
+            if path.suffix.lower() in {".tf", ".hcl"}:
+                cf_hcl = strip_hcl_comments_and_heredocs(all_lines)
+                cf_res = ""
+                cf_depth = 0
+                cf_seen_open = False
+                cf_sid_val = ""
+                cf_val_raw = ""
+                cf_val_ln = 0
+                _HCL_REF_PREFIXES = ("var.", "local.", "module.", "data.", "each.", "self.", "count.", "path.", "terraform.")
+
+                def _extract_hcl_lit(line_s: str, attr_name: str) -> Optional[str]:
+                    m_a = re.search(rf'\b{attr_name}\s*=\s*(?:"([^"]*)"|([A-Za-z0-9_.-]+)(?![A-Za-z0-9_.-])(?!\s*[\(\[]))', line_s, re.IGNORECASE)
+                    if not m_a:
+                        return None
+                    if m_a.group(1) is not None:
+                        q_val = m_a.group(1).strip()
+                        # RT-B14-L2-M1: Skip dynamic HCL template interpolations (`"${var.x}"`, `"%{...}"`)
+                        if "${" in q_val or "%{" in q_val:
+                            return None
+                        return q_val
+                    unq = m_a.group(2).strip()
+                    if unq.lower().startswith(_HCL_REF_PREFIXES):
+                        return None
+                    return unq
+
+                def _emit_cf(ln_i: int, sev: str, summary: str, rem: str, tok: str) -> None:
+                    findings.append(
+                        AuditFinding(
+                            rule_id="edge-certmgr-gateway-etcd-weak",
+                            severity=sev,
+                            standard="NSA PP-26-4956 Action 2 / Cloudflare Edge TLS / Plan B Wave B1.4",
+                            location=f"{rel}:{ln_i}",
+                            summary=summary,
+                            remediation=rem,
+                            matched_token=tok,
+                        )
+                    )
+
+                def _inspect_cf_override_line(code_s: str, ln_i: int) -> None:
+                    v_ssl = _extract_hcl_lit(code_s, "ssl")
+                    if v_ssl is not None and v_ssl.lower() not in ("strict", "strict_ssl_only_origin_pull"):
+                        _emit_cf(
+                            ln_i,
+                            "CRITICAL",
+                            f'Cloudflare zone settings configure `ssl = "{v_ssl}"` (allows plaintext or unverified origin TLS).',
+                            'Enforce `ssl = "strict"` (`cloudflare_edge_tls13_policy.tf`).',
+                            "cloudflare-ssl-not-strict",
+                        )
+                    v_mtv = _extract_hcl_lit(code_s, "min_tls_version")
+                    if v_mtv is not None and v_mtv.lower() != "1.3":
+                        _emit_cf(
+                            ln_i,
+                            "HIGH",
+                            f'Cloudflare zone settings configure weak/invalid `min_tls_version = "{v_mtv}"` (must be `"1.3"`).',
+                            'Enforce `min_tls_version = "1.3"` (`cloudflare_edge_tls13_policy.tf`).',
+                            "cloudflare-tls-legacy-version",
+                        )
+                    v_t13 = _extract_hcl_lit(code_s, "tls_1_3")
+                    if v_t13 is not None and v_t13.lower() != "on":
+                        zrt_hint = " (0-RTT early data replay risk per RFC 8446 §8)" if v_t13.lower() == "zrt" else ""
+                        _emit_cf(
+                            ln_i,
+                            "HIGH",
+                            f'Cloudflare zone settings configure non-hardened `tls_1_3 = "{v_t13}"`{zrt_hint}.',
+                            'Enforce `tls_1_3 = "on"` (`cloudflare_edge_tls13_policy.tf`).',
+                            "cloudflare-tls13-or-https-disabled",
+                        )
+                    v_auh = _extract_hcl_lit(code_s, "always_use_https")
+                    if v_auh is not None and v_auh.lower() in ("off", "false", "0", ""):
+                        _emit_cf(
+                            ln_i,
+                            "HIGH",
+                            f'Cloudflare zone settings disable `always_use_https = "{v_auh}"`.',
+                            'Enforce `always_use_https = "on"` (`cloudflare_edge_tls13_policy.tf`).',
+                            "cloudflare-tls13-or-https-disabled",
+                        )
+                    v_tca = _extract_hcl_lit(code_s, "tls_client_auth")
+                    if v_tca is not None and v_tca.lower() in ("off", "false", "0"):
+                        _emit_cf(
+                            ln_i,
+                            "HIGH",
+                            f'Cloudflare zone settings disable Authenticated Origin Pulls (`tls_client_auth = "{v_tca}"`).',
+                            'Enforce `tls_client_auth = "on"` (`cloudflare_edge_tls13_policy.tf`).',
+                            "cloudflare-tls13-or-https-disabled",
+                        )
+
+                def _flush_cf_res() -> None:
+                    nonlocal cf_res, cf_depth, cf_seen_open, cf_sid_val, cf_val_raw, cf_val_ln
+                    if cf_res == "cloudflare_zone_setting" and cf_sid_val and cf_val_ln:
+                        vl = cf_val_raw.strip().lower()
+                        if cf_sid_val == "ssl" and vl not in ("strict", "strict_ssl_only_origin_pull"):
+                            _emit_cf(
+                                cf_val_ln,
+                                "CRITICAL",
+                                f'Cloudflare `cloudflare_zone_setting` configures `ssl = "{cf_val_raw}"` (allows plaintext or unverified origin TLS).',
+                                'Enforce `ssl = "strict"` with Authenticated Origin Pulls (`cloudflare_edge_tls13_policy.tf`).',
+                                "cloudflare-ssl-not-strict",
+                            )
+                        elif cf_sid_val == "min_tls_version" and vl != "1.3":
+                            _emit_cf(
+                                cf_val_ln,
+                                "HIGH",
+                                f'Cloudflare `cloudflare_zone_setting` configures weak/invalid `min_tls_version = "{cf_val_raw}"` (must be `"1.3"`).',
+                                'Enforce `min_tls_version = "1.3"` (`cloudflare_edge_tls13_policy.tf`).',
+                                "cloudflare-tls-legacy-version",
+                            )
+                        elif cf_sid_val == "tls_1_3" and vl != "on":
+                            zrt_hint = " (0-RTT early data replay risk per RFC 8446 §8)" if vl == "zrt" else ""
+                            _emit_cf(
+                                cf_val_ln,
+                                "HIGH",
+                                f'Cloudflare `cloudflare_zone_setting` configures non-hardened `tls_1_3 = "{cf_val_raw}"`{zrt_hint}.',
+                                'Enforce `tls_1_3 = "on"` (`cloudflare_edge_tls13_policy.tf`).',
+                                "cloudflare-tls13-or-https-disabled",
+                            )
+                        elif cf_sid_val in ("always_use_https", "tls_client_auth") and vl in ("off", "false", "0", ""):
+                            _emit_cf(
+                                cf_val_ln,
+                                "HIGH",
+                                f'Cloudflare `cloudflare_zone_setting` disables `{cf_sid_val} = "{cf_val_raw}"`.',
+                                f'Enforce `{cf_sid_val} = "on"` (`cloudflare_edge_tls13_policy.tf`).',
+                                "cloudflare-tls13-or-https-disabled",
+                            )
+                    cf_res = ""
+                    cf_depth = 0
+                    cf_seen_open = False
+                    cf_sid_val = ""
+                    cf_val_raw = ""
+                    cf_val_ln = 0
+
+                for ln_cf, code_cf, skip_cf in cf_hcl:
+                    if skip_cf or not code_cf:
+                        continue
+                    if not cf_res:
+                        m_cfr = re.search(r'\bresource\s+"(cloudflare_zone_settings_override|cloudflare_zone_setting)"\s+"[^"]*"', code_cf)
+                        if m_cfr:
+                            cf_res = m_cfr.group(1)
+                            cf_depth = hcl_brace_delta(code_cf)
+                            cf_seen_open = hcl_has_unquoted_open_brace(code_cf)
+                            if cf_res == "cloudflare_zone_settings_override":
+                                _inspect_cf_override_line(code_cf, ln_cf)
+                            elif cf_res == "cloudflare_zone_setting":
+                                v_sid = _extract_hcl_lit(code_cf, "setting_id")
+                                if v_sid is not None:
+                                    cf_sid_val = v_sid.lower()
+                                v_val = _extract_hcl_lit(code_cf, "value")
+                                if v_val is not None:
+                                    cf_val_raw = v_val
+                                    cf_val_ln = ln_cf
+                            if cf_seen_open and cf_depth <= 0:
+                                _flush_cf_res()
+                    else:
+                        if cf_res == "cloudflare_zone_settings_override":
+                            _inspect_cf_override_line(code_cf, ln_cf)
+                        elif cf_res == "cloudflare_zone_setting":
+                            # RT-B14-H1: Strictly require top-level resource depth == 1 (never shadow from nested blocks!)
+                            if cf_depth == 1 and not hcl_has_unquoted_open_brace(code_cf):
+                                v_sid = _extract_hcl_lit(code_cf, "setting_id")
+                                if v_sid is not None:
+                                    cf_sid_val = v_sid.lower()
+                                v_val = _extract_hcl_lit(code_cf, "value")
+                                if v_val is not None:
+                                    cf_val_raw = v_val
+                                    cf_val_ln = ln_cf
+                        if hcl_has_unquoted_open_brace(code_cf):
+                            cf_seen_open = True
+                        cf_depth += hcl_brace_delta(code_cf)
+                        if cf_seen_open and cf_depth <= 0:
+                            _flush_cf_res()
+                if cf_res:
+                    _flush_cf_res()
+
+            if path.suffix.lower() in {".yml", ".yaml"}:
+                b14_docs: List[List[Tuple[int, str]]] = []
+                cur_b14: List[Tuple[int, str]] = []
+                for bln, bact in active_lines:
+                    if bact.strip() in ("---", "..."):
+                        if cur_b14:
+                            b14_docs.append(cur_b14)
+                            cur_b14 = []
+                        continue
+                    cur_b14.append((bln, bact))
+                if cur_b14:
+                    b14_docs.append(cur_b14)
+
+                for b14_doc in b14_docs:
+                    b14_joined = "\n".join(a for _, a in b14_doc)
+                    b14_evs = iter_yaml_key_path_events(b14_doc)
+                    d_kind = ""
+                    d_api = ""
+                    d_kind_ln = 0
+                    for bln, ep, ev, _ii in b14_evs:
+                        if ep == ("kind",):
+                            d_kind = ev.strip().strip("\"'").strip().lower()
+                            d_kind_ln = bln
+                        elif ep == ("apiversion",):
+                            d_api = ev.strip().strip("\"'").strip().lower()
+
+                    # 1. CNCF cert-manager.io/v1 Certificate & ClusterIssuer/Issuer
+                    if d_api.startswith("cert-manager.io/"):
+                        if d_kind == "certificate":
+                            cm_alg = ""
+                            cm_size_raw: Optional[str] = None
+                            cm_size_ln = 0
+                            cm_alg_ln = 0
+                            cm_rot = ""
+                            cm_rot_ln = 0
+                            for bln, ep, ev, _ii in b14_evs:
+                                if ep == ("spec", "privatekey", "algorithm"):
+                                    cm_alg = ev.strip().strip("\"'").strip().lower()
+                                    cm_alg_ln = bln
+                                elif ep == ("spec", "privatekey", "size"):
+                                    cm_size_raw = ev.strip().strip("\"'").strip()
+                                    cm_size_ln = bln
+                                elif ep == ("spec", "privatekey", "rotationpolicy"):
+                                    cm_rot = ev.strip().strip("\"'").strip().lower()
+                                    cm_rot_ln = bln
+                            eff_alg = cm_alg or "rsa"
+                            size_int: Optional[int] = None
+                            if cm_size_raw is not None and cm_size_raw.isdigit():
+                                size_int = int(cm_size_raw)
+                            key_loc = cm_size_ln or cm_alg_ln or d_kind_ln or (b14_doc[0][0] if b14_doc else 1)
+                            if eff_alg == "ecdsa":
+                                # RT-B14-M2: cert-manager ECDSA only supports curve sizes 384 or 521 (reject 256, 2048, omitted, invalid!)
+                                if size_int not in (384, 521):
+                                    findings.append(
+                                        AuditFinding(
+                                            rule_id="edge-certmgr-gateway-etcd-weak",
+                                            severity="HIGH",
+                                            standard="Chrome 164 (Mar 15 2027) / NSA PP-26-4956 Action 3 / cert-manager v1 / Plan B Wave B1.4",
+                                            location=f"{rel}:{key_loc}",
+                                            summary=f"cert-manager Certificate uses ECDSA with weak/invalid/default key size `{cm_size_raw or 'omitted (defaults to P-256)'}` (must be `384` or `521`).",
+                                            remediation="Set `spec.privateKey.algorithm: ECDSA` and `spec.privateKey.size: 384` (`k8s_cert_manager_p384_issuer.yaml`).",
+                                            matched_token="certmgr-weak-key-params",
+                                        )
+                                    )
+                            elif eff_alg == "rsa":
+                                if size_int is None or size_int < 3072:
+                                    findings.append(
+                                        AuditFinding(
+                                            rule_id="edge-certmgr-gateway-etcd-weak",
+                                            severity="HIGH",
+                                            standard="NSA PP-26-4956 Action 3 / cert-manager v1 / Plan B Wave B1.4",
+                                            location=f"{rel}:{key_loc}",
+                                            summary=f"cert-manager Certificate uses RSA with weak/default key size `{cm_size_raw or 'omitted (defaults to RSA-2048)'}` (< 3072 bits).",
+                                            remediation="Migrate to `algorithm: ECDSA`, `size: 384` (or RSA `size: 3072` interim floor) (`k8s_cert_manager_p384_issuer.yaml`).",
+                                            matched_token="certmgr-weak-key-params",
+                                        )
+                                    )
+                            else:
+                                findings.append(
+                                    AuditFinding(
+                                        rule_id="edge-certmgr-gateway-etcd-weak",
+                                        severity="HIGH",
+                                        standard="Chrome 164 / NSA PP-26-4956 Action 3 / cert-manager v1 / Plan B Wave B1.4",
+                                        location=f"{rel}:{key_loc}",
+                                        summary=f"cert-manager Certificate declares non-P-384/unapproved key algorithm `{eff_alg}`.",
+                                        remediation="Enforce `spec.privateKey.algorithm: ECDSA` with `size: 384` (`k8s_cert_manager_p384_issuer.yaml`).",
+                                        matched_token="certmgr-weak-key-params",
+                                    )
+                                )
+                            # RT-B14-H4: cert-manager defaults omitted/null `rotationPolicy` to `Never` -> require explicit `Always`!
+                            if cm_rot != "always":
+                                rot_loc = cm_rot_ln or key_loc
+                                findings.append(
+                                    AuditFinding(
+                                        rule_id="edge-certmgr-gateway-etcd-weak",
+                                        severity="MEDIUM",
+                                        standard="WebPKI Key Hygiene / cert-manager v1 / Plan B Wave B1.4",
+                                        location=f"{rel}:{rot_loc}",
+                                        summary=f"cert-manager Certificate fails to enforce `spec.privateKey.rotationPolicy: Always` (got `{cm_rot or 'omitted (defaults to Never)'}`).",
+                                        remediation="Set `spec.privateKey.rotationPolicy: Always` (`k8s_cert_manager_p384_issuer.yaml`).",
+                                        matched_token="certmgr-no-key-rotation",
+                                    )
+                                )
+                        elif d_kind in ("clusterissuer", "issuer"):
+                            for bln, ep, ev, _ii in b14_evs:
+                                ev_clean = ev.strip().strip("\"'").strip()
+                                ev_l = ev_clean.lower()
+                                if len(ep) >= 2 and ep[0] == "spec" and ep[-1] == "skiptlsverify" and ev_l in ("true", "yes", "on", "1"):
+                                    findings.append(
+                                        AuditFinding(
+                                            rule_id="edge-certmgr-gateway-etcd-weak",
+                                            severity="CRITICAL",
+                                            standard="ACME / PKI Issuer Integrity / cert-manager v1 / Plan B Wave B1.4",
+                                            location=f"{rel}:{bln}",
+                                            summary=f"cert-manager {d_kind} enables `skipTLSVerify: {ev.strip()}` (disables CA TLS verification to ACME/Vault server).",
+                                            remediation="Remove or set `skipTLSVerify: false` (`k8s_cert_manager_p384_issuer.yaml`).",
+                                            matched_token="certmgr-issuer-skip-tls-verify",
+                                        )
+                                    )
+                                elif ep in (("spec", "acme", "server"), ("spec", "vault", "server")) and re.match(r"^http://", ev_clean, re.IGNORECASE):
+                                    findings.append(
+                                        AuditFinding(
+                                            rule_id="edge-certmgr-gateway-etcd-weak",
+                                            severity="CRITICAL",
+                                            standard="ACME / PKI Issuer Integrity / cert-manager v1 / Plan B Wave B1.4",
+                                            location=f"{rel}:{bln}",
+                                            summary=f"cert-manager {d_kind} configures cleartext `http://` issuer endpoint `{ev_clean}`.",
+                                            remediation="Use an `https://` ACME/Vault issuer server URL with trusted CA validation (`k8s_cert_manager_p384_issuer.yaml`).",
+                                            matched_token="certmgr-issuer-cleartext-http",
+                                        )
+                                    )
+
+                    # 2. Kubernetes Gateway API / Envoy Gateway ClientTrafficPolicy & BackendTLSPolicy
+                    if "gateway.networking.k8s.io/" in d_api or "gateway.envoyproxy.io/" in d_api:
+                        gw_seen_min_ver = False
+                        gw_has_tls_block = False
+                        gw_tls_ln = 0
+                        gw_flagged_ver_lns: set = set()
+                        for bln, ep, ev, _ii in b14_evs:
+                            ev_l = ev.strip().strip("\"'").strip().lower()
+                            if "tls" in ep:
+                                gw_has_tls_block = True
+                                if not gw_tls_ln:
+                                    gw_tls_ln = bln
+                            # RT-B14-H2: Allowlist `"1.3"` across both `tls.minVersion` and nested `tls.options.minVersion`!
+                            if "tls" in ep[:-1] and ep[-1] in ("minversion", "maxversion"):
+                                if ep[-1] == "minversion":
+                                    gw_seen_min_ver = True
+                                if ev_l not in ("1.3", "tls1.3", "tlsv1.3"):
+                                    gw_flagged_ver_lns.add(bln)
+                                    findings.append(
+                                        AuditFinding(
+                                            rule_id="edge-certmgr-gateway-etcd-weak",
+                                            severity="HIGH",
+                                            standard="NSA PP-26-4956 Action 2 / Kubernetes Gateway API / Plan B Wave B1.4",
+                                            location=f"{rel}:{bln}",
+                                            summary=f"Kubernetes Gateway API policy sets legacy/null/auto `tls.{ep[-1]}: {ev.strip()}` (must be `\"1.3\"`).",
+                                            remediation='Enforce `tls.minVersion: "1.3"` (`k8s_gateway_api_tls13_policy.yaml`).',
+                                            matched_token="gateway-api-tls-legacy-version",
+                                        )
+                                    )
+                            elif len(ep) >= 2 and ep[0] == "spec" and ep[-1] == "insecureskipverify" and ev_l in ("true", "yes", "on", "1"):
+                                findings.append(
+                                    AuditFinding(
+                                        rule_id="edge-certmgr-gateway-etcd-weak",
+                                        severity="CRITICAL",
+                                        standard="NSA PP-26-4956 Action 2 / Kubernetes Gateway API / Plan B Wave B1.4",
+                                        location=f"{rel}:{bln}",
+                                        summary=f"Kubernetes Gateway API policy enables `insecureSkipVerify: {ev.strip()}` (disables backend TLS certificate validation).",
+                                        remediation="Set `insecureSkipVerify: false` and pin `caCertificateRefs` (`k8s_gateway_api_tls13_policy.yaml`).",
+                                        matched_token="gateway-api-insecure-skip-verify",
+                                    )
+                                )
+                        # RT-B14-H2 & RT-B14-L2-H1: Catch bare/flow-empty/null `tls: {}` & `minVersion:` / `maxVersion:` & ClientTrafficPolicy omitting `tls.minVersion`!
+                        for bln, bact in b14_doc:
+                            if re.match(r'^\s*["\']?tls["\']?\s*:\s*(?:\{\s*\}|null|~)?\s*$', bact, re.IGNORECASE):
+                                gw_has_tls_block = True
+                                if not gw_tls_ln:
+                                    gw_tls_ln = bln
+                            m_gwn = re.match(r'^\s*["\']?(minVersion|maxVersion)["\']?\s*:\s*$', bact, re.IGNORECASE)
+                            if m_gwn and bln not in gw_flagged_ver_lns:
+                                if m_gwn.group(1).lower() == "minversion":
+                                    gw_seen_min_ver = True
+                                gw_flagged_ver_lns.add(bln)
+                                findings.append(
+                                    AuditFinding(
+                                        rule_id="edge-certmgr-gateway-etcd-weak",
+                                        severity="HIGH",
+                                        standard="NSA PP-26-4956 Action 2 / Kubernetes Gateway API / Plan B Wave B1.4",
+                                        location=f"{rel}:{bln}",
+                                        summary=f"Kubernetes Gateway API policy sets implicit-null `{m_gwn.group(1)}:` (defaults below TLS 1.3).",
+                                        remediation='Enforce `tls.minVersion: "1.3"` (`k8s_gateway_api_tls13_policy.yaml`).',
+                                        matched_token="gateway-api-tls-legacy-version",
+                                    )
+                                )
+                        if d_kind == "clienttrafficpolicy" and gw_has_tls_block and not gw_seen_min_ver:
+                            findings.append(
+                                AuditFinding(
+                                    rule_id="edge-certmgr-gateway-etcd-weak",
+                                    severity="HIGH",
+                                    standard="NSA PP-26-4956 Action 2 / Kubernetes Gateway API / Plan B Wave B1.4",
+                                    location=f"{rel}:{gw_tls_ln or d_kind_ln or (b14_doc[0][0] if b14_doc else 1)}",
+                                    summary="Envoy Gateway `ClientTrafficPolicy` configures `spec.tls` without explicit `minVersion: \"1.3\"` (defaults to TLS 1.2).",
+                                    remediation='Add `minVersion: "1.3"` under `spec.tls` (`k8s_gateway_api_tls13_policy.yaml`).',
+                                    matched_token="gateway-api-tls-legacy-version",
+                                )
+                            )
+
+                    # 3. CNCF Kubernetes Control-Plane etcd TLS 1.3 & mTLS Config
+                    is_etcd_doc = (
+                        not d_api
+                        and not d_kind
+                        and bool(
+                            re.search(
+                                r"^\s*(?:client-transport-security|peer-transport-security|listen-client-urls|listen-peer-urls|advertise-client-urls|initial-advertise-peer-urls|initial-cluster|peer-auto-tls|peer-client-cert-auth)\s*:",
+                                b14_joined,
+                                re.IGNORECASE | re.MULTILINE,
+                            )
+                        )
+                    )
+                    if is_etcd_doc:
+                        et_has_client_sec = False
+                        et_client_sec_ln = 0
+                        et_has_peer_sec = False
+                        et_peer_sec_ln = 0
+                        et_client_auth_true = False
+                        et_peer_auth_true = False
+                        et_client_auth_flagged = False
+                        et_peer_auth_flagged = False
+                        et_has_tls_min = False
+
+                        for bln, ep, ev, _ii in b14_evs:
+                            ev_l = ev.strip().strip("\"'").strip().lower()
+                            if ep and (ep[0] == "client-transport-security" or ep[-1] in ("listen-client-urls", "advertise-client-urls", "client-cert-auth")):
+                                et_has_client_sec = True
+                                if not et_client_sec_ln:
+                                    et_client_sec_ln = bln
+                            if ep and (ep[0] == "peer-transport-security" or ep[-1] in ("listen-peer-urls", "initial-advertise-peer-urls", "initial-cluster", "peer-client-cert-auth", "peer-auto-tls")):
+                                et_has_peer_sec = True
+                                if not et_peer_sec_ln:
+                                    et_peer_sec_ln = bln
+
+                            if ep in (("client-transport-security", "client-cert-auth"), ("client-cert-auth",)):
+                                if ev_l in ("true", "yes", "on", "1"):
+                                    et_client_auth_true = True
+                                else:
+                                    et_client_auth_flagged = True
+                                    findings.append(
+                                        AuditFinding(
+                                            rule_id="edge-certmgr-gateway-etcd-weak",
+                                            severity="CRITICAL",
+                                            standard="CIS Kubernetes Benchmark / NSA PP-26-4956 / CNCF etcd / Plan B Wave B1.4",
+                                            location=f"{rel}:{bln}",
+                                            summary=f"etcd client transport disables mandatory mTLS `{'.'.join(ep)}: {ev.strip()}` (unauthenticated cluster Secrets exposure).",
+                                            remediation="Enforce `client-cert-auth: true` on client transport (`etcd_tls13_p384_cluster.yaml`).",
+                                            matched_token="etcd-client-cert-auth-disabled",
+                                        )
+                                    )
+                            elif ep in (("peer-transport-security", "client-cert-auth"), ("peer-client-cert-auth",)):
+                                if ev_l in ("true", "yes", "on", "1"):
+                                    et_peer_auth_true = True
+                                else:
+                                    et_peer_auth_flagged = True
+                                    findings.append(
+                                        AuditFinding(
+                                            rule_id="edge-certmgr-gateway-etcd-weak",
+                                            severity="CRITICAL",
+                                            standard="CIS Kubernetes Benchmark / NSA PP-26-4956 / CNCF etcd / Plan B Wave B1.4",
+                                            location=f"{rel}:{bln}",
+                                            summary=f"etcd peer transport disables mandatory mTLS `{'.'.join(ep)}: {ev.strip()}` (unauthenticated peer cluster join).",
+                                            remediation="Enforce `client-cert-auth: true` on peer transport (`etcd_tls13_p384_cluster.yaml`).",
+                                            matched_token="etcd-client-cert-auth-disabled",
+                                        )
+                                    )
+                            elif ep[-1] in ("auto-tls", "peer-auto-tls") and ev_l in ("true", "yes", "on", "1"):
+                                findings.append(
+                                    AuditFinding(
+                                        rule_id="edge-certmgr-gateway-etcd-weak",
+                                        severity="HIGH",
+                                        standard="CIS Kubernetes Benchmark / CNCF etcd / Plan B Wave B1.4",
+                                        location=f"{rel}:{bln}",
+                                        summary=f"etcd config enables self-signed `{ep[-1]}: {ev.strip()}` (bypasses trusted PKI CA verification).",
+                                        remediation="Set `auto-tls: false` and supply explicit P-384 certs + `trusted-ca-file` (`etcd_tls13_p384_cluster.yaml`).",
+                                        matched_token="etcd-auto-tls-enabled",
+                                    )
+                                )
+                            elif ep in (("tls-min-version",), ("tls-max-version",)):
+                                if ep == ("tls-min-version",):
+                                    et_has_tls_min = True
+                                if ev_l not in ("tls1.3", "tlsv1.3", "1.3"):
+                                    findings.append(
+                                        AuditFinding(
+                                            rule_id="edge-certmgr-gateway-etcd-weak",
+                                            severity="HIGH",
+                                            standard="NSA PP-26-4956 Action 2 / CNCF etcd / Plan B Wave B1.4",
+                                            location=f"{rel}:{bln}",
+                                            summary=f"etcd config sets legacy/invalid `{ep[-1]}: {ev.strip()}` (must be `\"TLS1.3\"`).",
+                                            remediation='Enforce `tls-min-version: "TLS1.3"` (`etcd_tls13_p384_cluster.yaml`).',
+                                            matched_token="etcd-tls-legacy-min-version",
+                                        )
+                                    )
+                            elif ep[-1] in (
+                                "listen-client-urls",
+                                "listen-peer-urls",
+                                "advertise-client-urls",
+                                "initial-advertise-peer-urls",
+                                "initial-cluster",
+                            ) and re.search(r"http://", ev, re.IGNORECASE):
+                                findings.append(
+                                    AuditFinding(
+                                        rule_id="edge-certmgr-gateway-etcd-weak",
+                                        severity="CRITICAL",
+                                        standard="CIS Kubernetes Benchmark / NSA PP-26-4956 / CNCF etcd / Plan B Wave B1.4",
+                                        location=f"{rel}:{bln}",
+                                        summary=f"etcd `{ep[-1]}` exposes cleartext `http://` endpoint (`{ev.strip()}`).",
+                                        remediation="Enforce `https://` URLs with P-384 mTLS across all etcd endpoints (`etcd_tls13_p384_cluster.yaml`).",
+                                        matched_token="etcd-cleartext-http-listener",
+                                    )
+                                )
+
+                        # RT-B14-C1, RT-B14-H3 & RT-B14-L2-H1: Detect empty/flow-empty/null transport blocks & bare YAML implicit-null keys!
+                        cur_et_sec = ""
+                        for bln, bact in b14_doc:
+                            m_cts_hdr = re.match(r'^\s*["\']?client-transport-security["\']?\s*:\s*(\{\s*\}|null|~)?\s*$', bact, re.IGNORECASE)
+                            m_pts_hdr = re.match(r'^\s*["\']?peer-transport-security["\']?\s*:\s*(\{\s*\}|null|~)?\s*$', bact, re.IGNORECASE)
+                            if m_cts_hdr:
+                                et_has_client_sec = True
+                                cur_et_sec = "" if m_cts_hdr.group(1) else "client"
+                                if not et_client_sec_ln:
+                                    et_client_sec_ln = bln
+                            elif m_pts_hdr:
+                                et_has_peer_sec = True
+                                cur_et_sec = "" if m_pts_hdr.group(1) else "peer"
+                                if not et_peer_sec_ln:
+                                    et_peer_sec_ln = bln
+                            elif bact.strip() and not bact.startswith((" ", "\t")):
+                                cur_et_sec = ""
+
+                            m_cca_null = re.match(r'^\s*["\']?(peer-)?client-cert-auth["\']?\s*:\s*$', bact, re.IGNORECASE)
+                            if m_cca_null:
+                                if m_cca_null.group(1) or cur_et_sec == "peer":
+                                    et_peer_auth_flagged = True
+                                else:
+                                    et_client_auth_flagged = True
+                                findings.append(
+                                    AuditFinding(
+                                        rule_id="edge-certmgr-gateway-etcd-weak",
+                                        severity="CRITICAL",
+                                        standard="CIS Kubernetes Benchmark / NSA PP-26-4956 / CNCF etcd / Plan B Wave B1.4",
+                                        location=f"{rel}:{bln}",
+                                        summary="etcd transport config sets implicit-null `client-cert-auth:` (mTLS authentication not enforced).",
+                                        remediation="Enforce `client-cert-auth: true` (`etcd_tls13_p384_cluster.yaml`).",
+                                        matched_token="etcd-client-cert-auth-disabled",
+                                    )
+                                )
+                            m_tv_null = re.match(r'^\s*["\']?(tls-min-version|tls-max-version)["\']?\s*:\s*$', bact, re.IGNORECASE)
+                            if m_tv_null:
+                                if m_tv_null.group(1).lower() == "tls-min-version":
+                                    et_has_tls_min = True
+                                findings.append(
+                                    AuditFinding(
+                                        rule_id="edge-certmgr-gateway-etcd-weak",
+                                        severity="HIGH",
+                                        standard="NSA PP-26-4956 Action 2 / CNCF etcd / Plan B Wave B1.4",
+                                        location=f"{rel}:{bln}",
+                                        summary=f"etcd config sets implicit-null `{m_tv_null.group(1)}:` (defaults below TLS 1.3).",
+                                        remediation='Enforce `tls-min-version: "TLS1.3"` (`etcd_tls13_p384_cluster.yaml`).',
+                                        matched_token="etcd-tls-legacy-min-version",
+                                    )
+                                )
+
+                        # RT-B14-C1: In etcd, omitted `client-cert-auth` defaults to FALSE!
+                        doc_first_ln = b14_doc[0][0] if b14_doc else 1
+                        if et_has_client_sec and not et_client_auth_true and not et_client_auth_flagged:
+                            findings.append(
+                                AuditFinding(
+                                    rule_id="edge-certmgr-gateway-etcd-weak",
+                                    severity="CRITICAL",
+                                    standard="CIS Kubernetes Benchmark / NSA PP-26-4956 / CNCF etcd / Plan B Wave B1.4",
+                                    location=f"{rel}:{et_client_sec_ln or doc_first_ln}",
+                                    summary="etcd client transport omits `client-cert-auth: true` (etcd defaults to unauthenticated client access).",
+                                    remediation="Explicitly set `client-transport-security.client-cert-auth: true` (`etcd_tls13_p384_cluster.yaml`).",
+                                    matched_token="etcd-client-cert-auth-disabled",
+                                )
+                            )
+                        if et_has_peer_sec and not et_peer_auth_true and not et_peer_auth_flagged:
+                            findings.append(
+                                AuditFinding(
+                                    rule_id="edge-certmgr-gateway-etcd-weak",
+                                    severity="CRITICAL",
+                                    standard="CIS Kubernetes Benchmark / NSA PP-26-4956 / CNCF etcd / Plan B Wave B1.4",
+                                    location=f"{rel}:{et_peer_sec_ln or doc_first_ln}",
+                                    summary="etcd peer transport omits `client-cert-auth: true` (etcd defaults to unauthenticated peer cluster join).",
+                                    remediation="Explicitly set `peer-transport-security.client-cert-auth: true` (`etcd_tls13_p384_cluster.yaml`).",
+                                    matched_token="etcd-client-cert-auth-disabled",
+                                )
+                            )
+                        # RT-B14-H3: In etcd v3.5/v3.6, omitted `tls-min-version` defaults to TLS 1.2!
+                        if not et_has_tls_min:
+                            findings.append(
+                                AuditFinding(
+                                    rule_id="edge-certmgr-gateway-etcd-weak",
+                                    severity="HIGH",
+                                    standard="NSA PP-26-4956 Action 2 / CNCF etcd / Plan B Wave B1.4",
+                                    location=f"{rel}:{doc_first_ln}",
+                                    summary="etcd config omits `tls-min-version: \"TLS1.3\"` (defaults to legacy TLS 1.2).",
+                                    remediation='Explicitly set `tls-min-version: "TLS1.3"` (`etcd_tls13_p384_cluster.yaml`).',
+                                    matched_token="etcd-tls-legacy-min-version",
+                                )
+                            )
+
+    # REX-002, RT-B33-08, RT-B53-05, RT-B63-H4 & Wave B1.4: Apply audited `.cryptoshieldignore` & inline suppressions (NEVER suppressing secret/key-leak, VPN PSK, HSM key-extractable, unsigned in-toto envelopes, or unauthenticated etcd!)
     _NON_SUPPRESSIBLE_TOKENS = frozenset({
         "azure-vpn-hardcoded-shared-key",
         "gcp-vpn-hardcoded-shared-secret",
         "hsm-key-extractable-enabled",
         "psbt-xprv-leak",
         "intoto-unsigned-envelopes-allowed",
+        "etcd-client-cert-auth-disabled",
     })
     active_findings: List[AuditFinding] = []
     suppressed_findings: List[Dict[str, str]] = []

@@ -1232,6 +1232,84 @@ def run_local_benchmarks(iterations: int = 200) -> Dict[str, Any]:
         **_summarize_ms(b63_times_ms),
     }
 
+    # 3V. Plan B Round 4 Wave B1.4 Cloudflare Edge TLS, cert-manager P-384, K8s Gateway API & etcd TLS 1.3 Benchmark
+    b14_times_ms: List[float] = []
+    last_b14_summary: Dict[str, Any] = {}
+    with tempfile.TemporaryDirectory() as td_b14:
+        root_b14 = Path(td_b14)
+        (root_b14 / "cloudflare_bad.tf").write_text(
+            'resource "cloudflare_zone_settings_override" "bad" {\n'
+            '  zone_id = var.zone_id\n'
+            '  settings {\n'
+            '    ssl              = "flexible"\n'
+            '    min_tls_version  = "1.2"\n'
+            '    tls_1_3          = "off"\n'
+            '    always_use_https = "off"\n'
+            '  }\n'
+            '}\n',
+            encoding="utf-8",
+        )
+        (root_b14 / "certmgr_bad.yaml").write_text(
+            "apiVersion: cert-manager.io/v1\n"
+            "kind: ClusterIssuer\n"
+            "metadata:\n"
+            "  name: bad-issuer\n"
+            "spec:\n"
+            "  acme:\n"
+            "    skipTLSVerify: true\n"
+            "---\n"
+            "apiVersion: cert-manager.io/v1\n"
+            "kind: Certificate\n"
+            "metadata:\n"
+            "  name: bad-cert\n"
+            "spec:\n"
+            "  privateKey:\n"
+            "    algorithm: ECDSA\n"
+            "    size: 256\n"
+            "    rotationPolicy: Never\n",
+            encoding="utf-8",
+        )
+        (root_b14 / "gateway_bad.yaml").write_text(
+            "apiVersion: gateway.envoyproxy.io/v1alpha1\n"
+            "kind: ClientTrafficPolicy\n"
+            "metadata:\n"
+            "  name: bad-gw\n"
+            "spec:\n"
+            "  tls:\n"
+            '    minVersion: "1.2"\n'
+            "---\n"
+            "apiVersion: gateway.networking.k8s.io/v1alpha3\n"
+            "kind: BackendTLSPolicy\n"
+            "metadata:\n"
+            "  name: bad-backend\n"
+            "spec:\n"
+            "  validation:\n"
+            "    insecureSkipVerify: true\n",
+            encoding="utf-8",
+        )
+        (root_b14 / "etcd_bad.yaml").write_text(
+            "name: etcd-bad\n"
+            "listen-client-urls: http://10.0.1.11:2379\n"
+            'tls-min-version: "TLS1.2"\n'
+            "client-transport-security:\n"
+            "  client-cert-auth: false\n"
+            "  auto-tls: true\n",
+            encoding="utf-8",
+        )
+        for _ in range(15):
+            t0 = time.perf_counter_ns()
+            b14_plan = generate_industry_remediation_plan(root_b14)
+            b14_times_ms.append((time.perf_counter_ns() - t0) / 1_000_000.0)
+            last_b14_summary = {
+                "total_findings": b14_plan["total_findings"],
+                "dry_run_patch_diffs_count": b14_plan["dry_run_patch_diffs_count"],
+                "matched_standards": [m["canonical_name"] for m in b14_plan["standard_algorithm_matches"]],
+            }
+    results["plan_b_wave_b1_4_edge_certmgr_gateway_etcd"] = {
+        **last_b14_summary,
+        **_summarize_ms(b14_times_ms),
+    }
+
     # 4. Rust `#![no_std]` `runux-crypto-fw` cargo test timing & exact count
     cargo_toml = ROOT / "patches" / "wave3" / "runux_kernel" / "Cargo.toml"
     cargo_bin = shutil.which("cargo") or (
@@ -1770,6 +1848,10 @@ def main(argv: Optional[List[str]] = None) -> int:
         or int(b63_res.get("dry_run_patch_diffs_count", 0)) < 3
     ):
         print("ERROR: Wave B6.3 In-Toto/VAP/OTel/Compliance local benchmark gate failed!", file=sys.stderr)
+        return 1
+    b14_res = lb.get("plan_b_wave_b1_4_edge_certmgr_gateway_etcd")
+    if not isinstance(b14_res, dict) or int(b14_res.get("total_findings", 0)) < 12 or int(b14_res.get("dry_run_patch_diffs_count", 0)) < 4:
+        print("ERROR: Wave B1.4 Cloudflare/cert-manager/GatewayAPI/etcd local benchmark gate failed!", file=sys.stderr)
         return 1
     rust_res = lb.get("rust_runux_crypto_fw_tests")
     if rust_res is not None and rust_res.get("passed") is False:

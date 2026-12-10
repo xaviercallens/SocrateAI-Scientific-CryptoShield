@@ -6291,6 +6291,161 @@ spec:
 """
 
 # ---------------------------------------------------------------------------
+# Plan B Round 4 — Wave B1.4: Edge CDN (Cloudflare), cert-manager P-384,
+# Kubernetes Gateway API (Envoy Gateway) & etcd Control-Plane TLS 1.3 Templates
+# ---------------------------------------------------------------------------
+
+CLOUDFLARE_EDGE_TLS13_POLICY_TF = """# Plan B [P0.4 / Wave B1.4] — Cloudflare Edge TLS 1.3 Strict + Authenticated Origin Pulls (Terraform)
+# Epistemic basis: OFFICIAL_POLICY (NSA PP-26-4956 Action 2 TLS 1.3 floor, Chrome 164 CA freeze, RFC 10024 PQ/T edge).
+# Enforces end-to-end strict origin certificate verification, TLS 1.3 minimum, HSTS preload, and mTLS origin pulls.
+
+variable "cloudflare_zone_id" {
+  type        = string
+  description = "Cloudflare Zone ID injected via environment/workspace (never hardcode tokens or zone IDs)."
+}
+
+resource "cloudflare_zone_settings_override" "cryptoshield_tls13_strict" {
+  zone_id = var.cloudflare_zone_id
+
+  settings {
+    ssl                      = "strict"
+    min_tls_version          = "1.3"
+    tls_1_3                  = "on"
+    always_use_https         = "on"
+    automatic_https_rewrites = "on"
+    tls_client_auth          = "on"
+
+    security_header {
+      enabled            = true
+      preload            = true
+      max_age            = 31536000
+      include_subdomains = true
+      nosniff            = true
+    }
+  }
+}
+"""
+
+K8S_CERT_MANAGER_P384_ISSUER_YAML = """# Plan B [P0.4 / Wave B1.4] — CNCF cert-manager v1 ECDSA P-384 ClusterIssuer & Rotating Certificate
+# Epistemic basis: OFFICIAL_POLICY (Chrome 164 Mar 15 2027 CA freeze, NSA PP-26-4956 Action 3 P-384 interim floor).
+# Eliminates default legacy 2048-bit key generation and enforces fresh private-key rotation on every renewal.
+apiVersion: cert-manager.io/v1
+kind: ClusterIssuer
+metadata:
+  name: letsencrypt-prod-p384
+spec:
+  acme:
+    server: https://acme-v02.api.letsencrypt.org/directory
+    email: pki-ops@example.internal
+    privateKeySecretRef:
+      name: acme-account-p384-key
+    solvers:
+      - http01:
+          ingress:
+            ingressClassName: nginx
+---
+apiVersion: cert-manager.io/v1
+kind: Certificate
+metadata:
+  name: prod-edge-p384-tls
+  namespace: production
+spec:
+  secretName: prod-edge-p384-tls-secret
+  duration: 720h
+  renewBefore: 240h
+  issuerRef:
+    name: letsencrypt-prod-p384
+    kind: ClusterIssuer
+    group: cert-manager.io
+  privateKey:
+    algorithm: ECDSA
+    size: 384
+    encoding: PKCS8
+    rotationPolicy: Always
+  dnsNames:
+    - api.example.internal
+"""
+
+K8S_GATEWAY_API_TLS13_POLICY_YAML = """# Plan B [P0.4 / Wave B1.4] — Kubernetes Gateway API v1 + Envoy Gateway ClientTrafficPolicy & BackendTLSPolicy
+# Epistemic basis: OFFICIAL_POLICY (NSA PP-26-4956 Action 2 TLS 1.3 floor, Chrome 164 P-384 WebPKI, RFC 8446).
+# Replaces legacy Ingress annotations with typed Gateway API TLS 1.3 edge termination and strict backend CA validation.
+apiVersion: gateway.networking.k8s.io/v1
+kind: Gateway
+metadata:
+  name: cryptoshield-edge-gw
+  namespace: production
+spec:
+  gatewayClassName: eg
+  listeners:
+    - name: https-p384
+      protocol: HTTPS
+      port: 443
+      hostname: api.example.internal
+      tls:
+        mode: Terminate
+        certificateRefs:
+          - group: ""
+            kind: Secret
+            name: prod-edge-p384-tls-secret
+---
+apiVersion: gateway.envoyproxy.io/v1alpha1
+kind: ClientTrafficPolicy
+metadata:
+  name: cryptoshield-gw-tls13-policy
+  namespace: production
+spec:
+  targetRefs:
+    - group: gateway.networking.k8s.io
+      kind: Gateway
+      name: cryptoshield-edge-gw
+  tls:
+    minVersion: "1.3"
+    alpnProtocols:
+      - h2
+---
+apiVersion: gateway.networking.k8s.io/v1alpha3
+kind: BackendTLSPolicy
+metadata:
+  name: cryptoshield-backend-mtls-policy
+  namespace: production
+spec:
+  targetRefs:
+    - group: ""
+      kind: Service
+      name: backend-api
+  validation:
+    hostname: backend.production.svc.cluster.local
+    caCertificateRefs:
+      - group: ""
+        kind: ConfigMap
+        name: cluster-p384-ca-bundle
+"""
+
+ETCD_TLS13_P384_CLUSTER_YAML = """# Plan B [P0.4 / Wave B1.4] — CNCF Kubernetes Control-Plane etcd v3.5+/v3.6 TLS 1.3 P-384 mTLS Config
+# Epistemic basis: OFFICIAL_POLICY (NSA PP-26-4956 Action 2 TLS 1.3, Action 3 P-384 mTLS, CIS Kubernetes Benchmark).
+# Enforces mandatory client & peer certificate authentication, TLS 1.3 minimum, zero cleartext HTTP, and zero auto-tls.
+name: etcd-prod-node-1
+data-dir: /var/lib/etcd
+listen-peer-urls: https://10.0.1.11:2380
+listen-client-urls: https://10.0.1.11:2379
+initial-advertise-peer-urls: https://10.0.1.11:2380
+advertise-client-urls: https://10.0.1.11:2379
+tls-min-version: "TLS1.3"
+client-transport-security:
+  cert-file: /etc/etcd/pki/server-p384.crt
+  key-file: /etc/etcd/pki/server-p384.key
+  client-cert-auth: true
+  trusted-ca-file: /etc/etcd/pki/ca-p384.crt
+  auto-tls: false
+peer-transport-security:
+  cert-file: /etc/etcd/pki/peer-p384.crt
+  key-file: /etc/etcd/pki/peer-p384.key
+  client-cert-auth: true
+  trusted-ca-file: /etc/etcd/pki/peer-ca-p384.crt
+  auto-tls: false
+"""
+
+# ---------------------------------------------------------------------------
 # Industry Patch Kit Generator (`patches/industry_plan_b/`)
 # ---------------------------------------------------------------------------
 
@@ -6313,6 +6468,10 @@ def generate_industry_plan_b_kit(out_dir: Path) -> Dict[str, Any]:
         "b1_webpki_proxies/postgresql_p384_tls13.conf": POSTGRESQL_P384_TLS13_CONF,
         "b1_webpki_proxies/redis_valkey_p384_tls13.conf": REDIS_VALKEY_P384_TLS13_CONF,
         "b1_webpki_proxies/kafka_broker_p384_tls13.properties": KAFKA_BROKER_P384_TLS13_PROPERTIES,
+        "b1_webpki_proxies/cloudflare_edge_tls13_policy.tf": CLOUDFLARE_EDGE_TLS13_POLICY_TF,
+        "b1_webpki_proxies/k8s_cert_manager_p384_issuer.yaml": K8S_CERT_MANAGER_P384_ISSUER_YAML,
+        "b1_webpki_proxies/k8s_gateway_api_tls13_policy.yaml": K8S_GATEWAY_API_TLS13_POLICY_YAML,
+        "b1_webpki_proxies/etcd_tls13_p384_cluster.yaml": ETCD_TLS13_P384_CLUSTER_YAML,
         "b1_webpki_proxies/php_tls13_p384_hardened.php": PHP_TLS13_P384_HARDENED_PHP,
         "b1_webpki_proxies/mysql_mariadb_p384_tls13.cnf": MYSQL_MARIADB_P384_TLS13_CNF,
         "b1_webpki_proxies/mongodb_p384_tls13.yaml": MONGODB_P384_TLS13_YAML,
@@ -6393,7 +6552,7 @@ def generate_industry_plan_b_kit(out_dir: Path) -> Dict[str, Any]:
         written.append(rel)
 
     manifest = {
-        "kit_version": "2.20.0-planb-wave-b6-attestation-admission-compliance",
+        "kit_version": "2.21.0-planb-wave-b1-edge-certmgr-gateway-etcd",
         "scope": "Plan B General Industry Quick-Win Non-PQC & Hybrid Protection Suite (Workstreams B1-B6)",
         "epistemic_basis": "OFFICIAL_POLICY (Chrome 164 Mar 15 2027, NSA PP-26-4956, NIST IR 8547, RFC 8784, RFC 8725, RFC 10024, EIP-2537, BIP-360 P2MR)",
         "workstreams": {
@@ -6406,6 +6565,10 @@ def generate_industry_plan_b_kit(out_dir: Path) -> Dict[str, Any]:
                 "Azure Application Gateway CustomV2 / Front Door TLS 1.3 Policy",
                 "Kong API Gateway 3.x TLS 1.3 + RFC 10024 Hybrid + P-384",
                 "C# / .NET 8/9 Kestrel & SocketsHttpHandler TLS 1.3 + P-384",
+                "Cloudflare Edge TLS 1.3 Strict + Authenticated Origin Pulls Terraform",
+                "CNCF cert-manager v1 ECDSA P-384 ClusterIssuer & Rotating Certificate",
+                "Kubernetes Gateway API v1 + Envoy Gateway ClientTrafficPolicy & BackendTLSPolicy",
+                "CNCF Kubernetes Control-Plane etcd v3.5+/v3.6 TLS 1.3 P-384 mTLS Config",
                 "OpenSSL 3.5+ RFC 10024 PQ/T Hybrid System Config",
                 "PostgreSQL 16/17+ TLS 1.3 P-384 + SCRAM-SHA-256",
                 "Redis 7.2+ / Valkey 8+ TLS 1.3 P-384 + mTLS",
@@ -6772,6 +6935,7 @@ _RULE_TO_WORKSTREAM: Dict[str, Tuple[str, str, str]] = {
     "oss-runtime-tls-weak": ("B1", "P0", "Harden PHP/MySQL/MongoDB/RabbitMQ/Node.js/Python TLS 1.3 P-384 & peer verification (REX-006 templates)"),
     "enterprise-runtime-tls-weak": ("B1", "P0", "Harden Java/Spring Boot, Go crypto/tls, Rust rustls, Elasticsearch/OpenSearch & Postfix TLS 1.3 + P-384 / RFC 10024 hybrid (Wave B1.2 templates)"),
     "cloud-gateway-or-dotnet-tls-weak": ("B1", "P0", "Enforce TLS 1.3 + P-384 across GCP Cloud LB (`gcp_cloud_lb_tls13_policy.tf`), Azure AppGw/FrontDoor (`azure_app_gateway_tls13_policy.tf`), Kong Gateway (`kong_gateway_tls13_p384.conf`), and .NET Kestrel/HttpClient (`dotnet_kestrel_tls13_p384.cs`)"),
+    "edge-certmgr-gateway-etcd-weak": ("B1", "P0", "Enforce Cloudflare strict TLS 1.3 (`cloudflare_edge_tls13_policy.tf`), cert-manager ECDSA P-384 rotating certificates (`k8s_cert_manager_p384_issuer.yaml`), Kubernetes Gateway API TLS 1.3 (`k8s_gateway_api_tls13_policy.yaml`), and etcd TLS 1.3 mTLS (`etcd_tls13_p384_cluster.yaml`)"),
     "crypto-forbidden-symmetric-cipher": ("B1", "P0", "Eliminate AES-ECB/3DES/RC4 immediately; enforce AES-256-GCM AEAD on TLS 1.3"),
     "ecc-p256-standalone": ("B1", "P0", "Upgrade key exchange to X25519MLKEM768:secp384r1 and leaf/CA certs to P-384"),
     "ecc-binary-or-legacy-curve": ("B1", "P0", "Remove P-192/P-224/K-233/B-233 immediately; migrate to P-384/RFC 10024"),
@@ -7012,6 +7176,12 @@ def _rewrite_config_line_safely(
     is_json_file: bool = False,
     is_otel_file: bool = False,
     is_gov_b63_policy_file: bool = False,
+    cloudflare_res_type: str = "",
+    cloudflare_setting_id: str = "",
+    yaml_doc_is_certmgr: bool = False,
+    yaml_doc_certmgr_alg: str = "",
+    yaml_doc_is_gateway_api: bool = False,
+    yaml_doc_is_etcd: bool = False,
 ) -> Tuple[str, List[str]]:
     """Apply conservative, directive-anchored Plan B rewrites preserving comments, CRLF, and unrelated flags."""
     if is_go_file or is_rust_file:
@@ -8099,6 +8269,135 @@ def _rewrite_config_line_safely(
                     q_ot = m_otv.group(2) or '"'
                     updated = updated[: m_otv.start()] + f"{m_otv.group(1)}{q_ot}1.3{q_ot}" + updated[m_otv.end() :]
                     notes.append(f'Upgrade OpenTelemetry Collector tls.{ev_path[-1]} to "1.3" (Wave B6.3)')
+            # Rule 22 (Wave B1.4): cert-manager v1 P-384/RSA-3072 atomic key hardening, rotationPolicy & ACME skipTLSVerify
+            elif (
+                yaml_doc_is_certmgr
+                and yaml_doc_kind == "certificate"
+                and ev_path == ("spec", "privatekey", "size")
+            ):
+                if yaml_doc_certmgr_alg == "ecdsa" and ev_val_low in ("224", "256"):
+                    updated = re.sub(
+                        r"(['\"]?\bsize['\"]?\s*:\s*['\"]?)(?:224|256)(['\"]?)(?![0-9A-Za-z_-])",
+                        r"\g<1>384\g<2>",
+                        updated,
+                        count=1,
+                        flags=re.IGNORECASE,
+                    )
+                    notes.append("Upgrade cert-manager ECDSA Certificate privateKey.size to 384 (Wave B1.4)")
+                elif yaml_doc_certmgr_alg in ("", "rsa") and ev_val_low.isdigit() and int(ev_val_low) < 3072:
+                    updated = re.sub(
+                        r"(['\"]?\bsize['\"]?\s*:\s*['\"]?)\d+(['\"]?)(?![0-9A-Za-z_-])",
+                        r"\g<1>3072\g<2>",
+                        updated,
+                        count=1,
+                        flags=re.IGNORECASE,
+                    )
+                    notes.append("Upgrade cert-manager RSA Certificate privateKey.size to 3072 interim floor (Wave B1.4)")
+            elif (
+                yaml_doc_is_certmgr
+                and yaml_doc_kind == "certificate"
+                and ev_path == ("spec", "privatekey", "rotationpolicy")
+                and ev_val_low == "never"
+            ):
+                updated = re.sub(
+                    r"(['\"]?\brotationPolicy['\"]?\s*:\s*['\"]?)Never(['\"]?)(?![A-Za-z0-9_-])",
+                    r"\g<1>Always\g<2>",
+                    updated,
+                    count=1,
+                    flags=re.IGNORECASE,
+                )
+                notes.append("Enforce cert-manager Certificate privateKey.rotationPolicy: Always (Wave B1.4)")
+            elif (
+                yaml_doc_is_certmgr
+                and yaml_doc_kind in ("clusterissuer", "issuer")
+                and len(ev_path) >= 2
+                and ev_path[-1] == "skiptlsverify"
+                and ev_val_low in ("true", "yes", "on", "1")
+            ):
+                updated = re.sub(
+                    r"(['\"]?\bskipTLSVerify['\"]?\s*:\s*['\"]?)(?:true|yes|on|1)(['\"]?)(?![A-Za-z0-9_-])",
+                    r"\g<1>false\g<2>",
+                    updated,
+                    count=1,
+                    flags=re.IGNORECASE,
+                )
+                notes.append("Disable cert-manager Issuer skipTLSVerify (Wave B1.4)")
+            # Rule 22 (Wave B1.4): Kubernetes Gateway API / Envoy Gateway ClientTrafficPolicy & BackendTLSPolicy TLS 1.3
+            elif (
+                yaml_doc_is_gateway_api
+                and "tls" in ev_path[:-1]
+                and ev_path[-1] in ("minversion", "maxversion")
+                and ev_val_low in ("1.0", "1.1", "1.2", "auto", "tlsv1.0", "tlsv1.1", "tlsv1.2", "tls1.0", "tls1.1", "tls1.2")
+            ):
+                m_gwv = re.search(
+                    r"(['\"]?\b(?:minVersion|maxVersion)['\"]?\s*:\s*)(['\"]?)(?:(?:TLSv?|tls)?1\.[012]|Auto)\2(?![A-Za-z0-9_.-])",
+                    updated,
+                    re.IGNORECASE,
+                )
+                if m_gwv:
+                    q_gw = m_gwv.group(2) or '"'
+                    updated = updated[: m_gwv.start()] + f"{m_gwv.group(1)}{q_gw}1.3{q_gw}" + updated[m_gwv.end() :]
+                    notes.append(f'Upgrade Kubernetes Gateway API tls.{ev_path[-1]} to "1.3" (Wave B1.4)')
+            elif (
+                yaml_doc_is_gateway_api
+                and len(ev_path) >= 2
+                and ev_path[-1] == "insecureskipverify"
+                and ev_val_low in ("true", "yes", "on", "1")
+            ):
+                updated = re.sub(
+                    r"(['\"]?\binsecureSkipVerify['\"]?\s*:\s*['\"]?)(?:true|yes|on|1)(['\"]?)(?![A-Za-z0-9_-])",
+                    r"\g<1>false\g<2>",
+                    updated,
+                    count=1,
+                    flags=re.IGNORECASE,
+                )
+                notes.append("Disable Kubernetes Gateway API insecureSkipVerify (Wave B1.4)")
+            # Rule 22 (Wave B1.4): CNCF etcd control-plane TLS 1.3 & mTLS hardening
+            elif (
+                yaml_doc_is_etcd
+                and ev_path in (("tls-min-version",), ("tls-max-version",))
+                and ev_val_low in ("1.0", "1.1", "1.2", "tls1.0", "tls1.1", "tls1.2", "tlsv1.0", "tlsv1.1", "tlsv1.2")
+            ):
+                m_etv = re.search(
+                    r"(['\"]?\b(?:tls-min-version|tls-max-version)['\"]?\s*:\s*)(['\"]?)(?:TLSv?|tls)?1\.[012]\2(?![A-Za-z0-9_.-])",
+                    updated,
+                    re.IGNORECASE,
+                )
+                if m_etv:
+                    q_et = m_etv.group(2) or '"'
+                    updated = updated[: m_etv.start()] + f"{m_etv.group(1)}{q_et}TLS1.3{q_et}" + updated[m_etv.end() :]
+                    notes.append(f'Upgrade etcd {ev_path[-1]} to "TLS1.3" (Wave B1.4)')
+            elif (
+                yaml_doc_is_etcd
+                and ev_path in (
+                    ("client-transport-security", "client-cert-auth"),
+                    ("peer-transport-security", "client-cert-auth"),
+                    ("client-cert-auth",),
+                    ("peer-client-cert-auth",),
+                )
+                and ev_val_low in ("false", "no", "off", "0")
+            ):
+                updated = re.sub(
+                    r"(['\"]?\b(?:peer-)?client-cert-auth['\"]?\s*:\s*['\"]?)(?:false|no|off|0)(['\"]?)(?![A-Za-z0-9_-])",
+                    r"\g<1>true\g<2>",
+                    updated,
+                    count=1,
+                    flags=re.IGNORECASE,
+                )
+                notes.append("Enforce etcd mandatory client-cert-auth: true (Wave B1.4)")
+            elif (
+                yaml_doc_is_etcd
+                and ev_path[-1] in ("auto-tls", "peer-auto-tls")
+                and ev_val_low in ("true", "yes", "on", "1")
+            ):
+                updated = re.sub(
+                    r"(['\"]?\b(?:peer-)?auto-tls['\"]?\s*:\s*['\"]?)(?:true|yes|on|1)(['\"]?)(?![A-Za-z0-9_-])",
+                    r"\g<1>false\g<2>",
+                    updated,
+                    count=1,
+                    flags=re.IGNORECASE,
+                )
+                notes.append("Disable etcd self-signed auto-tls / peer-auto-tls (Wave B1.4)")
 
     # Rule 19 (Wave B4.3): SPIRE Server/Agent HCL P-384 CA key & bootstrap hardening
     if is_spire_conf:
@@ -8207,6 +8506,46 @@ def _rewrite_config_line_safely(
             )
             updated = f"{vp_lead}{vp_body}"
             notes.append("Disable HashiCorp Vault PKI role allow_glob_domains (Wave B4.3)")
+
+    # Rule 22 (Wave B1.4): Per-resource-scoped Cloudflare Edge TLS 1.3 Strict Terraform rewrites
+    if cloudflare_res_type in ("cloudflare_zone_settings_override", "cloudflare_zone_setting"):
+        m_cf_lead = re.match(r"^(\s*(?:/\*.*?\*/\s*)+)(.*)$", updated)
+        cf_lead = m_cf_lead.group(1) if m_cf_lead else ""
+        cf_body = m_cf_lead.group(2) if m_cf_lead else updated
+        if cloudflare_res_type == "cloudflare_zone_settings_override":
+            if re.match(r'^\s*ssl\s*=\s*"(?:off|flexible|full)"\s*$', cf_body, re.IGNORECASE):
+                cf_body = re.sub(r'(\bssl\s*=\s*")(?:off|flexible|full)(")', r'\g<1>strict\g<2>', cf_body, count=1, flags=re.IGNORECASE)
+                updated = f"{cf_lead}{cf_body}"
+                notes.append('Enforce Cloudflare zone ssl = "strict" (Wave B1.4)')
+            elif re.match(r'^\s*min_tls_version\s*=\s*(?:"(?:1\.[012]|TLSv?1\.[012]|)"|1\.[012])\s*$', cf_body, re.IGNORECASE):
+                cf_body = re.sub(r'(\bmin_tls_version\s*=\s*)(?:"[^"]*"|1\.[012])', r'\g<1>"1.3"', cf_body, count=1, flags=re.IGNORECASE)
+                updated = f"{cf_lead}{cf_body}"
+                notes.append('Upgrade Cloudflare min_tls_version to "1.3" (Wave B1.4)')
+            elif re.match(r'^\s*tls_1_3\s*=\s*(?:"(?:off|zrt|false|0)"|false|0)\s*$', cf_body, re.IGNORECASE):
+                cf_body = re.sub(r'(\btls_1_3\s*=\s*)(?:"[^"]*"|false|0)', r'\g<1>"on"', cf_body, count=1, flags=re.IGNORECASE)
+                updated = f"{cf_lead}{cf_body}"
+                notes.append('Enable Cloudflare tls_1_3 = "on" (disable off/zrt 0-RTT) (Wave B1.4)')
+            elif re.match(r'^\s*(?:always_use_https|tls_client_auth)\s*=\s*(?:"(?:off|false|0)"|false|0)\s*$', cf_body, re.IGNORECASE):
+                cf_body = re.sub(r'(\b(?:always_use_https|tls_client_auth)\s*=\s*)(?:"[^"]*"|false|0)', r'\g<1>"on"', cf_body, count=1, flags=re.IGNORECASE)
+                updated = f"{cf_lead}{cf_body}"
+                notes.append('Enable Cloudflare always_use_https / tls_client_auth = "on" (Wave B1.4)')
+        elif cloudflare_res_type == "cloudflare_zone_setting" and cloudflare_setting_id:
+            if cloudflare_setting_id == "ssl" and re.match(r'^\s*value\s*=\s*"(?:off|flexible|full)"\s*$', cf_body, re.IGNORECASE):
+                cf_body = re.sub(r'(\bvalue\s*=\s*")(?:off|flexible|full)(")', r'\g<1>strict\g<2>', cf_body, count=1, flags=re.IGNORECASE)
+                updated = f"{cf_lead}{cf_body}"
+                notes.append('Enforce Cloudflare zone_setting ssl = "strict" (Wave B1.4)')
+            elif cloudflare_setting_id == "min_tls_version" and re.match(r'^\s*value\s*=\s*(?:"(?:1\.[012]|TLSv?1\.[012]|)"|1\.[012])\s*$', cf_body, re.IGNORECASE):
+                cf_body = re.sub(r'(\bvalue\s*=\s*)(?:"[^"]*"|1\.[012])', r'\g<1>"1.3"', cf_body, count=1, flags=re.IGNORECASE)
+                updated = f"{cf_lead}{cf_body}"
+                notes.append('Upgrade Cloudflare zone_setting min_tls_version to "1.3" (Wave B1.4)')
+            elif cloudflare_setting_id == "tls_1_3" and re.match(r'^\s*value\s*=\s*(?:"(?:off|zrt|false|0)"|false|0)\s*$', cf_body, re.IGNORECASE):
+                cf_body = re.sub(r'(\bvalue\s*=\s*)(?:"[^"]*"|false|0)', r'\g<1>"on"', cf_body, count=1, flags=re.IGNORECASE)
+                updated = f"{cf_lead}{cf_body}"
+                notes.append('Enable Cloudflare zone_setting tls_1_3 = "on" (disable off/zrt 0-RTT) (Wave B1.4)')
+            elif cloudflare_setting_id in ("always_use_https", "tls_client_auth") and re.match(r'^\s*value\s*=\s*(?:"(?:off|false|0)"|false|0)\s*$', cf_body, re.IGNORECASE):
+                cf_body = re.sub(r'(\bvalue\s*=\s*)(?:"[^"]*"|false|0)', r'\g<1>"on"', cf_body, count=1, flags=re.IGNORECASE)
+                updated = f"{cf_lead}{cf_body}"
+                notes.append(f'Enable Cloudflare zone_setting {cloudflare_setting_id} = "on" (Wave B1.4)')
 
     # Rule 20 & 21 (Wave B5.3 / B6.3): Custody & Governance Attestation Policy safe dry-run boolean guardrails
     # Strictly string-aware for JSON (never mutates JSON string values!) and line-anchored for YAML!
@@ -8329,6 +8668,7 @@ _RULE_TO_STANDARD_FALLBACK: Dict[str, str] = {
     "oss-runtime-tls-weak": "tlsv1.2",
     "enterprise-runtime-tls-weak": "tlsv1.2",
     "cloud-gateway-or-dotnet-tls-weak": "tlsv1.2",
+    "edge-certmgr-gateway-etcd-weak": "cloudflare-ssl-not-strict",
     "crypto-forbidden-symmetric-cipher": "aes-256-ecb",
     "ecc-p256-standalone": "p-256",
     "ecc-binary-or-legacy-curve": "p-192",
@@ -8664,6 +9004,10 @@ def generate_industry_remediation_plan(
         yaml_doc_is_sigstore_by_lineno: Dict[int, bool] = {}
         yaml_doc_is_gha_by_lineno: Dict[int, bool] = {}
         yaml_doc_is_otel_by_lineno: Dict[int, bool] = {}
+        yaml_doc_is_certmgr_by_lineno: Dict[int, bool] = {}
+        yaml_doc_certmgr_alg_by_lineno: Dict[int, str] = {}
+        yaml_doc_is_gateway_api_by_lineno: Dict[int, bool] = {}
+        yaml_doc_is_etcd_by_lineno: Dict[int, bool] = {}
         if path.suffix.lower() in {".yml", ".yaml"}:
             active_for_yaml = [
                 (idx + 1, _split_line_and_comment(ln, is_properties=False)[0])
@@ -8687,6 +9031,9 @@ def generate_industry_remediation_plan(
                 doc_has_vi = False
                 doc_is_linkerd = False
                 doc_is_sigstore = False
+                doc_is_certmgr = False
+                doc_certmgr_alg = ""
+                doc_is_gateway_api = False
                 doc_has_k8s_meta = False
                 for _el, ep, ev, _ei in doc_evs:
                     if ep == ("kind",):
@@ -8699,6 +9046,12 @@ def generate_industry_remediation_plan(
                             doc_is_linkerd = True
                         if "policy.sigstore.dev" in api_l:
                             doc_is_sigstore = True
+                        if api_l.startswith("cert-manager.io/"):
+                            doc_is_certmgr = True
+                        if "gateway.networking.k8s.io/" in api_l or "gateway.envoyproxy.io/" in api_l:
+                            doc_is_gateway_api = True
+                    elif ep == ("spec", "privatekey", "algorithm"):
+                        doc_certmgr_alg = ev.strip().strip("\"'").strip().lower()
                     if "verifyimages" in ep:
                         doc_has_vi = True
                 # H1: Strictly require column-0 top-level `on:` (incl. quoted `"on":`/`'on':`) and `jobs:`, and exclude K8s manifests!
@@ -8713,6 +9066,16 @@ def generate_industry_remediation_plan(
                     bool(re.search(r"^\s*(?:receivers|exporters)\s*:", doc_text_rw, re.IGNORECASE | re.MULTILINE))
                     and bool(re.search(r"\b(?:pipelines|otlp|otelcol)\b", doc_text_rw, re.IGNORECASE))
                 )
+                doc_is_etcd = (
+                    not doc_has_k8s_meta
+                    and bool(
+                        re.search(
+                            r"^\s*(?:client-transport-security|peer-transport-security|listen-client-urls|listen-peer-urls|advertise-client-urls|initial-advertise-peer-urls|initial-cluster|peer-auto-tls|peer-client-cert-auth)\s*:",
+                            doc_text_rw,
+                            re.IGNORECASE | re.MULTILINE,
+                        )
+                    )
+                )
                 for ev_lineno, ev_path, ev_val, ev_is_item in doc_evs:
                     yaml_events_by_lineno.setdefault(ev_lineno, []).append((ev_path, ev_val, ev_is_item))
                     yaml_doc_kind_by_lineno[ev_lineno] = doc_kind
@@ -8721,6 +9084,10 @@ def generate_industry_remediation_plan(
                     yaml_doc_is_sigstore_by_lineno[ev_lineno] = doc_is_sigstore
                     yaml_doc_is_gha_by_lineno[ev_lineno] = doc_is_gha
                     yaml_doc_is_otel_by_lineno[ev_lineno] = doc_is_otel
+                    yaml_doc_is_certmgr_by_lineno[ev_lineno] = doc_is_certmgr
+                    yaml_doc_certmgr_alg_by_lineno[ev_lineno] = doc_certmgr_alg
+                    yaml_doc_is_gateway_api_by_lineno[ev_lineno] = doc_is_gateway_api
+                    yaml_doc_is_etcd_by_lineno[ev_lineno] = doc_is_etcd
                     if ev_is_item and ev_val.strip().strip("\"'").strip().lower() == "tlsv1.3":
                         yaml_paths_with_tls13.add(ev_path)
         is_ovpn_file = (
@@ -8741,6 +9108,7 @@ def generate_industry_remediation_plan(
         az_vpn_sync_p2_gcm_lines: set = set()
         az_vpn_sync_p1_sha384_lines: set = set()
         vault_pki_key_mode_by_lineno: Dict[int, str] = {}
+        cf_setting_id_by_lineno: Dict[int, str] = {}
         is_spire_conf = False
         spire_skip_lines: set = set()
         if path.suffix.lower() in {".conf", ".hcl"}:
@@ -8795,6 +9163,16 @@ def generate_industry_remediation_plan(
             vp_key_bits: Optional[int] = None
             vp_kt_standalone = False
             vp_kb_standalone = False
+            cf_lines: List[int] = []
+            cf_sid = ""
+
+            def _flush_cf_setting() -> None:
+                nonlocal cf_lines, cf_sid
+                if cf_lines and cf_sid:
+                    for c_ln in cf_lines:
+                        cf_setting_id_by_lineno[c_ln] = cf_sid
+                cf_lines = []
+                cf_sid = ""
 
             def _flush_vault_pki() -> None:
                 nonlocal vp_lines, vp_key_type, vp_key_bits, vp_kt_standalone, vp_kb_standalone
@@ -8860,13 +9238,28 @@ def generate_industry_remediation_plan(
                             m_vkb = re.search(r"\bkey_bits\s*=\s*(\d+)\b", code_h, re.IGNORECASE)
                             if m_vkb:
                                 vp_key_bits = int(m_vkb.group(1))
+                        if cur_hcl_res == "cloudflare_zone_setting":
+                            cf_lines = [ln_h]
+                            cf_sid = ""
+                            m_cfs = re.search(r'\bsetting_id\s*=\s*"([^"]+)"', code_h, re.IGNORECASE)
+                            if m_cfs:
+                                cf_sid = m_cfs.group(1).strip().lower()
                         if cur_hcl_seen_open and cur_hcl_depth <= 0:
                             if cur_hcl_res in _VAULT_PKI_RES_TYPES:
                                 _flush_vault_pki()
+                            if cur_hcl_res == "cloudflare_zone_setting":
+                                _flush_cf_setting()
                             cur_hcl_res = ""
                             cur_hcl_seen_open = False
                 else:
                     hcl_res_by_lineno[ln_h] = cur_hcl_res
+                    if cur_hcl_res == "cloudflare_zone_setting":
+                        # RT-B14-H1: Strictly bind depth-1 top-level lines (never mutate nested block `value`!)
+                        if cur_hcl_depth == 1 and not hcl_has_unquoted_open_brace(code_h):
+                            cf_lines.append(ln_h)
+                            m_cfs = re.search(r'\bsetting_id\s*=\s*"([^"]+)"', code_h, re.IGNORECASE)
+                            if m_cfs:
+                                cf_sid = m_cfs.group(1).strip().lower()
                     if cur_hcl_res in _VAULT_PKI_RES_TYPES:
                         vp_lines.append(ln_h)
                         if cur_hcl_depth == 1:
@@ -8907,12 +9300,16 @@ def generate_industry_remediation_plan(
                             _flush_ipsec_pol()
                         if cur_hcl_res in _VAULT_PKI_RES_TYPES:
                             _flush_vault_pki()
+                        if cur_hcl_res == "cloudflare_zone_setting":
+                            _flush_cf_setting()
                         cur_hcl_res = ""
                         cur_hcl_seen_open = False
             if in_ipsec_pol:
                 _flush_ipsec_pol()
             if vp_lines:
                 _flush_vault_pki()
+            if cf_lines:
+                _flush_cf_setting()
         else:
             is_cloud_vpn_tf = False
         is_kong_file = (
@@ -9009,6 +9406,12 @@ def generate_industry_remediation_plan(
                 is_json_file=is_json_file,
                 is_otel_file=yaml_doc_is_otel_by_lineno.get(idx + 1, False),
                 is_gov_b63_policy_file=is_gov_b63_policy_file,
+                cloudflare_res_type=line_hcl_res,
+                cloudflare_setting_id=cf_setting_id_by_lineno.get(idx + 1, ""),
+                yaml_doc_is_certmgr=yaml_doc_is_certmgr_by_lineno.get(idx + 1, False),
+                yaml_doc_certmgr_alg=yaml_doc_certmgr_alg_by_lineno.get(idx + 1, ""),
+                yaml_doc_is_gateway_api=yaml_doc_is_gateway_api_by_lineno.get(idx + 1, False),
+                yaml_doc_is_etcd=yaml_doc_is_etcd_by_lineno.get(idx + 1, False),
             )
             new_lines.append(rewritten)
             for n in line_notes:

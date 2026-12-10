@@ -1,5 +1,5 @@
 {
-  "kit_version": "2.20.0-planb-wave-b6-attestation-admission-compliance",
+  "kit_version": "2.21.0-planb-wave-b1-edge-certmgr-gateway-etcd",
   "scope": "Plan B General Industry Quick-Win Non-PQC & Hybrid Protection Suite (Workstreams B1-B6)",
   "epistemic_basis": "OFFICIAL_POLICY (Chrome 164 Mar 15 2027, NSA PP-26-4956, NIST IR 8547, RFC 8784, RFC 8725, RFC 10024, EIP-2537, BIP-360 P2MR)",
   "workstreams": {
@@ -16,6 +16,10 @@
       "Azure Application Gateway CustomV2 / Front Door TLS 1.3 Policy",
       "Kong API Gateway 3.x TLS 1.3 + RFC 10024 Hybrid + P-384",
       "C# / .NET 8/9 Kestrel & SocketsHttpHandler TLS 1.3 + P-384",
+      "Cloudflare Edge TLS 1.3 Strict + Authenticated Origin Pulls Terraform",
+      "CNCF cert-manager v1 ECDSA P-384 ClusterIssuer & Rotating Certificate",
+      "Kubernetes Gateway API v1 + Envoy Gateway ClientTrafficPolicy & BackendTLSPolicy",
+      "CNCF Kubernetes Control-Plane etcd v3.5+/v3.6 TLS 1.3 P-384 mTLS Config",
       "OpenSSL 3.5+ RFC 10024 PQ/T Hybrid System Config",
       "PostgreSQL 16/17+ TLS 1.3 P-384 + SCRAM-SHA-256",
       "Redis 7.2+ / Valkey 8+ TLS 1.3 P-384 + mTLS",
@@ -100,20 +104,24 @@
       "Multi-Framework Compliance Control Matrix (NSA PP-26-4956 / NIST IR 8547 / Chrome 164 / DORA / PCI 4.0.1) YAML"
     ]
   },
-  "file_count": 84,
+  "file_count": 88,
   "files": [
     "b1_webpki_proxies/Caddyfile.p384_tls13",
     "b1_webpki_proxies/apache_p384_tls13.conf",
     "b1_webpki_proxies/aws_alb_tls13_pq_policy.tf",
     "b1_webpki_proxies/aws_cloudfront_tls13_policy.tf",
     "b1_webpki_proxies/azure_app_gateway_tls13_policy.tf",
+    "b1_webpki_proxies/cloudflare_edge_tls13_policy.tf",
     "b1_webpki_proxies/dotnet_kestrel_tls13_p384.cs",
     "b1_webpki_proxies/elasticsearch_opensearch_tls13_p384.yml",
     "b1_webpki_proxies/envoy_p384_tls13.yaml",
+    "b1_webpki_proxies/etcd_tls13_p384_cluster.yaml",
     "b1_webpki_proxies/gcp_cloud_lb_tls13_policy.tf",
     "b1_webpki_proxies/go_tls13_p384_hybrid_server.go",
     "b1_webpki_proxies/gunicorn_uvicorn_tls13_p384.py",
     "b1_webpki_proxies/haproxy_p384_tls13.cfg",
+    "b1_webpki_proxies/k8s_cert_manager_p384_issuer.yaml",
+    "b1_webpki_proxies/k8s_gateway_api_tls13_policy.yaml",
     "b1_webpki_proxies/k8s_ingress_p384_tls13.yaml",
     "b1_webpki_proxies/kafka_broker_p384_tls13.properties",
     "b1_webpki_proxies/kong_gateway_tls13_p384.conf",
