@@ -1,0 +1,51 @@
+# Plan B [P1.1 / Wave B3.2] — Kubernetes Service Mesh Strict mTLS (Istio 1.24+) & Cilium Transparent Encryption
+# Epistemic basis: OFFICIAL_POLICY (NSA PP-26-4956, NIST SP 800-204A, RFC 10024 X25519MLKEM768 hybrid KEX).
+# Docs 1-3 apply to Istio (`kubectl apply` / `istioctl install`); Doc 4 is the Cilium Helm values overlay
+# (`helm upgrade cilium cilium/cilium -f cilium-values.yaml`) enforcing strict fail-closed node/pod encryption.
+---
+apiVersion: security.istio.io/v1
+kind: PeerAuthentication
+metadata:
+  name: default
+  namespace: istio-system
+spec:
+  mtls:
+    mode: STRICT
+---
+apiVersion: networking.istio.io/v1
+kind: DestinationRule
+metadata:
+  name: default-mesh-mtls-strict
+  namespace: istio-system
+spec:
+  host: "*.local"
+  trafficPolicy:
+    tls:
+      mode: ISTIO_MUTUAL
+---
+apiVersion: install.istio.io/v1alpha1
+kind: IstioOperator
+metadata:
+  name: socrate-planb-p384-hybrid-mesh
+  namespace: istio-system
+spec:
+  meshConfig:
+    meshMTLS:
+      minProtocolVersion: TLSV1_3
+    tlsDefaults:
+      minProtocolVersion: TLSV1_3
+      ecdhCurves:
+        - X25519MLKEM768
+        - P-384
+      # NOTE (Envoy / BoringSSL): Do NOT set `cipherSuites` for TLS 1.3; BoringSSL's
+      # SSL_CTX_set_strict_cipher_list() only accepts TLS 1.2 names and hardcodes TLS 1.3 AEAD suites.
+---
+# Cilium Helm values overlay (apply via `helm upgrade --values` for L3/L4 eBPF transparent cluster encryption)
+encryption:
+  enabled: true
+  type: wireguard
+  nodeEncryption: true
+  strictMode:
+    enabled: true
+    cidr: "10.244.0.0/16"
+    allowRemoteNodeIdentities: true

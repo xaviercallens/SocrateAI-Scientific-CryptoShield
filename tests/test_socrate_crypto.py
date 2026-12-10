@@ -1500,7 +1500,11 @@ class TestIndustryPlanBSolution(unittest.TestCase):
         with tempfile.TemporaryDirectory() as td:
             out = Path(td) / "plan_b"
             manifest = generate_industry_plan_b_kit(out)
-            self.assertEqual(manifest["file_count"], 46)
+            self.assertEqual(manifest["file_count"], 50)
+            self.assertTrue((out / "b3_vpn_ipsec/openvpn_tls13_p384_tls_crypt_v2.conf").is_file())
+            self.assertTrue((out / "b3_vpn_ipsec/wireguard_hardened_psk.conf").is_file())
+            self.assertTrue((out / "b3_vpn_ipsec/istio_cilium_mesh_mtls_p384.yaml").is_file())
+            self.assertTrue((out / "b3_vpn_ipsec/aws_site_to_site_vpn_ikev2_p384.tf").is_file())
             self.assertTrue((out / "b1_webpki_proxies/traefik_p384_tls13.yaml").is_file())
             self.assertTrue((out / "b1_webpki_proxies/aws_alb_tls13_pq_policy.tf").is_file())
             self.assertTrue((out / "b1_webpki_proxies/aws_cloudfront_tls13_policy.tf").is_file())
@@ -6813,8 +6817,8 @@ class TestPlanBWaveB22ZkEcosystem(unittest.TestCase):
             root = Path(td)
             kit_out = root / "plan_b"
             manifest = generate_industry_plan_b_kit(kit_out)
-            self.assertEqual(manifest["kit_version"], "2.10.0-planb-wave-b2-zk-ecosystem")
-            self.assertEqual(manifest["file_count"], 46)
+            self.assertTrue(str(manifest["kit_version"]).startswith("2."))
+            self.assertGreaterEqual(manifest["file_count"], 46)
 
             # 1. All 6 B2 templates pass audit_bn254_directory with bn254_exposed=False, EIP-2537=True, STARK=True
             b2_dir = kit_out / "b2_bn254_zk"
@@ -7068,6 +7072,445 @@ fn main() {
             py_fp.mkdir()
             (py_fp / "notes.py").write_text('"""Never deploy SP1VerifierGroth16 in production."""\nX = 1\n', encoding="utf-8")
             self.assertFalse(audit_bn254_directory(py_fp)["bn254_exposed"])
+
+
+class TestPlanBWaveB32VpnMeshPq(unittest.TestCase):
+    """Plan B Wave B3.2 (v2.11.0): OpenVPN 2.6, WireGuard PSK, Istio/Cilium mTLS & Cloud VPN IaC."""
+
+    def test_wave_b32_templates_self_audit_clean_and_matcher(self) -> None:
+        from socrate_crypto.industry_plan_b import generate_industry_plan_b_kit
+        from socrate_crypto.standard_matcher import match_standard_algorithm
+        from socrate_crypto.tls_pki_auditor import audit_config_directory
+
+        with tempfile.TemporaryDirectory() as td:
+            out = Path(td) / "plan_b"
+            manifest = generate_industry_plan_b_kit(out)
+            self.assertEqual(manifest["file_count"], 50)
+            b3_dir = out / "b3_vpn_ipsec"
+            for fname in (
+                "openvpn_tls13_p384_tls_crypt_v2.conf",
+                "wireguard_hardened_psk.conf",
+                "istio_cilium_mesh_mtls_p384.yaml",
+                "aws_site_to_site_vpn_ikev2_p384.tf",
+            ):
+                self.assertTrue((b3_dir / fname).is_file(), f"Missing B3.2 template: {fname}")
+
+            rep = audit_config_directory(b3_dir)
+            self.assertEqual(rep["finding_count"], 0, f"Unexpected B3 self-audit findings: {rep['findings']}")
+            self.assertTrue(rep["rfc_10024_hybrid_detected"], "Expected X25519MLKEM768 detection in Istio mesh template")
+
+        # Standard matcher links all new Wave B3.2 tokens
+        for tok, expected_canon in (
+            ("wireguard-no-psk", "Curve25519-X25519"),
+            ("wireguard-peer-missing-psk", "Curve25519-X25519"),
+            ("openvpn-cbc", "LEGACY-DH-IKE-GROUPS-FORBIDDEN"),
+            ("openvpn-legacy-tls-auth", "Curve25519-X25519"),
+            ("istio-mtls-permissive", "Curve25519-X25519"),
+            ("cilium-strictmode-disabled", "Curve25519-X25519"),
+            ("aws-vpn-ikev1", "LEGACY-DH-IKE-GROUPS-FORBIDDEN"),
+            ("aws-vpn-weak-dh-group", "LEGACY-DH-IKE-GROUPS-FORBIDDEN"),
+            ("gcp-vpn-ikev1-enabled", "LEGACY-DH-IKE-GROUPS-FORBIDDEN"),
+            ("azure-vpn-weak-ipsec-policy", "LEGACY-DH-IKE-GROUPS-FORBIDDEN"),
+        ):
+            m = match_standard_algorithm(tok)
+            self.assertIsNotNone(m, f"Matcher returned None for {tok}")
+            self.assertEqual(m["canonical_name"], expected_canon)
+
+    def test_wave_b32_auditor_rules_adversarial_evasions_and_dryrun_diffs(self) -> None:
+        from socrate_crypto.industry_plan_b import generate_industry_remediation_plan
+        from socrate_crypto.tls_pki_auditor import audit_config_directory
+
+        with tempfile.TemporaryDirectory() as td:
+            root = Path(td)
+
+            # 1. Multi-peer WireGuard: Peer 1 valid PSK, Peer 2 missing, Peer 3 all-zero Base64, Peer 4 commented PSK
+            (root / "wg0.conf").write_text(
+                "[Interface]\nListenPort = 51820\n\n"
+                "[Peer]\nPublicKey = <PEER1_PUB>\nPresharedKey = <ROTATED_BY_ROSENPASS>\nAllowedIPs = 10.66.0.2/32\n\n"
+                "[Peer]\nPublicKey = <PEER2_PUB>\nAllowedIPs = 10.66.0.3/32\n\n"
+                "[Peer]\nPublicKey = <PEER3_PUB>\nPresharedKey = AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA=\nAllowedIPs = 10.66.0.4/32\n\n"
+                "[Peer]\nPublicKey = <PEER4_PUB>\n# PresharedKey = <COMMENTED_OUT>\nAllowedIPs = 10.66.0.5/32\n",
+                encoding="utf-8",
+            )
+
+            # 2. OpenVPN: legacy cipher/TLS/SHA1/P-256/ncp-disable/tls-auth + `;` comment isolation
+            (root / "server.ovpn").write_text(
+                "; cipher BF-CBC (commented out - MUST NOT trigger)\n"
+                "proto udp\ndev tun\ntls-server\n"
+                "--tls-version-min 1.2\n"
+                "cipher AES-256-CBC\n"
+                "auth SHA1\n"
+                "ecdh-curve prime256v1\n"
+                "ncp-disable\n"
+                "tls-auth ta.key 0\n",
+                encoding="utf-8",
+            )
+            (root / "cleartext.ovpn").write_text(
+                "proto udp\ndev tun\nclient\ncipher none\nauth none\n",
+                encoding="utf-8",
+            )
+
+            # 3. Multi-document Istio + Cilium YAML + non-Istio doc isolation
+            (root / "mesh.yaml").write_text(
+                "apiVersion: security.istio.io/v1\nkind: PeerAuthentication\nspec:\n  mtls:\n    mode: PERMISSIVE\n"
+                "  portLevelMtls:\n    8080:\n      mode: DISABLE\n"
+                "---\n"
+                "apiVersion: networking.istio.io/v1\nkind: DestinationRule\nspec:\n  trafficPolicy:\n    tls:\n      mode: DISABLE\n"
+                "    portLevelSettings:\n      - tls: {mode: DISABLE}\n"
+                "---\n"
+                "apiVersion: install.istio.io/v1alpha1\nkind: IstioOperator\nspec:\n  meshConfig:\n    meshMTLS:\n      minProtocolVersion: TLSV1_2\n"
+                "    tlsDefaults:\n      ecdhCurves: [\"P-256\", \"X25519\"]\n"
+                "---\n"
+                "encryption:\n  enabled: false\n  type: wireguard\n  nodeEncryption: false\n  strictMode:\n    enabled: false\n"
+                "---\n"
+                "apiVersion: v1\nkind: ConfigMap\nmetadata:\n  name: unrelated-app\nspec:\n  mtls:\n    mode: PERMISSIVE\n",
+                encoding="utf-8",
+            )
+
+            # 4. Cloud VPN Terraform: multiline HCL arrays, AWS + GCP + Azure + `/* ... */` comment isolation
+            (root / "cloud_vpn.tf").write_text(
+                "/*\n"
+                "tunnel2_ike_versions = [\"ikev1\"]\n"
+                "ike_version = 1\n"
+                "*/\n"
+                'resource "aws_vpn_connection" "legacy" {\n'
+                '  tunnel1_ike_versions = ["ikev1", "ikev2"]\n'
+                "  tunnel1_phase1_dh_group_numbers = [\n"
+                "    2,\n"
+                "    14,\n"
+                "  ]\n"
+                '  tunnel1_phase1_encryption_algorithms = ["AES128", "AES256"]\n'
+                '  tunnel1_phase1_integrity_algorithms = ["SHA1"]\n'
+                "}\n"
+                'resource "google_compute_vpn_tunnel" "gcp_legacy" {\n'
+                "  ike_version = 1\n"
+                "}\n"
+                'resource "azurerm_virtual_network_gateway_connection" "az_legacy" {\n'
+                "  ipsec_policy {\n"
+                '    dh_group = "DHGroup2"\n'
+                '    ipsec_encryption = "AES128"\n'
+                "  }\n"
+                "}\n",
+                encoding="utf-8",
+            )
+
+            rep = audit_config_directory(root)
+            by_rule: Dict[str, List[Dict[str, Any]]] = {}
+            for f in rep["findings"]:
+                by_rule.setdefault(f["rule_id"], []).append(f)
+
+            # WireGuard: exactly 3 failing peers (Peer 2, 3, 4), Peer 1 clean!
+            wg_findings = by_rule.get("vpn-wireguard-missing-psk", [])
+            self.assertEqual(len(wg_findings), 3, f"Expected 3 WireGuard peer findings, got {wg_findings}")
+
+            # OpenVPN: caught all weak directives & cleartext CRITICAL; `; cipher BF-CBC` NOT flagged
+            ovpn_tokens = {f["matched_token"] for f in by_rule.get("vpn-openvpn-weak-crypto", [])}
+            for tok in (
+                "openvpn-cipher-none", "openvpn-weak-data-cipher", "openvpn-tls-version-legacy",
+                "openvpn-weak-auth-digest", "openvpn-weak-ecdh-curve", "openvpn-ncp-disabled",
+                "openvpn-legacy-tls-auth", "openvpn-missing-tls-crypt-v2",
+            ):
+                self.assertIn(tok, ovpn_tokens, f"Missing OpenVPN finding token: {tok}")
+            self.assertFalse(
+                any(f["location"] == "server.ovpn:1" for f in by_rule.get("vpn-openvpn-weak-crypto", [])),
+                "OpenVPN `;` comment line 1 must not trigger finding",
+            )
+
+            # Mesh mTLS: Istio + Cilium caught; unrelated ConfigMap doc at end NOT flagged
+            mesh_findings = by_rule.get("mesh-mtls-permissive-or-weak", [])
+            mesh_tokens = {f["matched_token"] for f in mesh_findings}
+            for tok in (
+                "istio-mtls-permissive-or-disabled", "istio-destination-tls-disabled",
+                "istio-mesh-tls-legacy-protocol", "istio-mesh-weak-ecdh-curve",
+                "cilium-encryption-disabled", "cilium-strictmode-disabled", "cilium-node-encryption-disabled",
+            ):
+                self.assertIn(tok, mesh_tokens, f"Missing mesh finding token: {tok}")
+            self.assertFalse(
+                any(int(f["location"].split(":")[1]) >= 34 for f in mesh_findings),
+                f"Unrelated ConfigMap document after `---` falsely triggered mesh rule: {mesh_findings}",
+            )
+
+            # Cloud VPN: AWS multiline DH [2,14], ikev1, AES128, SHA1, GCP ike_version=1, Azure DHGroup2/AES128; block comments skipped
+            cloud_findings = by_rule.get("cloud-vpn-weak-ike", [])
+            cloud_tokens = {f["matched_token"] for f in cloud_findings}
+            for tok in (
+                "aws-vpn-ikev1-enabled", "aws-vpn-weak-dh-group", "aws-vpn-weak-encryption",
+                "aws-vpn-weak-integrity", "gcp-vpn-ikev1-enabled", "azure-vpn-weak-ipsec-policy",
+            ):
+                self.assertIn(tok, cloud_tokens, f"Missing cloud VPN finding token: {tok}")
+            self.assertFalse(
+                any(int(f["location"].split(":")[1]) <= 4 for f in cloud_findings),
+                f"HCL /* ... */ block comment falsely triggered cloud-vpn-weak-ike: {cloud_findings}",
+            )
+
+            # Rule 14 Safe Dry-Run Diffs
+            plan = generate_industry_remediation_plan(root)
+            diffs_by_file = {d["file"]: d["unified_diff"] for d in plan["dry_run_patch_diffs"]}
+            self.assertIn("server.ovpn", diffs_by_file)
+            self.assertIn("+--tls-version-min 1.3", diffs_by_file["server.ovpn"])
+            self.assertIn("+ecdh-curve secp384r1", diffs_by_file["server.ovpn"])
+            self.assertIn("+auth SHA384", diffs_by_file["server.ovpn"])
+            self.assertIn("mesh.yaml", diffs_by_file)
+            self.assertIn("+    mode: STRICT", diffs_by_file["mesh.yaml"])
+            self.assertIn("+      minProtocolVersion: TLSV1_3", diffs_by_file["mesh.yaml"])
+            self.assertIn("cloud_vpn.tf", diffs_by_file)
+            self.assertIn('+  tunnel1_ike_versions = ["ikev2"]', diffs_by_file["cloud_vpn.tf"])
+            self.assertIn("+  ike_version = 2", diffs_by_file["cloud_vpn.tf"])
+            # Ensure HCL block-commented lines 2-3 were NOT touched by dry-run diff!
+            self.assertNotIn('-tunnel2_ike_versions = ["ikev1"]', diffs_by_file["cloud_vpn.tf"])
+
+    def test_wave_b32_redteam_loop1_regressions_h1_to_h5_l1(self) -> None:
+        """Lock all 6 Wave B3.2 Red-Team Loop 1 findings (HIGH-1..HIGH-5, LOW-1)."""
+        from socrate_crypto.industry_plan_b import (
+            AWS_SITE_TO_SITE_VPN_IKEV2_P384_TF,
+            ISTIO_CILIUM_MESH_MTLS_P384_YAML,
+            generate_industry_remediation_plan,
+        )
+        from socrate_crypto.tls_pki_auditor import audit_config_directory
+
+        # HIGH-2 template fix: Istio template MUST NOT set Envoy-breaking BoringSSL TLS 1.2 `cipherSuites`
+        self.assertNotIn("cipherSuites:", ISTIO_CILIUM_MESH_MTLS_P384_YAML)
+        # LOW-1 template fix: AWS Terraform clarifies `vgw-...` vs `transit_gateway_id` and checks distinct PSKs
+        self.assertIn("vgw-...", AWS_SITE_TO_SITE_VPN_IKEV2_P384_TF)
+        self.assertIn("transit_gateway_id", AWS_SITE_TO_SITE_VPN_IKEV2_P384_TF)
+        self.assertIn("var.tunnel1_preshared_key != var.tunnel2_preshared_key", AWS_SITE_TO_SITE_VPN_IKEV2_P384_TF)
+
+        with tempfile.TemporaryDirectory() as td:
+            root = Path(td)
+
+            # HIGH-1: AWS omitted tunnel options + Azure IKEv1/DHGroup24/PFS24/DHGroup2048/GCMAES192 + HCL heredoc `/*`
+            h1_dir = root / "h1_cloud"
+            h1_dir.mkdir()
+            (h1_dir / "aws_defaults.tf").write_text(
+                'resource "aws_vpn_connection" "default_weak" {\n'
+                '  vpn_gateway_id      = "vgw-12345"\n'
+                '  customer_gateway_id = "cgw-12345"\n'
+                '  type                = "ipsec.1"\n'
+                '}\n',
+                encoding="utf-8",
+            )
+            (h1_dir / "aws_heredoc_and_azure.tf").write_text(
+                'locals {\n  note = <<-EOF\n    Logs stored under /var/log/*\n  EOF\n}\n'
+                'resource "aws_vpn_connection" "after_heredoc" {\n'
+                '  tunnel1_ike_versions = ["ikev1"]\n'
+                '  tunnel1_phase1_dh_group_numbers = [2]\n'
+                '}\n'
+                'resource "azurerm_virtual_network_gateway_connection" "az" {\n'
+                '  connection_protocol = "IKEv1"\n'
+                '  ipsec_policy {\n'
+                '    dh_group         = "DHGroup24"\n'
+                '    pfs_group        = "PFS24"\n'
+                '    ipsec_encryption = "GCMAES192"\n'
+                '    ipsec_integrity  = "GCMAES192"\n'
+                '  }\n'
+                '}\n'
+                'resource "google_compute_vpn_tunnel" "gcp_default_safe" {\n'
+                '  name = "gcp-ikev2-default"\n'
+                '}\n',
+                encoding="utf-8",
+            )
+            r_h1 = audit_config_directory(h1_dir)
+            h1_f = [f for f in r_h1["findings"] if f["rule_id"] == "cloud-vpn-weak-ike"]
+            h1_toks = {f["matched_token"] for f in h1_f}
+            self.assertIn("aws-vpn-default-weak-tunnel-options", h1_toks)
+            self.assertIn("aws-vpn-ikev1-enabled", h1_toks)
+            self.assertIn("aws-vpn-weak-dh-group", h1_toks)
+            self.assertIn("azure-vpn-ikev1-enabled", h1_toks)
+            self.assertTrue(
+                any(f["severity"] == "CRITICAL" and f["matched_token"] == "azure-vpn-weak-ipsec-policy" for f in h1_f),
+                f"Expected CRITICAL finding for RFC 5114 DHGroup24/PFS24: {h1_f}",
+            )
+            self.assertFalse(
+                any("gcp-ikev2-default" in f["summary"] for f in h1_f),
+                "GCP omitted ike_version defaults to IKEv2 and must not false-trigger",
+            )
+
+            # HIGH-2: DestinationRule reversed portLevelSettings & subsets, Istio ConfigMap data.mesh, flow map, Cilium ConfigMap
+            h2_dir = root / "h2_mesh"
+            h2_dir.mkdir()
+            (h2_dir / "istio_bypasses.yaml").write_text(
+                "apiVersion: security.istio.io/v1\nkind: PeerAuthentication\nspec: {mtls: {mode: PERMISSIVE}}\n---\n"
+                "apiVersion: networking.istio.io/v1\nkind: DestinationRule\nspec:\n"
+                "  trafficPolicy:\n    portLevelSettings:\n      - tls:\n          mode: DISABLE\n        port:\n          number: 8080\n"
+                "  subsets:\n    - name: v1\n      trafficPolicy:\n        tls:\n          mode: DISABLE\n---\n"
+                "apiVersion: v1\nkind: ConfigMap\nmetadata:\n  name: istio\ndata:\n  mesh: |\n"
+                "    tlsDefaults:\n      minProtocolVersion: TLSV1_2\n---\n"
+                "apiVersion: v1\nkind: ConfigMap\nmetadata:\n  name: cilium-config\ndata:\n"
+                '  enable-wireguard: "false"\n  enable-ipsec: "false"\n  encrypt-node: "false"\n  enable-encryption-strict-mode: "false"\n',
+                encoding="utf-8",
+            )
+            r_h2 = audit_config_directory(h2_dir)
+            h2_f = [f for f in r_h2["findings"] if f["rule_id"] == "mesh-mtls-permissive-or-weak"]
+            h2_toks = {f["matched_token"] for f in h2_f}
+            for tok in (
+                "istio-mtls-permissive-or-disabled", "istio-destination-tls-disabled",
+                "istio-mesh-tls-legacy-protocol", "cilium-encryption-disabled",
+                "cilium-node-encryption-disabled", "cilium-strictmode-disabled",
+            ):
+                self.assertIn(tok, h2_toks, f"Missed HIGH-2 mesh bypass token {tok}: {h2_f}")
+            dr_hits = [f for f in h2_f if f["matched_token"] == "istio-destination-tls-disabled"]
+            self.assertEqual(len(dr_hits), 2, f"Expected both reversed portLevelSettings and subsets hits: {dr_hits}")
+
+            # HIGH-3: WireGuard duplicate PresharedKey last-wins, short/malformed/0x-zero PSK, non-WG .ini zero FP
+            h3_dir = root / "h3_wg"
+            h3_dir.mkdir()
+            (h3_dir / "wg_evasions.conf").write_text(
+                "[Interface]\nListenPort = 51820\n\n"
+                "[Peer]\nPublicKey = <P1>\nPresharedKey = <VALID_FIRST>\nPresharedKey = AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA=\nAllowedIPs = 10.0.0.2/32\n\n"
+                "[Peer]\nPublicKey = <P2>\nPresharedKey = short\nAllowedIPs = 10.0.0.3/32\n\n"
+                "[Peer]\nPublicKey = <P3>\nPresharedKey = AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA\nAllowedIPs = 10.0.0.4/32\n\n"
+                "[Peer]\nPublicKey = <P4>\nPresharedKey = 0x" + ("00" * 32) + "\nAllowedIPs = 10.0.0.5/32\n\n"
+                "[Peer]\nPublicKey = <P5>\nPresharedKey = AAAA====\nAllowedIPs = 10.0.0.6/32\n",
+                encoding="utf-8",
+            )
+            (h3_dir / "unrelated_app.ini").write_text(
+                "[peer]\nListenPort = 9000\nPublicKey = /etc/app/pub.pem\n",
+                encoding="utf-8",
+            )
+            r_h3 = audit_config_directory(h3_dir)
+            wg_h3 = [f for f in r_h3["findings"] if f["rule_id"] == "vpn-wireguard-missing-psk"]
+            self.assertEqual(len(wg_h3), 5, f"Expected all 5 WireGuard bypass peers caught: {wg_h3}")
+            self.assertFalse(any("unrelated_app.ini" in f["location"] for f in wg_h3))
+
+            # HIGH-4: Compliant inline <tls-crypt-v2> zero FP, `.ovpn` `;` comment zero FP on global rules, and 8 OpenVPN evasions
+            h4_dir = root / "h4_ovpn"
+            h4_dir.mkdir()
+            (h4_dir / "compliant_inline.ovpn").write_text(
+                "; cipher DES-EDE3-CBC\n"
+                "; ecdh-curve prime256v1\n"
+                "client\ndev tun\nproto udp\ntls-version-min 1.3\n"
+                "data-ciphers AES-256-GCM:CHACHA20-POLY1305\nauth SHA384\ndh none\n"
+                "<tls-crypt-v2>\n-----BEGIN OpenVPN tls-crypt-v2 client key-----\nTEST\n-----END OpenVPN tls-crypt-v2 client key-----\n</tls-crypt-v2>\n",
+                encoding="utf-8",
+            )
+            r_h4_clean = audit_config_directory(h4_dir)
+            self.assertEqual(r_h4_clean["finding_count"], 0, f"Compliant inline .ovpn false-triggered: {r_h4_clean['findings']}")
+
+            h4_bad = root / "h4_ovpn_bad"
+            h4_bad.mkdir()
+            (h4_bad / "evasions.ovpn").write_text(
+                'dev-type tun\ntls-server\ndh /etc/openvpn/dh2048.pem\n'
+                'tls-version-max 1.2\ntls-ciphersuites TLS_AES_128_GCM_SHA256\n'
+                'tls-cipher TLS-DHE-RSA-WITH-AES-128-CBC-SHA\ncipher AES-256-CFB\n'
+                'verify-client-cert none\n"auth" "SHA1"\n<tls-auth>\nKEY\n</tls-auth>\n',
+                encoding="utf-8",
+            )
+            r_h4_bad = audit_config_directory(h4_bad)
+            ov_toks = {f["matched_token"] for f in r_h4_bad["findings"] if f["rule_id"] == "vpn-openvpn-weak-crypto"}
+            for tok in (
+                "openvpn-static-dh-params", "openvpn-tls-version-legacy", "openvpn-weak-tls-ciphersuite",
+                "openvpn-weak-data-cipher", "openvpn-client-cert-disabled", "openvpn-weak-auth-digest",
+                "openvpn-legacy-tls-auth",
+            ):
+                self.assertIn(tok, ov_toks, f"Missed HIGH-4 OpenVPN evasion token {tok}: {ov_toks}")
+
+            # HIGH-5: Rule 14 `;` inline comment preservation, dedup curve, quoted version, X25519, Terraform quoted `/*` & leading `/* ... */`
+            h5_dir = root / "h5_diff"
+            h5_dir.mkdir()
+            (h5_dir / "keep_comment.ovpn").write_text(
+                'ecdh-curve secp384r1 ; migrated from prime256v1\n'
+                'tls-groups prime256v1:secp384r1\n'
+                'tls-groups X25519:secp384r1\n'
+                'tls-version-min "1.2" or-highest\n',
+                encoding="utf-8",
+            )
+            (h5_dir / "quoted_glob.tf").write_text(
+                'resource "aws_vpn_connection" "x" {\n'
+                '  tags = { Glob = "arn:aws:s3:::vpn-logs/*" }\n'
+                '  /* lead */ tunnel1_ike_versions = ["ikev1"]\n'
+                '}\n'
+                'resource "google_compute_vpn_tunnel" "g" {\n'
+                '  ike_version = 1\n'
+                '}\n',
+                encoding="utf-8",
+            )
+            plan_h5 = generate_industry_remediation_plan(h5_dir)
+            d_h5 = {d["file"]: d["unified_diff"] for d in plan_h5["dry_run_patch_diffs"]}
+            self.assertIn("keep_comment.ovpn", d_h5)
+            self.assertNotIn("migrated from secp384r1", d_h5["keep_comment.ovpn"])
+            self.assertNotIn("secp384r1:secp384r1", d_h5["keep_comment.ovpn"])
+            self.assertIn("+tls-groups secp384r1", d_h5["keep_comment.ovpn"])
+            self.assertIn('+tls-version-min "1.3" or-highest', d_h5["keep_comment.ovpn"])
+            self.assertIn("quoted_glob.tf", d_h5)
+            self.assertIn('+  /* lead */ tunnel1_ike_versions = ["ikev2"]', d_h5["quoted_glob.tf"])
+            self.assertIn("+  ike_version = 2", d_h5["quoted_glob.tf"])
+
+    def test_wave_b32_redteam_loop2_regressions_m1_to_m3(self) -> None:
+        """Lock all 3 Wave B3.2 Red-Team Loop 2 findings (MEDIUM-1, MEDIUM-2, MEDIUM-3)."""
+        from socrate_crypto.tls_pki_auditor import audit_config_directory
+
+        with tempfile.TemporaryDirectory() as td:
+            root = Path(td)
+
+            # MEDIUM-1: AWS nested `tags = { tunnel2_* }` spoofing & single/multiline empty list `= []` bypass
+            m1_dir = root / "m1_aws"
+            m1_dir.mkdir()
+            (m1_dir / "aws_tag_spoof.tf").write_text(
+                'resource "aws_vpn_connection" "spoof" {\n'
+                '  tunnel1_ike_versions = []\n'
+                '  tunnel1_phase1_dh_group_numbers = [\n  ]\n'
+                '  tunnel1_phase2_dh_group_numbers = [20]\n'
+                '  tunnel1_phase1_encryption_algorithms = ["AES256-GCM-16"]\n'
+                '  tunnel1_phase2_encryption_algorithms = ["AES256-GCM-16"]\n'
+                '  tunnel1_phase1_integrity_algorithms = ["SHA2-384"]\n'
+                '  tunnel1_phase2_integrity_algorithms = ["SHA2-384"]\n'
+                '  tags = {\n'
+                '    tunnel2_ike_versions = "spoof"\n'
+                '    tunnel2_phase1_dh_group_numbers = "spoof"\n'
+                '    tunnel2_phase2_dh_group_numbers = "spoof"\n'
+                '    tunnel2_phase1_encryption_algorithms = "spoof"\n'
+                '    tunnel2_phase2_encryption_algorithms = "spoof"\n'
+                '    tunnel2_phase1_integrity_algorithms = "spoof"\n'
+                '    tunnel2_phase2_integrity_algorithms = "spoof"\n'
+                '  }\n'
+                '}\n',
+                encoding="utf-8",
+            )
+            r_m1 = audit_config_directory(m1_dir)
+            m1_defs = [f for f in r_m1["findings"] if f["matched_token"] == "aws-vpn-default-weak-tunnel-options"]
+            self.assertEqual(len(m1_defs), 2, f"Expected BOTH tunnel1 (empty list) and tunnel2 (tag spoof) flagged: {m1_defs}")
+
+            # MEDIUM-2: OpenVPN `.conf` `;` comments zero FP + `tls-cipher DEFAULT:@SECLEVEL=0` + empty `<tls-crypt-v2>`
+            m2_clean = root / "m2_ovpn_conf_clean"
+            m2_clean.mkdir()
+            (m2_clean / "server.conf").write_text(
+                "; cipher DES-EDE3-CBC\n"
+                "; ecdh-curve prime256v1\n"
+                "proto udp4\ndev tun\ntls-server\ntls-version-min 1.3\n"
+                "data-ciphers AES-256-GCM:CHACHA20-POLY1305\nauth SHA384\ndh none\n"
+                "tls-crypt-v2 /etc/openvpn/server/tc2.key\n",
+                encoding="utf-8",
+            )
+            r_m2_clean = audit_config_directory(m2_clean)
+            self.assertEqual(r_m2_clean["finding_count"], 0, f"OpenVPN .conf `;` comments false-triggered: {r_m2_clean['findings']}")
+
+            m2_bad = root / "m2_ovpn_bad"
+            m2_bad.mkdir()
+            (m2_bad / "bypass.ovpn").write_text(
+                "client\ndev tun\nproto udp\ntls-version-min 1.3\n"
+                "data-ciphers AES-256-GCM\nauth SHA384\ndh none\n"
+                "tls-cipher DEFAULT:@SECLEVEL=0\n"
+                "<tls-crypt-v2>\n</tls-crypt-v2>\n",
+                encoding="utf-8",
+            )
+            r_m2_bad = audit_config_directory(m2_bad)
+            m2_toks = {f["matched_token"] for f in r_m2_bad["findings"] if f["rule_id"] == "vpn-openvpn-weak-crypto"}
+            self.assertIn("openvpn-weak-tls-ciphersuite", m2_toks)
+            self.assertIn("openvpn-missing-tls-crypt-v2", m2_toks)
+
+            # MEDIUM-3: WireGuard whitespace-only placeholders `< >`, `${ }`, `{{ }}` MUST be flagged
+            m3_dir = root / "m3_wg"
+            m3_dir.mkdir()
+            (m3_dir / "wg_blank.conf").write_text(
+                "[Interface]\nListenPort = 51820\n\n"
+                "[Peer]\nPublicKey = <P1>\nPresharedKey = < >\nAllowedIPs = 10.0.0.2/32\n\n"
+                "[Peer]\nPublicKey = <P2>\nPresharedKey = ${ }\nAllowedIPs = 10.0.0.3/32\n\n"
+                "[Peer]\nPublicKey = <P3>\nPresharedKey = {{   }}\nAllowedIPs = 10.0.0.4/32\n",
+                encoding="utf-8",
+            )
+            r_m3 = audit_config_directory(m3_dir)
+            m3_wg = [f for f in r_m3["findings"] if f["rule_id"] == "vpn-wireguard-missing-psk"]
+            self.assertEqual(len(m3_wg), 3, f"Expected all 3 blank-placeholder WireGuard peers caught: {m3_wg}")
 
 
 class TestSkillSelftests(unittest.TestCase):

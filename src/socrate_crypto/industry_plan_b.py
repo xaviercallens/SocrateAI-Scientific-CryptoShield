@@ -38,6 +38,7 @@ from .tls_pki_auditor import (
     audit_pem_chain,
     is_postfix_protocol_value_weak,
     iter_yaml_key_path_events,
+    strip_hcl_comments_and_heredocs,
 )
 
 # ---------------------------------------------------------------------------
@@ -2880,6 +2881,219 @@ echo "PASS: Wave B6 CBOM Governance Gate & SIEM/Prometheus export completed -> $
 """
 
 # ---------------------------------------------------------------------------
+# Plan B Wave B3.2 — Enterprise VPN, Service Mesh mTLS & Cloud VPN PQ/PPK
+# ---------------------------------------------------------------------------
+
+OPENVPN_TLS13_P384_TLS_CRYPT_V2_CONF = """# Plan B [P1.1 / Wave B3.2] — OpenVPN 2.6+ TLS 1.3 + P-384 + tls-crypt-v2 (256-bit Symmetric Control-Channel PQ Wrap)
+# Epistemic basis: OFFICIAL_POLICY (NSA PP-26-4956 Action 2, NIST IR 8547, OpenVPN 2.6+ AEAD & tls-crypt-v2).
+# Eliminates BF-CBC/AES-CBC/SHA1/TLS 1.2/P-256 and wraps the entire TLS control channel in a 256-bit
+# symmetric pre-shared key (`tls-crypt-v2`) for immediate HNDL & DoS protection at ~0% CPU overhead.
+#
+# Generate server & per-client tls-crypt-v2 keys (store mode 0600, never commit):
+#   openvpn --genkey tls-crypt-v2-server /etc/openvpn/server/tls-crypt-v2-server.key
+#   openvpn --tls-crypt-v2 /etc/openvpn/server/tls-crypt-v2-server.key --genkey tls-crypt-v2-client client01.key
+
+port 1194
+proto udp4
+dev tun
+topology subnet
+server 10.68.0.0 255.255.255.0
+
+# Enforce TLS 1.3 control channel with P-384 (upgrade to `X25519MLKEM768:secp384r1` on OpenSSL 3.5+ builds)
+tls-server
+tls-version-min 1.3
+tls-ciphersuites TLS_AES_256_GCM_SHA384:TLS_CHACHA20_POLY1305_SHA256
+tls-groups secp384r1
+dh none
+
+# AEAD-only 256-bit data channel with strict nonce-rotation ceiling (reneg-sec + reneg-bytes)
+data-ciphers AES-256-GCM:CHACHA20-POLY1305
+data-ciphers-fallback AES-256-GCM
+auth SHA384
+reneg-sec 3600
+reneg-bytes 268435456
+
+# 256-bit symmetric quantum-resistant control-channel encryption & metadata hiding
+tls-crypt-v2 /etc/openvpn/server/tls-crypt-v2-server.key
+
+# P-384 PKI + strict client certificate & CRL enforcement (Chrome 164 / NSA PP-26-4956 aligned)
+ca /etc/openvpn/pki/p384-ca.crt
+cert /etc/openvpn/pki/p384-server.crt
+key /etc/openvpn/pki/p384-server.key
+crl-verify /etc/openvpn/pki/crl.pem
+remote-cert-tls client
+verify-client-cert require
+
+# Least-privilege runtime hardening
+persist-key
+persist-tun
+keepalive 10 60
+user nobody
+group nogroup
+verb 3
+"""
+
+WIREGUARD_HARDENED_PSK_CONF = """# Plan B [P1.1 / Wave B3.2] — Hardened WireGuard Interface & Mandatory 256-bit PresharedKey Template
+# Epistemic basis: OFFICIAL_POLICY (NSA PP-26-4956, WireGuard Noise_IKpsk2 symmetric quantum floor).
+# Standalone WireGuard (X25519 without PresharedKey) is exposed to Harvest-Now-Decrypt-Later (HNDL).
+# Adding a unique 256-bit `PresharedKey` per `[Peer]` establishes an immediate 256-bit symmetric PQ floor
+# at ~0% CPU. Pair with `rosenpass_wireguard_hybrid.toml` (continuous PQ rekey) or `wireguard_psk_rotator.sh`.
+#
+# Deployment hardening:
+#   umask 077 && chmod 0600 /etc/wireguard/wg0.conf
+#   Never commit real PrivateKey or PresharedKey values to Git; inject from KMS/Vault or Rosenpass.
+
+[Interface]
+Address = 10.66.0.1/24
+ListenPort = 51820
+MTU = 1380
+SaveConfig = false
+PrivateKey = <INJECT_FROM_KMS_OR_WG_GENKEY_MODE_0600>
+
+[Peer]
+# Peer: prod-gateway-01 (PresharedKey MANDATORY for Noise_IKpsk2 HNDL protection)
+PublicKey = <PEER_CURVE25519_PUBKEY_BASE64>
+PresharedKey = <INJECT_256BIT_PSK_FROM_ROSENPASS_OR_WG_GENPSK>
+AllowedIPs = 10.66.0.2/32
+Endpoint = vpn-peer.example.internal:51820
+PersistentKeepalive = 25
+"""
+
+ISTIO_CILIUM_MESH_MTLS_P384_YAML = """# Plan B [P1.1 / Wave B3.2] — Kubernetes Service Mesh Strict mTLS (Istio 1.24+) & Cilium Transparent Encryption
+# Epistemic basis: OFFICIAL_POLICY (NSA PP-26-4956, NIST SP 800-204A, RFC 10024 X25519MLKEM768 hybrid KEX).
+# Docs 1-3 apply to Istio (`kubectl apply` / `istioctl install`); Doc 4 is the Cilium Helm values overlay
+# (`helm upgrade cilium cilium/cilium -f cilium-values.yaml`) enforcing strict fail-closed node/pod encryption.
+---
+apiVersion: security.istio.io/v1
+kind: PeerAuthentication
+metadata:
+  name: default
+  namespace: istio-system
+spec:
+  mtls:
+    mode: STRICT
+---
+apiVersion: networking.istio.io/v1
+kind: DestinationRule
+metadata:
+  name: default-mesh-mtls-strict
+  namespace: istio-system
+spec:
+  host: "*.local"
+  trafficPolicy:
+    tls:
+      mode: ISTIO_MUTUAL
+---
+apiVersion: install.istio.io/v1alpha1
+kind: IstioOperator
+metadata:
+  name: socrate-planb-p384-hybrid-mesh
+  namespace: istio-system
+spec:
+  meshConfig:
+    meshMTLS:
+      minProtocolVersion: TLSV1_3
+    tlsDefaults:
+      minProtocolVersion: TLSV1_3
+      ecdhCurves:
+        - X25519MLKEM768
+        - P-384
+      # NOTE (Envoy / BoringSSL): Do NOT set `cipherSuites` for TLS 1.3; BoringSSL's
+      # SSL_CTX_set_strict_cipher_list() only accepts TLS 1.2 names and hardcodes TLS 1.3 AEAD suites.
+---
+# Cilium Helm values overlay (apply via `helm upgrade --values` for L3/L4 eBPF transparent cluster encryption)
+encryption:
+  enabled: true
+  type: wireguard
+  nodeEncryption: true
+  strictMode:
+    enabled: true
+    cidr: "10.244.0.0/16"
+    allowRemoteNodeIdentities: true
+"""
+
+AWS_SITE_TO_SITE_VPN_IKEV2_P384_TF = """# Plan B [P1.1 / Wave B3.2] — AWS Site-to-Site VPN Hardened IKEv2 + ECP-384/521 + AES-256-GCM-16 (Terraform)
+# Epistemic basis: OFFICIAL_POLICY (NSA PP-26-4956 Action 2, CNSA 2.0 IKEv2 AEAD & DH Group 20/21).
+# Eliminates AWS defaults that silently negotiate IKEv1, DH Group 2 (1024-bit MODP), AES128-CBC, and SHA1.
+# NOTE: AWS managed Site-to-Site VPN does not yet expose native RFC 8784 PPK; for full CNSA 2.0 HNDL defense,
+# layer StrongSwan RFC 8784 PPK (`strongswan_rfc8784_ppk_swanctl.conf`) or WireGuard+Rosenpass inside the VPC.
+
+variable "vpn_gateway_id" {
+  type        = string
+  description = "Target AWS Virtual Private Gateway ID (vgw-...; for Transit Gateway replace vpn_gateway_id with transit_gateway_id)"
+}
+
+variable "customer_gateway_id" {
+  type        = string
+  description = "Target AWS Customer Gateway ID"
+}
+
+variable "tunnel1_preshared_key" {
+  type        = string
+  sensitive   = true
+  description = "High-entropy Tunnel 1 IKEv2 PSK injected from AWS Secrets Manager / KMS (never hardcode)"
+  validation {
+    condition     = length(var.tunnel1_preshared_key) >= 32 && length(var.tunnel1_preshared_key) <= 64 && !startswith(var.tunnel1_preshared_key, "0") && can(regex("^[A-Za-z0-9_.]+$", var.tunnel1_preshared_key))
+    error_message = "Tunnel 1 PSK must be 32-64 chars matching AWS VPN charset [A-Za-z0-9_.] and must not start with 0."
+  }
+}
+
+variable "tunnel2_preshared_key" {
+  type        = string
+  sensitive   = true
+  description = "Distinct high-entropy Tunnel 2 IKEv2 PSK injected from AWS Secrets Manager / KMS"
+  validation {
+    condition     = length(var.tunnel2_preshared_key) >= 32 && length(var.tunnel2_preshared_key) <= 64 && !startswith(var.tunnel2_preshared_key, "0") && can(regex("^[A-Za-z0-9_.]+$", var.tunnel2_preshared_key))
+    error_message = "Tunnel 2 PSK must be 32-64 chars matching AWS VPN charset [A-Za-z0-9_.] and must not start with 0."
+  }
+}
+
+resource "aws_vpn_connection" "socrate_planb_ikev2_p384" {
+  vpn_gateway_id      = var.vpn_gateway_id
+  customer_gateway_id = var.customer_gateway_id
+  type                = "ipsec.1"
+  static_routes_only  = false
+
+  # Tunnel 1: Strict IKEv2 + ECP-384/521 (DH 20/21) + AES-256-GCM-16 + SHA2-384/512
+  tunnel1_preshared_key                = var.tunnel1_preshared_key
+  tunnel1_ike_versions                 = ["ikev2"]
+  tunnel1_phase1_dh_group_numbers      = [20, 21]
+  tunnel1_phase2_dh_group_numbers      = [20, 21]
+  tunnel1_phase1_encryption_algorithms = ["AES256-GCM-16"]
+  tunnel1_phase2_encryption_algorithms = ["AES256-GCM-16"]
+  tunnel1_phase1_integrity_algorithms  = ["SHA2-384", "SHA2-512"]
+  tunnel1_phase2_integrity_algorithms  = ["SHA2-384", "SHA2-512"]
+  tunnel1_phase1_lifetime_seconds      = 14400
+  tunnel1_phase2_lifetime_seconds      = 3600
+  tunnel1_rekey_margin_time_seconds    = 540
+  tunnel1_dpd_timeout_action           = "restart"
+  tunnel1_startup_action               = "start"
+
+  # Tunnel 2: Symmetric HA hardening (zero IKEv1/Group 2/CBC fallback on secondary tunnel)
+  tunnel2_preshared_key                = var.tunnel2_preshared_key
+  tunnel2_ike_versions                 = ["ikev2"]
+  tunnel2_phase1_dh_group_numbers      = [20, 21]
+  tunnel2_phase2_dh_group_numbers      = [20, 21]
+  tunnel2_phase1_encryption_algorithms = ["AES256-GCM-16"]
+  tunnel2_phase2_encryption_algorithms = ["AES256-GCM-16"]
+  tunnel2_phase1_integrity_algorithms  = ["SHA2-384", "SHA2-512"]
+  tunnel2_phase2_integrity_algorithms  = ["SHA2-384", "SHA2-512"]
+  tunnel2_phase1_lifetime_seconds      = 14400
+  tunnel2_phase2_lifetime_seconds      = 3600
+  tunnel2_rekey_margin_time_seconds    = 540
+  tunnel2_dpd_timeout_action           = "restart"
+  tunnel2_startup_action               = "start"
+
+  lifecycle {
+    precondition {
+      condition     = var.tunnel1_preshared_key != var.tunnel2_preshared_key
+      error_message = "Tunnel 1 and Tunnel 2 PSKs must be cryptographically distinct."
+    }
+  }
+}
+"""
+
+# ---------------------------------------------------------------------------
 # Industry Patch Kit Generator (`patches/industry_plan_b/`)
 # ---------------------------------------------------------------------------
 
@@ -2919,6 +3133,10 @@ def generate_industry_plan_b_kit(out_dir: Path) -> Dict[str, Any]:
         "b3_vpn_ipsec/strongswan_rfc8784_ppk_swanctl.conf": STRONGSWAN_RFC8784_PPK_SWANCTL_CONF,
         "b3_vpn_ipsec/rosenpass_wireguard_hybrid.toml": ROSENPASS_WIREGUARD_HYBRID_TOML,
         "b3_vpn_ipsec/wireguard_psk_rotator.sh": WIREGUARD_PSK_ROTATOR_SH,
+        "b3_vpn_ipsec/openvpn_tls13_p384_tls_crypt_v2.conf": OPENVPN_TLS13_P384_TLS_CRYPT_V2_CONF,
+        "b3_vpn_ipsec/wireguard_hardened_psk.conf": WIREGUARD_HARDENED_PSK_CONF,
+        "b3_vpn_ipsec/istio_cilium_mesh_mtls_p384.yaml": ISTIO_CILIUM_MESH_MTLS_P384_YAML,
+        "b3_vpn_ipsec/aws_site_to_site_vpn_ikev2_p384.tf": AWS_SITE_TO_SITE_VPN_IKEV2_P384_TF,
         "b4_ssh_jwt_supplychain/jwt_es384_hs384_guard.py": JWT_ES384_HS384_GUARD_PY,
         "b4_ssh_jwt_supplychain/jwt_es384_hs384_guard.mjs": JWT_ES384_HS384_GUARD_MJS,
         "b4_ssh_jwt_supplychain/step_ssh_p384_ca.sh": STEP_SSH_P384_CA_SH,
@@ -2944,7 +3162,7 @@ def generate_industry_plan_b_kit(out_dir: Path) -> Dict[str, Any]:
         written.append(rel)
 
     manifest = {
-        "kit_version": "2.10.0-planb-wave-b2-zk-ecosystem",
+        "kit_version": "2.11.0-planb-wave-b3-vpn-mesh-pq",
         "scope": "Plan B General Industry Quick-Win Non-PQC & Hybrid Protection Suite (Workstreams B1-B6)",
         "epistemic_basis": "OFFICIAL_POLICY (Chrome 164 Mar 15 2027, NSA PP-26-4956, NIST IR 8547, RFC 8784, RFC 8725, RFC 10024, EIP-2537, BIP-360 P2MR)",
         "workstreams": {
@@ -2982,6 +3200,10 @@ def generate_industry_plan_b_kit(out_dir: Path) -> Dict[str, Any]:
                 "StrongSwan swanctl.conf RFC 8784 PPK + RFC 9370 ML-KEM-1024",
                 "Rosenpass Post-Quantum Hybrid PSK Sidecar for WireGuard",
                 "WireGuard Coordinated PSK Rotator",
+                "OpenVPN 2.6+ TLS 1.3 + P-384 + tls-crypt-v2 256-bit PQ Wrap",
+                "Hardened WireGuard Interface & Mandatory 256-bit PresharedKey",
+                "Kubernetes Istio Strict mTLS (TLS 1.3 + X25519MLKEM768) & Cilium Encryption",
+                "AWS Site-to-Site VPN Terraform IKEv2 + DH 20/21 + AES256-GCM-16",
             ],
             "B4_P1_SSH_JWT_SupplyChain": [
                 "Python HS384/HS512/ES384 Guard (RFC 8725 §3.11 header-injection reject)",
@@ -3297,8 +3519,12 @@ _RULE_TO_WORKSTREAM: Dict[str, Tuple[str, str, str]] = {
     "bn254-zk-toolchain-default": ("B2", "P0", "Recompile snarkjs/Circom/Noir/Halo2/ZoKrates circuit onto --prime bls12381 (EIP-2537) or hash-based STARK/FRI"),
     "bn254-snark-wrapped-stark": ("B2", "P0", "Eliminate BN254 Groth16/PLONK/UltraHonk on-chain wrapper around STARK proofs; verify native FRI/STARK or interim EIP-2537 BLS12-381"),
     "bn254-hardcoded-field-prime": ("B2", "P0", "Eliminate hardcoded BN254 field modulus; recompile onto BLS12-381 or hash-based STARK"),
-    # B3 [P1] VPN / IKE / DH
+    # B3 [P1] VPN / IKE / DH / Service Mesh
     "crypto-deprecated-dh-ike": ("B3", "P1", "Strip IKE groups 22-24 & MODP<=2048/ffdhe2048; enable RFC 8784 mandatory PPK / WireGuard PSK"),
+    "vpn-wireguard-missing-psk": ("B3", "P1", "Add mandatory 256-bit PresharedKey per WireGuard [Peer] and rotate via Rosenpass (`wireguard_hardened_psk.conf`)"),
+    "vpn-openvpn-weak-crypto": ("B3", "P1", "Enforce OpenVPN 2.6+ TLS 1.3, P-384, AES-256-GCM AEAD, SHA384 & tls-crypt-v2 (`openvpn_tls13_p384_tls_crypt_v2.conf`)"),
+    "mesh-mtls-permissive-or-weak": ("B3", "P1", "Enforce Istio PeerAuthentication STRICT mTLS (TLS 1.3 + X25519MLKEM768) and Cilium strict encryption (`istio_cilium_mesh_mtls_p384.yaml`)"),
+    "cloud-vpn-weak-ike": ("B3", "P1", "Pin Cloud Site-to-Site VPN (AWS/GCP/Azure) strictly to IKEv2, DH Group 20/21 (ECP-384/521) & AES256-GCM-16 (`aws_site_to_site_vpn_ikev2_p384.tf`)"),
     # B4 [P1] SSH / JWT / Hash / Keys / Supply Chain
     "jwt-unsafe-alg-policy": ("B4", "P0", "Fail-closed reject `alg: none` & unverified JWTs; enforce ES384/PS384 or internal HS384/HS512 via jwt_es384_hs384_guard"),
     "jwt-legacy-256-alg": ("B4", "P1", "Upgrade legacy RS256/HS256/PS256 JWTs to ES384/PS384 (RSA>=3072) or internal HS384 (>=48B) / HS512 (>=64B) with TTL <= 900s"),
@@ -3312,15 +3538,15 @@ _RULE_TO_WORKSTREAM: Dict[str, Tuple[str, str, str]] = {
 }
 
 
-def _split_line_and_comment(raw_line: str, *, is_properties: bool = False) -> Tuple[str, str, str]:
-    """Split a line into `(code_part, comment_part, eol)` preserving inline `#` or HCL `//` comments outside quotes and CRLF/LF."""
+def _split_line_and_comment(raw_line: str, *, is_properties: bool = False, is_ovpn: bool = False) -> Tuple[str, str, str]:
+    """Split a line into `(code_part, comment_part, eol)` preserving inline `#`, HCL `//`, or OpenVPN `;` comments outside quotes and CRLF/LF."""
     if raw_line.endswith("\r\n"):
         body, eol = raw_line[:-2], "\r\n"
     elif raw_line.endswith("\n"):
         body, eol = raw_line[:-1], "\n"
     else:
         body, eol = raw_line, ""
-    if is_properties and body.lstrip().startswith("!"):
+    if (is_properties and body.lstrip().startswith("!")) or (is_ovpn and body.lstrip().startswith(";")):
         return "", body, eol
     in_single = False
     in_double = False
@@ -3337,7 +3563,7 @@ def _split_line_and_comment(raw_line: str, *, is_properties: bool = False) -> Tu
         elif ch == '"' and not in_single:
             in_double = not in_double
         elif not in_single and not in_double:
-            if ch == "#":
+            if ch == "#" or (is_ovpn and ch == ";"):
                 return body[:i], body[i:], eol
             if ch == "/" and i + 1 < len(body) and body[i + 1] == "/" and (i == 0 or body[i - 1] != ":"):
                 return body[:i], body[i:], eol
@@ -3478,6 +3704,9 @@ def _rewrite_config_line_safely(
     c_code_spans: Optional[Sequence[Tuple[int, int]]] = None,
     yaml_line_events: Optional[Sequence[Tuple[Tuple[str, ...], str, bool]]] = None,
     yaml_paths_with_tls13: Optional[set] = None,
+    yaml_doc_kind: str = "",
+    is_ovpn_file: bool = False,
+    is_cloud_vpn_tf: bool = False,
 ) -> Tuple[str, List[str]]:
     """Apply conservative, directive-anchored Plan B rewrites preserving comments, CRLF, and unrelated flags."""
     if is_go_file or is_rust_file:
@@ -3514,7 +3743,7 @@ def _rewrite_config_line_safely(
             new_body, notes = _rewrite_code_spans_only(body, spans, _rw_rust)
             return f"{new_body}{eol}", notes
 
-    code, comment, eol = _split_line_and_comment(raw_line, is_properties=is_properties_file)
+    code, comment, eol = _split_line_and_comment(raw_line, is_properties=is_properties_file, is_ovpn=is_ovpn_file)
     if not code.strip():
         return raw_line, []
 
@@ -3974,6 +4203,101 @@ def _rewrite_config_line_safely(
         updated = f"{m.group(1)}{m.group(2)}high{m.group(4)}"
         notes.append("Enforce Postfix high-grade SMTP/LMTP TLS ciphers (Wave B1.2)")
 
+    # Rule 14 (Wave B3.2): OpenVPN, Istio/Cilium Mesh mTLS & Cloud Site-to-Site VPN safe dry-run rewrites
+    if is_ovpn_file:
+        m_ov_ver = re.match(
+            r'^(\s*(?:--)?tls-version-min\s+)(["\']?)(?:1\.[012]|TLSv1(?:\.[012])?)\2(\s+or-highest)?(\s*)$',
+            updated,
+            re.IGNORECASE,
+        )
+        if m_ov_ver:
+            q_ch = m_ov_ver.group(2)
+            or_hi = m_ov_ver.group(3) or ""
+            updated = f"{m_ov_ver.group(1)}{q_ch}1.3{q_ch}{or_hi}{m_ov_ver.group(4)}"
+            notes.append("Enforce OpenVPN tls-version-min 1.3 (Wave B3.2)")
+        else:
+            m_ov_grp = re.match(
+                r'^(\s*(?:--)?(?:ecdh-curve|tls-groups)\s+)(["\']?)([^\s"\']+)\2(\s*)$',
+                updated,
+                re.IGNORECASE,
+            )
+            if m_ov_grp:
+                q_ch = m_ov_grp.group(2)
+                raw_grps = [g.strip() for g in m_ov_grp.group(3).split(":") if g.strip()]
+                new_grps: List[str] = []
+                seen_grps: set = set()
+                grp_changed = False
+                for g in raw_grps:
+                    if re.fullmatch(r"(?:prime256v1|secp256r1|p-256|secp224r1|secp192r1|prime192v1|x25519)", g, re.IGNORECASE):
+                        grp_changed = True
+                        if "secp384r1" not in seen_grps:
+                            new_grps.append("secp384r1")
+                            seen_grps.add("secp384r1")
+                    else:
+                        if g.lower() not in seen_grps:
+                            new_grps.append(g)
+                            seen_grps.add(g.lower())
+                if grp_changed and new_grps:
+                    updated = f"{m_ov_grp.group(1)}{q_ch}{':'.join(new_grps)}{q_ch}{m_ov_grp.group(4)}"
+                    notes.append("Upgrade OpenVPN ECDH curve / TLS groups to secp384r1 (Wave B3.2)")
+            elif re.match(r'^(\s*(?:--)?auth\s+)(["\']?)(?:MD5|SHA1|SHA224)\2(\s*)$', updated, re.IGNORECASE):
+                updated = re.sub(
+                    r'^(\s*(?:--)?auth\s+)(["\']?)(?:MD5|SHA1|SHA224)\2(\s*)$',
+                    r"\g<1>\g<2>SHA384\g<2>\g<3>",
+                    updated,
+                    count=1,
+                    flags=re.IGNORECASE,
+                )
+                notes.append("Upgrade OpenVPN HMAC auth digest to SHA384 (Wave B3.2)")
+
+    if yaml_line_events:
+        for ev_path, ev_val, _ev_is_item in yaml_line_events:
+            ev_val_low = ev_val.strip().strip("\"'").strip().lower()
+            if (
+                yaml_doc_kind == "peerauthentication"
+                and (
+                    ev_path == ("spec", "mtls", "mode")
+                    or (len(ev_path) == 4 and ev_path[:2] == ("spec", "portlevelmtls") and ev_path[3] == "mode")
+                )
+                and ev_val_low in ("permissive", "disable")
+            ):
+                updated = re.sub(r"\b(?:PERMISSIVE|DISABLE)\b", "STRICT", updated, count=1, flags=re.IGNORECASE)
+                notes.append("Enforce Istio PeerAuthentication mTLS mode STRICT (Wave B3.2)")
+            elif (
+                len(ev_path) >= 2
+                and ev_path[-2] in ("meshtls", "meshmtls", "tlsdefaults")
+                and ev_path[-1] == "minprotocolversion"
+                and ev_val_low in {"tlsv1_0", "tlsv1_1", "tlsv1_2", "tls_auto"}
+            ):
+                updated = re.sub(
+                    r"\b(?:TLSV1_0|TLSV1_1|TLSV1_2|TLS_AUTO)\b",
+                    "TLSV1_3",
+                    updated,
+                    count=1,
+                    flags=re.IGNORECASE,
+                )
+                notes.append("Enforce Istio MeshConfig minProtocolVersion TLSV1_3 (Wave B3.2)")
+
+    if is_cloud_vpn_tf:
+        # Preserve optional leading single-line `/* ... */` comment prefix on Terraform lines
+        m_lead_blk = re.match(r"^(\s*(?:/\*.*?\*/\s*)+)(.*)$", updated)
+        tf_lead = m_lead_blk.group(1) if m_lead_blk else ""
+        tf_body = m_lead_blk.group(2) if m_lead_blk else updated
+        if re.match(r"^\s*tunnel[12]_ike_versions\s*=\s*\[[^\]]*['\"]ikev1['\"][^\]]*\]\s*$", tf_body, re.IGNORECASE):
+            tf_body = re.sub(
+                r"^(\s*tunnel[12]_ike_versions\s*=\s*)\[[^\]]*\]",
+                r'\g<1>["ikev2"]',
+                tf_body,
+                count=1,
+                flags=re.IGNORECASE,
+            )
+            updated = f"{tf_lead}{tf_body}"
+            notes.append("Enforce AWS Site-to-Site VPN IKEv2-only tunnel versions (Wave B3.2)")
+        elif re.match(r"^\s*ike_version\s*=\s*1\s*$", tf_body, re.IGNORECASE):
+            tf_body = re.sub(r"^(\s*ike_version\s*=\s*)1\b", r"\g<1>2", tf_body, count=1, flags=re.IGNORECASE)
+            updated = f"{tf_lead}{tf_body}"
+            notes.append("Upgrade GCP Cloud VPN tunnel ike_version to 2 (Wave B3.2)")
+
     return f"{updated}{trail_ws}{comment}{eol}", notes
 
 
@@ -3996,6 +4320,10 @@ _RULE_TO_STANDARD_FALLBACK: Dict[str, str] = {
     "bn254-snark-wrapped-stark": "bn254",
     "bn254-hardcoded-field-prime": "bn254",
     "crypto-deprecated-dh-ike": "modp2048",
+    "vpn-wireguard-missing-psk": "wireguard-no-psk",
+    "vpn-openvpn-weak-crypto": "openvpn-cbc",
+    "mesh-mtls-permissive-or-weak": "istio-mtls-permissive",
+    "cloud-vpn-weak-ike": "aws-vpn-ikev1",
     "jwt-unsafe-alg-policy": "jwt-none",
     "jwt-legacy-256-alg": "rs256",
     "ssh-legacy-cipher-or-mac": "ssh-legacy-cipher-or-mac",
@@ -4139,7 +4467,7 @@ def generate_industry_remediation_plan(
     # Generate safe dry-run unified diffs on scannable config files (never mutating disk!)
     ignore_dirs = {".git", ".venv", "__pycache__", "node_modules", "target", ".pytest_cache"}
     config_exts = {
-        ".conf", ".cfg", ".cnf", ".cf", ".ini", ".yaml", ".yml", ".toml", ".tf",
+        ".conf", ".cfg", ".cnf", ".cf", ".ini", ".ovpn", ".yaml", ".yml", ".toml", ".tf", ".hcl",
         ".caddyfile", ".nginx", ".properties", ".env", ".sh", ".go", ".rs",
     }
     config_names = {"caddyfile", "sshd_config", "ssh_config", ".env", "dockerfile"}
@@ -4232,18 +4560,70 @@ def generate_industry_remediation_plan(
             )
         yaml_events_by_lineno: Dict[int, List[Tuple[Tuple[str, ...], str, bool]]] = {}
         yaml_paths_with_tls13: set = set()
+        yaml_doc_kind_by_lineno: Dict[int, str] = {}
         if path.suffix.lower() in {".yml", ".yaml"}:
             active_for_yaml = [
                 (idx + 1, _split_line_and_comment(ln, is_properties=False)[0])
                 for idx, ln in enumerate(orig_lines)
             ]
-            for ev_lineno, ev_path, ev_val, ev_is_item in iter_yaml_key_path_events(active_for_yaml):
-                yaml_events_by_lineno.setdefault(ev_lineno, []).append((ev_path, ev_val, ev_is_item))
-                if ev_is_item and ev_val.strip().strip("\"'").strip().lower() == "tlsv1.3":
-                    yaml_paths_with_tls13.add(ev_path)
+            # Split per YAML document (`---` / `...`) so `kind:` never leaks across documents
+            doc_slices: List[List[Tuple[int, str]]] = []
+            cur_doc: List[Tuple[int, str]] = []
+            for ln_no, ln_act in active_for_yaml:
+                if ln_act.strip() in ("---", "..."):
+                    if cur_doc:
+                        doc_slices.append(cur_doc)
+                        cur_doc = []
+                    continue
+                cur_doc.append((ln_no, ln_act))
+            if cur_doc:
+                doc_slices.append(cur_doc)
+            for doc_slice in doc_slices:
+                doc_evs = iter_yaml_key_path_events(doc_slice)
+                doc_kind = ""
+                for _el, ep, ev, _ei in doc_evs:
+                    if ep == ("kind",):
+                        doc_kind = ev.strip().strip("\"'").strip().lower()
+                        break
+                for ev_lineno, ev_path, ev_val, ev_is_item in doc_evs:
+                    yaml_events_by_lineno.setdefault(ev_lineno, []).append((ev_path, ev_val, ev_is_item))
+                    yaml_doc_kind_by_lineno[ev_lineno] = doc_kind
+                    if ev_is_item and ev_val.strip().strip("\"'").strip().lower() == "tlsv1.3":
+                        yaml_paths_with_tls13.add(ev_path)
+        is_ovpn_file = (
+            path.suffix.lower() == ".ovpn"
+            or (
+                path.suffix.lower() in {".conf", ".cfg"}
+                and bool(
+                    re.search(
+                        r"^\s*(?:--)?(?:tls-crypt|tls-crypt-v2|tls-auth|tls-version-min|data-ciphers|ecdh-curve|tls-groups|remote-cert-tls|tls-server|tls-client)\b",
+                        full_active_rw,
+                        re.IGNORECASE | re.MULTILINE,
+                    )
+                )
+            )
+        )
+        hcl_skip_lines: set = set()
+        if path.suffix.lower() in {".tf", ".hcl"}:
+            hcl_parsed = strip_hcl_comments_and_heredocs(orig_lines)
+            hcl_active_text = "\n".join(code_h for _ln_h, code_h, _skip_h in hcl_parsed if code_h)
+            is_cloud_vpn_tf = bool(
+                re.search(
+                    r"\b(?:aws_vpn_connection|azurerm_virtual_network_gateway_connection|google_compute_vpn_tunnel)\b",
+                    hcl_active_text,
+                )
+            )
+            for ln_h, code_h, skip_h in hcl_parsed:
+                if skip_h or not code_h:
+                    hcl_skip_lines.add(ln_h)
+        else:
+            is_cloud_vpn_tf = False
         new_lines: List[str] = []
         applied_notes: List[str] = []
         for idx, line in enumerate(orig_lines):
+            if is_cloud_vpn_tf and (idx + 1) in hcl_skip_lines:
+                new_lines.append(line)
+                continue
             rewritten, line_notes = _rewrite_config_line_safely(
                 line,
                 is_swanctl_file=is_swanctl,
@@ -4260,6 +4640,9 @@ def generate_industry_remediation_plan(
                 c_code_spans=(c_spans_by_idx[idx] if c_spans_by_idx is not None else None),
                 yaml_line_events=yaml_events_by_lineno.get(idx + 1),
                 yaml_paths_with_tls13=yaml_paths_with_tls13,
+                yaml_doc_kind=yaml_doc_kind_by_lineno.get(idx + 1, ""),
+                is_ovpn_file=is_ovpn_file,
+                is_cloud_vpn_tf=is_cloud_vpn_tf,
             )
             new_lines.append(rewritten)
             for n in line_notes:
