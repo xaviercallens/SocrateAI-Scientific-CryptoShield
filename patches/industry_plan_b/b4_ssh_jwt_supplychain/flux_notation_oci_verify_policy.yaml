@@ -1,0 +1,33 @@
+# Plan B [P1.4 / Wave B4.4] — CNCF Flux CD v2 Signed OCI & GitRepository Supply-Chain Policy
+# Epistemic basis: OFFICIAL_POLICY (SLSA v1.0, NSA PP-26-4956, Zero-Trust GitOps Artifact Verification).
+# Enforces TLS-only OCI/Git transport (`insecure: false`) and mandatory Cosign/Notation + GPG signature verification.
+apiVersion: source.toolkit.fluxcd.io/v1beta2
+kind: OCIRepository
+metadata:
+  name: prod-manifests
+  namespace: flux-system
+spec:
+  interval: 5m
+  url: oci://ghcr.io/org/prod-manifests
+  ref:
+    tag: v2.24.0
+  insecure: false
+  verify:
+    provider: cosign
+    secretRef:
+      name: cosign-p384-pub
+---
+apiVersion: source.toolkit.fluxcd.io/v1
+kind: GitRepository
+metadata:
+  name: prod-gitops
+  namespace: flux-system
+spec:
+  interval: 5m
+  url: https://github.com/org/prod-gitops.git
+  ref:
+    branch: main
+  verify:
+    mode: HEAD
+    secretRef:
+      name: git-gpg-pubkeys

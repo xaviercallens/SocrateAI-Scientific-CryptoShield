@@ -1,0 +1,31 @@
+{
+  "realm": "cryptoshield-prod",
+  "displayName": "SocrateAI CryptoShield Hardened OIDC Realm (Plan B Wave B4.4)",
+  "enabled": true,
+  "sslRequired": "all",
+  "defaultSignatureAlgorithm": "ES384",
+  "accessTokenLifespan": 300,
+  "ssoSessionIdleTimeout": 1800,
+  "revokeRefreshToken": true,
+  "refreshTokenMaxReuse": 0,
+  "bruteForceProtected": true,
+  "verifyEmail": true,
+  "clients": [
+    {
+      "clientId": "cryptoshield-api-gateway",
+      "protocol": "openid-connect",
+      "enabled": true,
+      "publicClient": false,
+      "standardFlowEnabled": true,
+      "implicitFlowEnabled": false,
+      "directAccessGrantsEnabled": false,
+      "serviceAccountsEnabled": false,
+      "attributes": {
+        "pkce.code.challenge.method": "S256",
+        "id.token.signed.response.alg": "ES384",
+        "access.token.signed.response.alg": "ES384",
+        "user.info.response.signature.alg": "ES384"
+      }
+    }
+  ]
+}

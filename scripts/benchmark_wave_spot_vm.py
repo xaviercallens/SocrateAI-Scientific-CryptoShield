@@ -1473,6 +1473,88 @@ def run_local_benchmarks(iterations: int = 200) -> Dict[str, Any]:
         **_summarize_ms(b34_times_ms),
     }
 
+    # 3W. Plan B Round 4 Wave B4.4 (Keycloak OIDC ES384, CNCF Dex OIDC, Argo CD GitOps, Flux CD OCI Verify)
+    b44_times_ms: List[float] = []
+    last_b44_summary: Dict[str, Any] = {}
+    with tempfile.TemporaryDirectory() as td_b44:
+        root_b44 = Path(td_b44)
+        (root_b44 / "keycloak_bad.json").write_text(
+            '{\n'
+            '  "realm": "prod-legacy",\n'
+            '  "sslRequired": "none",\n'
+            '  "defaultSignatureAlgorithm": "RS256",\n'
+            '  "accessTokenLifespan": 3600,\n'
+            '  "revokeRefreshToken": false,\n'
+            '  "clients": [\n'
+            '    {\n'
+            '      "clientId": "web-app",\n'
+            '      "implicitFlowEnabled": true,\n'
+            '      "directAccessGrantsEnabled": true,\n'
+            '      "attributes": {"pkce.code.challenge.method": "plain"}\n'
+            '    }\n'
+            '  ]\n'
+            '}\n',
+            encoding="utf-8",
+        )
+        (root_b44 / "dex_bad.yaml").write_text(
+            "issuer: http://dex.example.internal\n"
+            "web:\n"
+            "  http: 0.0.0.0:5556\n"
+            "  https: 0.0.0.0:5557\n"
+            '  tlsMinVersion: "1.2"\n'
+            "oauth2:\n"
+            "  responseTypes: [code, token]\n"
+            "enablePasswordDB: true\n",
+            encoding="utf-8",
+        )
+        (root_b44 / "argocd_bad.yaml").write_text(
+            "apiVersion: v1\n"
+            "kind: ConfigMap\n"
+            "metadata:\n"
+            "  name: argocd-cmd-params-cm\n"
+            "data:\n"
+            '  server.insecure: "true"\n'
+            '  server.tls.minversion: "1.2"\n'
+            "---\n"
+            "apiVersion: v1\n"
+            "kind: ConfigMap\n"
+            "metadata:\n"
+            "  name: argocd-cm\n"
+            "data:\n"
+            '  accounts.admin.enabled: "true"\n'
+            "---\n"
+            "apiVersion: argoproj.io/v1alpha1\n"
+            "kind: AppProject\n"
+            "metadata:\n"
+            "  name: default\n"
+            "spec:\n"
+            '  sourceRepos: ["*"]\n',
+            encoding="utf-8",
+        )
+        (root_b44 / "flux_bad.yaml").write_text(
+            "apiVersion: source.toolkit.fluxcd.io/v1beta2\n"
+            "kind: OCIRepository\n"
+            "metadata:\n"
+            "  name: unverified-oci\n"
+            "spec:\n"
+            "  url: oci://registry.internal/app\n"
+            "  insecure: true\n",
+            encoding="utf-8",
+        )
+        for _ in range(15):
+            t0 = time.perf_counter_ns()
+            b44_plan = generate_industry_remediation_plan(root_b44)
+            b44_times_ms.append((time.perf_counter_ns() - t0) / 1_000_000.0)
+            last_b44_summary = {
+                "total_findings": b44_plan["total_findings"],
+                "dry_run_patch_diffs_count": b44_plan["dry_run_patch_diffs_count"],
+                "matched_standards": [m["canonical_name"] for m in b44_plan["standard_algorithm_matches"]],
+            }
+    results["plan_b_wave_b4_4_oidc_keycloak_dex_argocd_flux"] = {
+        **last_b44_summary,
+        **_summarize_ms(b44_times_ms),
+    }
+
     # 4. Rust `#![no_std]` `runux-crypto-fw` cargo test timing & exact count
     cargo_toml = ROOT / "patches" / "wave3" / "runux_kernel" / "Cargo.toml"
     cargo_bin = shutil.which("cargo") or (
@@ -2030,6 +2112,10 @@ def main(argv: Optional[List[str]] = None) -> int:
     b34_res = lb.get("plan_b_wave_b3_4_ztna_consul_calico_nebula")
     if not isinstance(b34_res, dict) or int(b34_res.get("total_findings", 0)) < 11 or int(b34_res.get("dry_run_patch_diffs_count", 0)) < 4:
         print("ERROR: Wave B3.4 Consul/cloudflared/Calico/Nebula local benchmark gate failed!", file=sys.stderr)
+        return 1
+    b44_res = lb.get("plan_b_wave_b4_4_oidc_keycloak_dex_argocd_flux")
+    if not isinstance(b44_res, dict) or int(b44_res.get("total_findings", 0)) < 15 or int(b44_res.get("dry_run_patch_diffs_count", 0)) < 4:
+        print("ERROR: Wave B4.4 Keycloak/Dex/ArgoCD/Flux local benchmark gate failed!", file=sys.stderr)
         return 1
     rust_res = lb.get("rust_runux_crypto_fw_tests")
     if rust_res is not None and rust_res.get("passed") is False:

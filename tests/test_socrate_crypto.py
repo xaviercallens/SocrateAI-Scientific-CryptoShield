@@ -1506,13 +1506,18 @@ class TestIndustryPlanBSolution(unittest.TestCase):
             "edge-certmgr-gateway-etcd-weak",
             "zk-fri-fiatshamir-rollup-weak",
             "ztna-mesh-cni-encryption-weak",
+            "idp-gitops-signing-policy-weak",
         ):
             self.assertIn(bn_rule, _RULE_TO_WORKSTREAM)
 
         with tempfile.TemporaryDirectory() as td:
             out = Path(td) / "plan_b"
             manifest = generate_industry_plan_b_kit(out)
-            self.assertEqual(manifest["file_count"], 96)
+            self.assertEqual(manifest["file_count"], 100)
+            self.assertTrue((out / "b4_ssh_jwt_supplychain/keycloak_realm_es384_oidc.json").is_file())
+            self.assertTrue((out / "b4_ssh_jwt_supplychain/dex_oidc_es384_config.yaml").is_file())
+            self.assertTrue((out / "b4_ssh_jwt_supplychain/argocd_gitops_signature_policy.yaml").is_file())
+            self.assertTrue((out / "b4_ssh_jwt_supplychain/flux_notation_oci_verify_policy.yaml").is_file())
             self.assertTrue((out / "b3_vpn_ipsec/consul_connect_mtls_p384.hcl").is_file())
             self.assertTrue((out / "b3_vpn_ipsec/cloudflared_tunnel_tls13_ztna.yaml").is_file())
             self.assertTrue((out / "b3_vpn_ipsec/calico_wireguard_encryption_policy.yaml").is_file())
@@ -13138,8 +13143,7 @@ class TestPlanBWaveB34ZtnaConsulCalicoNebula(unittest.TestCase):
         with tempfile.TemporaryDirectory() as td:
             out = Path(td) / "kit"
             manifest = generate_industry_plan_b_kit(out)
-            self.assertEqual(manifest["file_count"], 96)
-            self.assertEqual(manifest["kit_version"], "2.23.0-planb-wave-b3-ztna-consul-calico-nebula")
+            self.assertGreaterEqual(manifest["file_count"], 96)
             rep_b3 = audit_config_directory(out / "b3_vpn_ipsec")
             self.assertEqual(rep_b3["findings"], [], rep_b3["findings"])
 
@@ -13738,6 +13742,668 @@ class TestPlanBWaveB34ZtnaConsulCalicoNebula(unittest.TestCase):
             self.assertIn("+  noTLSVerify: false,\n", diffs.get("cf_flow_bad.yaml", ""))
             self.assertIn("+  wireguardEnabled: true,\n", diffs.get("calico_flow_bad.yaml", ""))
             self.assertIn("+  defaultEndpointToHostAction: Drop\n", diffs.get("calico_flow_bad.yaml", ""))
+
+
+class TestPlanBWaveB44OidcKeycloakDexArgoCdFlux(unittest.TestCase):
+    """Plan B Round 4 — Wave B4.4 (100-Template Milestone): Keycloak OIDC ES384, Dex, Argo CD & Flux CD."""
+
+    def test_wave_b44_templates_disk_parity_self_audit_and_standard_matcher(self) -> None:
+        from socrate_crypto.industry_plan_b import (
+            ARGOCD_GITOPS_SIGNATURE_POLICY_YAML,
+            DEX_OIDC_ES384_CONFIG_YAML,
+            FLUX_NOTATION_OCI_VERIFY_POLICY_YAML,
+            KEYCLOAK_REALM_ES384_OIDC_JSON,
+            _RULE_TO_STANDARD_FALLBACK,
+            _RULE_TO_WORKSTREAM,
+            generate_industry_plan_b_kit,
+        )
+        from socrate_crypto.standard_matcher import match_standard_algorithm
+        from socrate_crypto.tls_pki_auditor import audit_config_directory
+
+        self.assertEqual(_RULE_TO_WORKSTREAM["idp-gitops-signing-policy-weak"][0], "B4")
+        self.assertEqual(_RULE_TO_WORKSTREAM["idp-gitops-signing-policy-weak"][1], "P0")
+        self.assertEqual(_RULE_TO_STANDARD_FALLBACK["idp-gitops-signing-policy-weak"], "keycloak-ssl-required-none")
+
+        expected_files = {
+            "b4_ssh_jwt_supplychain/keycloak_realm_es384_oidc.json": KEYCLOAK_REALM_ES384_OIDC_JSON,
+            "b4_ssh_jwt_supplychain/dex_oidc_es384_config.yaml": DEX_OIDC_ES384_CONFIG_YAML,
+            "b4_ssh_jwt_supplychain/argocd_gitops_signature_policy.yaml": ARGOCD_GITOPS_SIGNATURE_POLICY_YAML,
+            "b4_ssh_jwt_supplychain/flux_notation_oci_verify_policy.yaml": FLUX_NOTATION_OCI_VERIFY_POLICY_YAML,
+        }
+        disk_root = ROOT / "patches" / "industry_plan_b"
+        for rel_p, body in expected_files.items():
+            self.assertEqual((disk_root / rel_p).read_text(encoding="utf-8"), body)
+
+        with tempfile.TemporaryDirectory() as td:
+            out = Path(td) / "kit"
+            manifest = generate_industry_plan_b_kit(out)
+            self.assertEqual(manifest["file_count"], 100)
+            self.assertEqual(manifest["kit_version"], "2.24.0-planb-wave-b4-oidc-keycloak-dex-argocd-flux")
+            rep_b4 = audit_config_directory(out / "b4_ssh_jwt_supplychain")
+            self.assertEqual(rep_b4["findings"], [], rep_b4["findings"])
+
+        for tok in (
+            "idp-gitops-signing-policy-weak",
+            "keycloak-ssl-required-none",
+            "keycloak-ssl-not-all",
+            "keycloak-weak-signature-alg",
+            "keycloak-excessive-token-ttl",
+            "keycloak-refresh-rotation-disabled",
+            "keycloak-implicit-or-ropc-enabled",
+            "keycloak-weak-pkce-plain",
+            "dex-cleartext-http-issuer",
+            "dex-tls-legacy-version",
+            "dex-implicit-flow-enabled",
+            "dex-static-password-db-enabled",
+            "argocd-server-insecure-cleartext",
+            "argocd-tls-legacy-version",
+            "argocd-admin-account-enabled",
+            "argocd-wildcard-source-repo",
+            "argocd-missing-signature-keys",
+            "flux-oci-insecure-registry",
+            "flux-oci-missing-verify",
+        ):
+            m = match_standard_algorithm(tok)
+            self.assertIsNotNone(m, f"Unmapped Wave B4.4 token: {tok}")
+            self.assertEqual(m["canonical_name"], "SUPPLYCHAIN-UNPINNED-SIGNING")
+
+    def test_wave_b44_auditor_non_suppressible_and_rule25_safe_diffs(self) -> None:
+        from socrate_crypto.industry_plan_b import generate_industry_remediation_plan
+        from socrate_crypto.tls_pki_auditor import audit_config_directory
+
+        with tempfile.TemporaryDirectory() as td:
+            root = Path(td)
+            # 1. Vulnerable Keycloak Realm JSON + string-literal non-mutation check
+            (root / "keycloak_bad.json").write_text(
+                json.dumps({
+                    "realm": "legacy-corp",
+                    "displayName": 'Never set "sslRequired": "none" or "defaultSignatureAlgorithm": "RS256"',
+                    "sslRequired": "none",
+                    "defaultSignatureAlgorithm": "RS256",
+                    "accessTokenLifespan": 3600,
+                    "revokeRefreshToken": False,
+                    "clients": [
+                        {
+                            "clientId": "spa-legacy",
+                            "implicitFlowEnabled": True,
+                            "directAccessGrantsEnabled": True,
+                            "attributes": {
+                                "pkce.code.challenge.method": "plain",
+                                "id.token.signed.response.alg": "ES256",
+                            },
+                        }
+                    ],
+                }, indent=2) + "\n",
+                encoding="utf-8",
+            )
+            # 2. Keycloak omitting defaults (sslRequired, defaultSignatureAlgorithm, revokeRefreshToken)
+            (root / "keycloak_defaults.json").write_text(
+                '{"realm": "minimal", "bruteForceProtected": true}\n',
+                encoding="utf-8",
+            )
+            # 3. Vulnerable Dex YAML + clean Dex YAML with block-scalar prose
+            (root / "dex_bad.yaml").write_text(
+                "issuer: http://dex.corp.internal\n"
+                "web:\n"
+                "  http: 0.0.0.0:5556\n"
+                "  https: 0.0.0.0:5557\n"
+                '  tlsMinVersion: "1.2"\n'
+                "oauth2:\n"
+                "  responseTypes: [code, token]\n"
+                "enablePasswordDB: true\n",
+                encoding="utf-8",
+            )
+            (root / "dex_clean.yaml").write_text(
+                "issuer: https://dex.corp.internal\n"
+                "notes: |2-\n"
+                "  Never set:\n"
+                "  enablePasswordDB: true\n"
+                "web:\n"
+                "  https: 0.0.0.0:5556\n"
+                '  tlsMinVersion: "1.3"\n'
+                "oauth2:\n"
+                "  responseTypes: [code]\n"
+                "enablePasswordDB: false\n",
+                encoding="utf-8",
+            )
+            # 4. Vulnerable Argo CD ConfigMaps & AppProject (inline suppression attempt on CRITICAL server.insecure!)
+            (root / "argocd_bad.yaml").write_text(
+                "apiVersion: v1\n"
+                "kind: ConfigMap\n"
+                "metadata:\n"
+                "  name: argocd-cmd-params-cm\n"
+                "data:\n"
+                '  server.insecure: "true"  # cryptoshield:ignore=idp-gitops-signing-policy-weak\n'
+                '  server.tls.minversion: "1.2"\n'
+                "---\n"
+                "apiVersion: v1\n"
+                "kind: ConfigMap\n"
+                "metadata:\n"
+                "  name: argocd-cm\n"
+                "data:\n"
+                '  accounts.admin.enabled: "true"\n'
+                "---\n"
+                "apiVersion: argoproj.io/v1alpha1\n"
+                "kind: AppProject\n"
+                "metadata:\n"
+                "  name: prod\n"
+                "spec:\n"
+                '  sourceRepos: ["*"]\n',
+                encoding="utf-8",
+            )
+            # 5. Vulnerable Flux CD OCIRepository & GitRepository (inline suppression attempt on CRITICAL spec.insecure!)
+            (root / "flux_bad.yaml").write_text(
+                "apiVersion: source.toolkit.fluxcd.io/v1beta2\n"
+                "kind: OCIRepository\n"
+                "metadata:\n"
+                "  name: app-oci\n"
+                "spec:\n"
+                "  url: oci://ghcr.io/org/app\n"
+                "  insecure: true  # cryptoshield:ignore=idp-gitops-signing-policy-weak\n"
+                "---\n"
+                "apiVersion: source.toolkit.fluxcd.io/v1\n"
+                "kind: GitRepository\n"
+                "metadata:\n"
+                "  name: app-git\n"
+                "spec:\n"
+                "  url: git://git.corp.internal/app.git\n",
+                encoding="utf-8",
+            )
+
+            rep = audit_config_directory(root)
+            by_file: dict = {}
+            for f in rep["findings"]:
+                if f["rule_id"] == "idp-gitops-signing-policy-weak":
+                    by_file.setdefault(f["location"].split(":")[0], []).append(f)
+
+            kc_toks = {f["matched_token"] for f in by_file.get("keycloak_bad.json", [])}
+            self.assertEqual(
+                kc_toks,
+                {
+                    "keycloak-ssl-required-none",
+                    "keycloak-weak-signature-alg",
+                    "keycloak-excessive-token-ttl",
+                    "keycloak-refresh-rotation-disabled",
+                    "keycloak-implicit-or-ropc-enabled",
+                    "keycloak-weak-pkce-plain",
+                },
+            )
+            kcd_toks = {f["matched_token"] for f in by_file.get("keycloak_defaults.json", [])}
+            self.assertEqual(
+                kcd_toks,
+                {"keycloak-ssl-not-all", "keycloak-weak-signature-alg", "keycloak-refresh-rotation-disabled"},
+            )
+            dex_toks = {f["matched_token"] for f in by_file.get("dex_bad.yaml", [])}
+            self.assertEqual(
+                dex_toks,
+                {"dex-cleartext-http-issuer", "dex-tls-legacy-version", "dex-implicit-flow-enabled", "dex-static-password-db-enabled"},
+            )
+            self.assertEqual(by_file.get("dex_clean.yaml", []), [], by_file.get("dex_clean.yaml"))
+
+            ac_toks = {f["matched_token"] for f in by_file.get("argocd_bad.yaml", [])}
+            self.assertEqual(
+                ac_toks,
+                {
+                    "argocd-server-insecure-cleartext",
+                    "argocd-tls-legacy-version",
+                    "argocd-admin-account-enabled",
+                    "argocd-wildcard-source-repo",
+                    "argocd-missing-signature-keys",
+                },
+            )
+            fl_toks = {f["matched_token"] for f in by_file.get("flux_bad.yaml", [])}
+            self.assertEqual(fl_toks, {"flux-oci-insecure-registry", "flux-oci-missing-verify"})
+            # Non-suppressible CRITICAL tokens MUST remain active despite `# cryptoshield:ignore`!
+            self.assertTrue(any(f["location"] == "argocd_bad.yaml:6" and f["matched_token"] == "argocd-server-insecure-cleartext" for f in by_file["argocd_bad.yaml"]))
+            self.assertTrue(any(f["location"] == "flux_bad.yaml:7" and f["matched_token"] == "flux-oci-insecure-registry" for f in by_file["flux_bad.yaml"]))
+
+            # Rule 25 Safe Dry-Run Unified Diffs
+            plan = generate_industry_remediation_plan(root)
+            diffs = {d["file"]: d["unified_diff"] for d in plan["dry_run_patch_diffs"]}
+            kc_d = diffs.get("keycloak_bad.json", "")
+            self.assertIn('+  "sslRequired": "all",', kc_d)
+            self.assertIn('+  "defaultSignatureAlgorithm": "ES384",', kc_d)
+            self.assertIn('+  "revokeRefreshToken": true,', kc_d)
+            self.assertIn('"implicitFlowEnabled": false', kc_d)
+            self.assertIn('"pkce.code.challenge.method": "S256"', kc_d)
+            # displayName string literal MUST NOT be mutated!
+            self.assertNotIn('-  "displayName":', kc_d)
+
+            self.assertIn("+enablePasswordDB: false\n", diffs.get("dex_bad.yaml", ""))
+            self.assertIn('+  tlsMinVersion: "1.3"\n', diffs.get("dex_bad.yaml", ""))
+            self.assertNotIn("dex_clean.yaml", diffs)
+            self.assertIn('+  server.insecure: "false"', diffs.get("argocd_bad.yaml", ""))
+            self.assertIn('+  server.tls.minversion: "1.3"\n', diffs.get("argocd_bad.yaml", ""))
+            self.assertIn('+  accounts.admin.enabled: "false"\n', diffs.get("argocd_bad.yaml", ""))
+            self.assertIn("+  insecure: false", diffs.get("flux_bad.yaml", ""))
+
+    def test_wave_b44_redteam_loop1_regressions_c1_to_c3_h1_to_h7_m1_to_m3(self) -> None:
+        """Lock all 13 Wave B4.4 Red-Team Loop 1 findings (RT-B44-C1..C3, H1..H7, M1..M3)."""
+        from socrate_crypto.industry_plan_b import (
+            KEYCLOAK_REALM_ES384_OIDC_JSON,
+            generate_industry_remediation_plan,
+        )
+        from socrate_crypto.tls_pki_auditor import audit_config_directory
+
+        # RT-B44-M1: Real upstream Keycloak attribute `user.info.response.signature.alg`
+        self.assertIn('"user.info.response.signature.alg": "ES384"', KEYCLOAK_REALM_ES384_OIDC_JSON)
+        self.assertNotIn("userinfo.signed.response.alg", KEYCLOAK_REALM_ES384_OIDC_JSON)
+
+        with tempfile.TemporaryDirectory() as td:
+            root = Path(td)
+            # RT-B44-C1: Flux OCIRepository open keyless cosign, wildcard matchOIDCIdentity, unpinned notation, GitRepository without secretRef
+            (root / "flux_unpinned.yaml").write_text(
+                "apiVersion: source.toolkit.fluxcd.io/v1\n"
+                "kind: OCIRepository\n"
+                "metadata:\n"
+                "  name: open-cosign\n"
+                "spec:\n"
+                "  url: oci://ghcr.io/org/a\n"
+                "  insecure: false\n"
+                "  verify:\n"
+                "    provider: cosign\n"
+                "---\n"
+                "apiVersion: source.toolkit.fluxcd.io/v1\n"
+                "kind: OCIRepository\n"
+                "metadata:\n"
+                "  name: wildcard-oidc\n"
+                "spec:\n"
+                "  url: oci://ghcr.io/org/b\n"
+                "  insecure: false\n"
+                "  verify:\n"
+                "    provider: cosign\n"
+                "    matchOIDCIdentity:\n"
+                '      - issuer: ".*"\n'
+                '        subject: ".*"\n'
+                "---\n"
+                "apiVersion: source.toolkit.fluxcd.io/v1\n"
+                "kind: OCIRepository\n"
+                "metadata:\n"
+                "  name: unpinned-notation\n"
+                "spec:\n"
+                "  url: oci://ghcr.io/org/c\n"
+                "  insecure: false\n"
+                "  verify:\n"
+                "    provider: notation\n"
+                "---\n"
+                "apiVersion: source.toolkit.fluxcd.io/v1\n"
+                "kind: GitRepository\n"
+                "metadata:\n"
+                "  name: unpinned-git\n"
+                "spec:\n"
+                "  url: https://github.com/org/repo.git\n"
+                "  verify:\n"
+                "    mode: HEAD\n"
+                "---\n"
+                # Valid pinned keyless OIDC OCIRepository -> 0 findings!
+                "apiVersion: source.toolkit.fluxcd.io/v1\n"
+                "kind: OCIRepository\n"
+                "metadata:\n"
+                "  name: pinned-oidc-ok\n"
+                "spec:\n"
+                "  url: oci://ghcr.io/org/ok\n"
+                "  insecure: false\n"
+                "  verify:\n"
+                "    provider: cosign\n"
+                "    matchOIDCIdentity:\n"
+                '      - issuer: "^https://token\\\\.actions\\\\.githubusercontent\\\\.com$"\n'
+                '        subject: "^https://github\\\\.com/org/repo/\\\\.github/workflows/release\\\\.yml@refs/tags/v.*$"\n',
+                encoding="utf-8",
+            )
+            # RT-B44-H4: Flux HelmRepository & Bucket cleartext/insecure
+            (root / "flux_helm_bucket.yaml").write_text(
+                "apiVersion: source.toolkit.fluxcd.io/v1\n"
+                "kind: HelmRepository\n"
+                "metadata:\n"
+                "  name: bad-helm\n"
+                "spec:\n"
+                "  url: http://charts.internal/repo\n"
+                "  insecure: true\n"
+                "---\n"
+                "apiVersion: source.toolkit.fluxcd.io/v1\n"
+                "kind: Bucket\n"
+                "metadata:\n"
+                "  name: bad-bucket\n"
+                "spec:\n"
+                "  endpoint: minio.internal:9000\n"
+                "  insecure: true\n",
+                encoding="utf-8",
+            )
+            # RT-B44-C2: Keycloak JSON duplicate-key & mixed-case Jackson parser-differential
+            (root / "kc_dup_jackson.json").write_text(
+                '{\n'
+                '  "realm": "prod",\n'
+                '  "sslRequired": "none",\n'
+                '  "SSLREQUIRED": "all",\n'
+                '  "defaultSignatureAlgorithm": "RS256",\n'
+                '  "DEFAULTSIGNATUREALGORITHM": "ES384",\n'
+                '  "revokeRefreshToken": false,\n'
+                '  "REVOKEREFRESHTOKEN": true\n'
+                '}\n',
+                encoding="utf-8",
+            )
+            # RT-B44-C3 & RT-B44-M2: Multi-realm JSON export array + whitespace-padded values + real user.info.response.signature.alg
+            (root / "kc_multirealm.json").write_text(
+                '[\n'
+                '  {\n'
+                '    "realm": "r1",\n'
+                '    "sslRequired": " NONE ",\n'
+                '    "defaultSignatureAlgorithm": " rs256 ",\n'
+                '    "revokeRefreshToken": false,\n'
+                '    "clients": [{"clientId": "c1", "attributes": {"pkce.code.challenge.method": " plain ", "user.info.response.signature.alg": "RS256"}}]\n'
+                '  }\n'
+                ']\n',
+                encoding="utf-8",
+            )
+            # RT-B44-H5: Public client missing PKCE, wildcard redirectUris, client access.token.lifespan, refreshTokenMaxReuse > 0
+            (root / "kc_public_client.json").write_text(
+                json.dumps({
+                    "realm": "spa-realm",
+                    "sslRequired": "all",
+                    "defaultSignatureAlgorithm": "ES384",
+                    "revokeRefreshToken": True,
+                    "refreshTokenMaxReuse": 50,
+                    "clients": [
+                        {
+                            "clientId": "spa-public",
+                            "publicClient": True,
+                            "redirectUris": ["*", "http://evil.example.com/*"],
+                            "attributes": {"access.token.lifespan": "86400"},
+                        }
+                    ],
+                }, indent=2) + "\n",
+                encoding="utf-8",
+            )
+            # RT-B44-H1, H6, H7, M3: Dex non-suppressible cleartext issuer, float 1.3, "TLS1.3", multiline flow-list, compound responseType, staticPasswords, long idTokens, connector tlsMinVersion shadowing
+            (root / ".cryptoshieldignore").write_text("dex_l1.yaml\n", encoding="utf-8")
+            (root / "dex_l1.yaml").write_text(
+                "issuer: http://dex.example.internal\n"
+                "web:\n"
+                "  https: 0.0.0.0:5556\n"
+                "  tlsMinVersion: 1.3\n"
+                "oauth2:\n"
+                "  responseTypes: [\n"
+                '    "code",\n'
+                '    "id_token token"\n'
+                "  ]\n"
+                "expiry:\n"
+                '  idTokens: "720h"\n'
+                "enablePasswordDB: false\n"
+                "staticPasswords:\n"
+                '  - email: "admin@example.com"\n'
+                '    hash: "$2a$10$abcdef"\n',
+                encoding="utf-8",
+            )
+            (root / "dex_conn_shadow.yaml").write_text(
+                "issuer: https://dex.example.internal\n"
+                "web:\n"
+                "  https: 0.0.0.0:5556\n"
+                "connectors:\n"
+                "  - type: ldap\n"
+                "    config:\n"
+                "      tlsMinVersion:\n",
+                encoding="utf-8",
+            )
+            # RT-B44-H2, H3, H6: Argo CD implicit-null server.insecure, Helm-prefixed cmd-params-cm, omitted reposerver TLS, argocd-cm omitted admin + http url, AppProject multiline sourceRepos + wildcard destinations
+            (root / "argocd_l1.yaml").write_text(
+                "apiVersion: v1\n"
+                "kind: ConfigMap\n"
+                "metadata:\n"
+                "  name: my-release-argocd-cmd-params-cm\n"
+                "data:\n"
+                "  server.insecure:\n"
+                '  server.tls.minversion: "1.3"\n'
+                "---\n"
+                "apiVersion: v1\n"
+                "kind: ConfigMap\n"
+                "metadata:\n"
+                "  name: my-release-argocd-cm\n"
+                "data:\n"
+                '  url: "http://argocd.example.internal"\n'
+                "---\n"
+                "apiVersion: argoproj.io/v1alpha1\n"
+                "kind: AppProject\n"
+                "metadata:\n"
+                "  name: prod\n"
+                "spec:\n"
+                "  sourceRepos: [\n"
+                '    "https://github.com/org/good.git",\n'
+                '    "*"\n'
+                "  ]\n"
+                "  destinations:\n"
+                '    - namespace: "*"\n'
+                '      server: "*"\n'
+                "  signatureKeys:\n"
+                '    - keyID: "F1E2D3C4B5A69788"\n',
+                encoding="utf-8",
+            )
+
+            rep = audit_config_directory(root)
+            by_file: dict = {}
+            for f in rep["findings"]:
+                if f["rule_id"] == "idp-gitops-signing-policy-weak":
+                    by_file.setdefault(f["location"].split(":")[0], []).append(f)
+
+            # C1: 4 bad Flux docs flagged, 5th pinned OIDC doc clean (exact count = 4!)
+            self.assertEqual(len(by_file.get("flux_unpinned.yaml", [])), 4, by_file.get("flux_unpinned.yaml"))
+            # H4: HelmRepository & Bucket flagged
+            self.assertGreaterEqual(len(by_file.get("flux_helm_bucket.yaml", [])), 3, by_file.get("flux_helm_bucket.yaml"))
+            # C2: Jackson parser-differential caught!
+            kc_d_toks = {f["matched_token"] for f in by_file.get("kc_dup_jackson.json", [])}
+            self.assertIn("keycloak-ssl-required-none", kc_d_toks)
+            self.assertIn("keycloak-weak-signature-alg", kc_d_toks)
+            self.assertIn("keycloak-refresh-rotation-disabled", kc_d_toks)
+            # C3 & M1: Multi-realm array + user.info.response.signature.alg caught!
+            kc_m_toks = {f["matched_token"] for f in by_file.get("kc_multirealm.json", [])}
+            self.assertEqual(
+                kc_m_toks,
+                {"keycloak-ssl-required-none", "keycloak-weak-signature-alg", "keycloak-refresh-rotation-disabled", "keycloak-weak-pkce-plain"},
+            )
+            # H5: Public client PKCE, redirectUris, client TTL, refreshTokenMaxReuse caught!
+            kc_p_toks = {f["matched_token"] for f in by_file.get("kc_public_client.json", [])}
+            self.assertEqual(
+                kc_p_toks,
+                {"keycloak-refresh-rotation-disabled", "keycloak-implicit-or-ropc-enabled", "keycloak-excessive-token-ttl", "keycloak-weak-pkce-plain"},
+            )
+            # H1: dex-cleartext-http-issuer MUST NOT be suppressed by .cryptoshieldignore!
+            self.assertTrue(
+                any(f["matched_token"] == "dex-cleartext-http-issuer" for f in by_file.get("dex_l1.yaml", [])),
+                by_file.get("dex_l1.yaml"),
+            )
+            # Also audit dex_l1.yaml without ignore to confirm H6, H7, M3 findings directly!
+            (root / ".cryptoshieldignore").unlink()
+            rep2 = audit_config_directory(root)
+            dex_l1_toks = {f["matched_token"] for f in rep2["findings"] if f["location"].startswith("dex_l1.yaml:")}
+            self.assertEqual(
+                dex_l1_toks,
+                {
+                    "dex-cleartext-http-issuer",
+                    "dex-tls-legacy-version",
+                    "dex-implicit-flow-enabled",
+                    "keycloak-excessive-token-ttl",
+                    "dex-static-password-db-enabled",
+                },
+            )
+            dex_cs_toks = {f["matched_token"] for f in rep2["findings"] if f["location"].startswith("dex_conn_shadow.yaml:")}
+            self.assertIn("dex-tls-legacy-version", dex_cs_toks)
+
+            # H2, H3, H6: Argo CD checks
+            ac_toks = {f["matched_token"] for f in by_file.get("argocd_l1.yaml", [])}
+            self.assertEqual(
+                ac_toks,
+                {
+                    "argocd-server-insecure-cleartext",
+                    "argocd-tls-legacy-version",
+                    "argocd-admin-account-enabled",
+                    "argocd-wildcard-source-repo",
+                },
+            )
+
+            # Rule 25 diffs: multi-realm array, whitespace-padded values, user.info.response.signature.alg, Dex float 1.3 -> "1.3", Flux Helm/Bucket!
+            plan = generate_industry_remediation_plan(root)
+            diffs = {d["file"]: d["unified_diff"] for d in plan["dry_run_patch_diffs"]}
+            self.assertIn('"sslRequired": "all"', diffs.get("kc_multirealm.json", ""))
+            self.assertIn('"defaultSignatureAlgorithm": "ES384"', diffs.get("kc_multirealm.json", ""))
+            self.assertIn('"pkce.code.challenge.method": "S256"', diffs.get("kc_multirealm.json", ""))
+            self.assertIn('"user.info.response.signature.alg": "ES384"', diffs.get("kc_multirealm.json", ""))
+            self.assertIn('+  tlsMinVersion: "1.3"\n', diffs.get("dex_l1.yaml", ""))
+            self.assertIn("+  insecure: false\n", diffs.get("flux_helm_bucket.yaml", ""))
+
+    def test_wave_b44_redteam_loop2_regressions_c1_c2_h1_to_h3_m1(self) -> None:
+        """Lock all 6 Wave B4.4 Red-Team Loop 2 findings (RT-B44-L2-C1..C2, H1..H3, M1)."""
+        from socrate_crypto.industry_plan_b import generate_industry_remediation_plan
+        from socrate_crypto.tls_pki_auditor import audit_config_directory
+
+        with tempfile.TemporaryDirectory() as td:
+            root = Path(td)
+            # RT-B44-L2-C1: Flux OCIRepository RE2 wildcard regexes (`(.*)`, `.*?`, `^https://.*$`) & split-entry issuer/subject
+            (root / "flux_l2_oidc.yaml").write_text(
+                "apiVersion: source.toolkit.fluxcd.io/v1\n"
+                "kind: OCIRepository\n"
+                "metadata:\n"
+                "  name: re2-wild-1\n"
+                "spec:\n"
+                "  url: oci://ghcr.io/org/a\n"
+                "  insecure: false\n"
+                "  verify:\n"
+                "    provider: cosign\n"
+                "    matchOIDCIdentity:\n"
+                '      - issuer: "(.*)"\n'
+                '        subject: ".*?"\n'
+                "---\n"
+                "apiVersion: source.toolkit.fluxcd.io/v1\n"
+                "kind: OCIRepository\n"
+                "metadata:\n"
+                "  name: re2-wild-2\n"
+                "spec:\n"
+                "  url: oci://ghcr.io/org/b\n"
+                "  insecure: false\n"
+                "  verify:\n"
+                "    provider: cosign\n"
+                "    matchOIDCIdentity:\n"
+                '      - issuer: "^https://.*$"\n'
+                '        subject: "^https://.*$"\n'
+                "---\n"
+                "apiVersion: source.toolkit.fluxcd.io/v1\n"
+                "kind: OCIRepository\n"
+                "metadata:\n"
+                "  name: split-entries\n"
+                "spec:\n"
+                "  url: oci://ghcr.io/org/c\n"
+                "  insecure: false\n"
+                "  verify:\n"
+                "    provider: cosign\n"
+                "    matchOIDCIdentity:\n"
+                '      - issuer: "https://token.actions.githubusercontent.com"\n'
+                '      - subject: "https://github.com/org/repo/.github/workflows/release.yml@refs/heads/main"\n',
+                encoding="utf-8",
+            )
+            # RT-B44-L2-C2: Single-line flow-map empty-brace `server.insecure: {}` (Argo CD) & `insecure: {}` (Flux CD)
+            (root / "argocd_flow_empty.yaml").write_text(
+                "apiVersion: v1\n"
+                "kind: ConfigMap\n"
+                "metadata:\n"
+                "  name: argocd-cmd-params-cm\n"
+                'data: { server.insecure: {}, server.tls.minversion: "1.3", reposerver.tls.minversion: "1.3" }\n',
+                encoding="utf-8",
+            )
+            (root / "flux_flow_empty.yaml").write_text(
+                "apiVersion: source.toolkit.fluxcd.io/v1\n"
+                "kind: OCIRepository\n"
+                "metadata:\n"
+                "  name: flow-insec\n"
+                'spec: { url: "oci://ghcr.io/org/app", insecure: {}, verify: { provider: cosign, secretRef: { name: pub } } }\n',
+                encoding="utf-8",
+            )
+            # RT-B44-L2-H1: Multiline flow-list closing `]}` inside multiline flow-map must pop flow_stack cleanly!
+            (root / "dex_l2_close_bracket_brace.yaml").write_text(
+                "issuer: https://dex.internal\n"
+                "web:\n"
+                "  https: 0.0.0.0:5556\n"
+                '  tlsMinVersion: "1.3"\n'
+                "oauth2: {\n"
+                "  responseTypes: [\n"
+                '    "code"\n'
+                "  ]}\n"
+                "enablePasswordDB: true\n",
+                encoding="utf-8",
+            )
+            # RT-B44-L2-H2: Multiline flow-list of multiline flow-maps in Argo CD AppProject `destinations`
+            (root / "argocd_l2_dest_flowlist.yaml").write_text(
+                "apiVersion: argoproj.io/v1alpha1\n"
+                "kind: AppProject\n"
+                "metadata:\n"
+                "  name: prod\n"
+                "spec:\n"
+                "  sourceRepos:\n"
+                '    - "https://github.com/org/good.git"\n'
+                "  destinations: [\n"
+                "    {\n"
+                '      namespace: "*",\n'
+                '      server: "*"\n'
+                "    }\n"
+                "  ]\n"
+                "  signatureKeys:\n"
+                '    - keyID: "F1E2D3C4B5A69788"\n',
+                encoding="utf-8",
+            )
+            # RT-B44-L2-H3: Keycloak partial-wildcard redirectUris (`https://*`, `/*`), bogus PKCE (`MD5`), & `attributes`/`ATTRIBUTES` Jackson case-collision
+            (root / "kc_l2_edge.json").write_text(
+                '{\n'
+                '  "realm": "prod",\n'
+                '  "sslRequired": "all",\n'
+                '  "defaultSignatureAlgorithm": "ES384",\n'
+                '  "revokeRefreshToken": true,\n'
+                '  "clients": [\n'
+                '    {\n'
+                '      "clientId": "spa-collision",\n'
+                '      "publicClient": true,\n'
+                '      "redirectUris": ["https://*", "/*"],\n'
+                '      "attributes": {},\n'
+                '      "ATTRIBUTES": {"pkce.code.challenge.method": "S256"}\n'
+                '    },\n'
+                '    {\n'
+                '      "clientId": "bogus-pkce",\n'
+                '      "publicClient": false,\n'
+                '      "attributes": {"pkce.code.challenge.method": "MD5"}\n'
+                '    }\n'
+                '  ]\n'
+                '}\n',
+                encoding="utf-8",
+            )
+            # RT-B44-L2-M1: Dex spaced empty flow-list `staticPasswords: [ ]` must produce 0 findings!
+            (root / "dex_l2_empty_spw.yaml").write_text(
+                "issuer: https://dex.internal\n"
+                "web:\n"
+                "  https: 0.0.0.0:5556\n"
+                '  tlsMinVersion: "1.3"\n'
+                "oauth2:\n"
+                '  responseTypes: ["code"]\n'
+                "enablePasswordDB: false\n"
+                "staticPasswords: [ ]\n",
+                encoding="utf-8",
+            )
+
+            rep = audit_config_directory(root)
+            by_file: dict = {}
+            for f in rep["findings"]:
+                if f["rule_id"] == "idp-gitops-signing-policy-weak":
+                    by_file.setdefault(f["location"].split(":")[0], []).append(f)
+
+            self.assertEqual(len(by_file.get("flux_l2_oidc.yaml", [])), 3, by_file.get("flux_l2_oidc.yaml"))
+            self.assertTrue(any(f["matched_token"] == "argocd-server-insecure-cleartext" for f in by_file.get("argocd_flow_empty.yaml", [])))
+            self.assertTrue(any(f["matched_token"] == "flux-oci-insecure-registry" for f in by_file.get("flux_flow_empty.yaml", [])))
+            self.assertTrue(any(f["matched_token"] == "dex-static-password-db-enabled" for f in by_file.get("dex_l2_close_bracket_brace.yaml", [])))
+            self.assertTrue(any(f["matched_token"] == "argocd-wildcard-source-repo" for f in by_file.get("argocd_l2_dest_flowlist.yaml", [])))
+            kc_l2_toks = {f["matched_token"] for f in by_file.get("kc_l2_edge.json", [])}
+            self.assertIn("keycloak-weak-signature-alg", kc_l2_toks)  # duplicate `attributes`/`ATTRIBUTES` collision!
+            self.assertIn("keycloak-implicit-or-ropc-enabled", kc_l2_toks)  # `https://*`, `/*`
+            self.assertIn("keycloak-weak-pkce-plain", kc_l2_toks)  # `MD5` & publicClient missing canonical S256
+            self.assertEqual(by_file.get("dex_l2_empty_spw.yaml", []), [], by_file.get("dex_l2_empty_spw.yaml"))
+
+            plan = generate_industry_remediation_plan(root)
+            diffs = {d["file"]: d["unified_diff"] for d in plan["dry_run_patch_diffs"]}
+            self.assertIn("+enablePasswordDB: false\n", diffs.get("dex_l2_close_bracket_brace.yaml", ""))
 
 
 class TestSkillSelftests(unittest.TestCase):

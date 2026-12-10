@@ -6655,6 +6655,150 @@ firewall:
 """
 
 # ---------------------------------------------------------------------------
+# Plan B Round 4 — Wave B4.4: Keycloak OIDC ES384, CNCF Dex OIDC,
+# CNCF Argo CD GitOps Signature Policy & CNCF Flux CD OCI Verify Policy
+# ---------------------------------------------------------------------------
+
+KEYCLOAK_REALM_ES384_OIDC_JSON = """{
+  "realm": "cryptoshield-prod",
+  "displayName": "SocrateAI CryptoShield Hardened OIDC Realm (Plan B Wave B4.4)",
+  "enabled": true,
+  "sslRequired": "all",
+  "defaultSignatureAlgorithm": "ES384",
+  "accessTokenLifespan": 300,
+  "ssoSessionIdleTimeout": 1800,
+  "revokeRefreshToken": true,
+  "refreshTokenMaxReuse": 0,
+  "bruteForceProtected": true,
+  "verifyEmail": true,
+  "clients": [
+    {
+      "clientId": "cryptoshield-api-gateway",
+      "protocol": "openid-connect",
+      "enabled": true,
+      "publicClient": false,
+      "standardFlowEnabled": true,
+      "implicitFlowEnabled": false,
+      "directAccessGrantsEnabled": false,
+      "serviceAccountsEnabled": false,
+      "attributes": {
+        "pkce.code.challenge.method": "S256",
+        "id.token.signed.response.alg": "ES384",
+        "access.token.signed.response.alg": "ES384",
+        "user.info.response.signature.alg": "ES384"
+      }
+    }
+  ]
+}
+"""
+
+DEX_OIDC_ES384_CONFIG_YAML = """# Plan B [P1.4 / Wave B4.4] — CNCF Dex OIDC Identity Broker Hardened TLS 1.3 Configuration
+# Epistemic basis: OFFICIAL_POLICY (NSA PP-26-4956 Action 2 TLS 1.3, RFC 8725 / OAuth 2.1 Authorization Code + PKCE).
+# Enforces HTTPS-only issuer & TLS 1.3 listener, disables legacy static password DB, and forbids implicit OAuth flows.
+issuer: https://dex.example.internal
+
+storage:
+  type: kubernetes
+  config:
+    inCluster: true
+
+web:
+  https: 0.0.0.0:5556
+  tlsCert: /etc/dex/tls/tls-p384.crt
+  tlsKey: /etc/dex/tls/tls-p384.key
+  tlsMinVersion: "1.3"
+
+oauth2:
+  skipApprovalScreen: false
+  responseTypes:
+    - code
+
+expiry:
+  signingKeys: "6h"
+  idTokens: "15m"
+  refreshTokens:
+    reuseInterval: "0s"
+    validIfNotUsedFor: "24h"
+    absoluteLifetime: "168h"
+
+enablePasswordDB: false
+"""
+
+ARGOCD_GITOPS_SIGNATURE_POLICY_YAML = """# Plan B [P1.4 / Wave B4.4] — CNCF Argo CD GitOps TLS 1.3 & Cryptographic Commit Signature Policy
+# Epistemic basis: OFFICIAL_POLICY (NSA PP-26-4956 Action 2 TLS 1.3, SLSA v1.0 Source Integrity, Zero-Trust GitOps).
+# Enforces TLS 1.3 across API/repo/Dex servers, disables cleartext `server.insecure` & static admin, and pins AppProject signature keys.
+apiVersion: v1
+kind: ConfigMap
+metadata:
+  name: argocd-cmd-params-cm
+  namespace: argocd
+data:
+  server.insecure: "false"
+  server.tls.minversion: "1.3"
+  reposerver.tls.minversion: "1.3"
+  dexserver.tls.minversion: "1.3"
+---
+apiVersion: v1
+kind: ConfigMap
+metadata:
+  name: argocd-cm
+  namespace: argocd
+data:
+  accounts.admin.enabled: "false"
+  url: "https://argocd.example.internal"
+---
+apiVersion: argoproj.io/v1alpha1
+kind: AppProject
+metadata:
+  name: cryptoshield-prod
+  namespace: argocd
+spec:
+  description: Hardened production GitOps project with mandatory signed commits
+  sourceRepos:
+    - "https://github.com/org/gitops-prod.git"
+  destinations:
+    - namespace: "prod-apps"
+      server: "https://kubernetes.default.svc"
+  signatureKeys:
+    - keyID: "F1E2D3C4B5A69788"
+"""
+
+FLUX_NOTATION_OCI_VERIFY_POLICY_YAML = """# Plan B [P1.4 / Wave B4.4] — CNCF Flux CD v2 Signed OCI & GitRepository Supply-Chain Policy
+# Epistemic basis: OFFICIAL_POLICY (SLSA v1.0, NSA PP-26-4956, Zero-Trust GitOps Artifact Verification).
+# Enforces TLS-only OCI/Git transport (`insecure: false`) and mandatory Cosign/Notation + GPG signature verification.
+apiVersion: source.toolkit.fluxcd.io/v1beta2
+kind: OCIRepository
+metadata:
+  name: prod-manifests
+  namespace: flux-system
+spec:
+  interval: 5m
+  url: oci://ghcr.io/org/prod-manifests
+  ref:
+    tag: v2.24.0
+  insecure: false
+  verify:
+    provider: cosign
+    secretRef:
+      name: cosign-p384-pub
+---
+apiVersion: source.toolkit.fluxcd.io/v1
+kind: GitRepository
+metadata:
+  name: prod-gitops
+  namespace: flux-system
+spec:
+  interval: 5m
+  url: https://github.com/org/prod-gitops.git
+  ref:
+    branch: main
+  verify:
+    mode: HEAD
+    secretRef:
+      name: git-gpg-pubkeys
+"""
+
+# ---------------------------------------------------------------------------
 # Industry Patch Kit Generator (`patches/industry_plan_b/`)
 # ---------------------------------------------------------------------------
 
@@ -6736,6 +6880,10 @@ def generate_industry_plan_b_kit(out_dir: Path) -> Dict[str, Any]:
         "b4_ssh_jwt_supplychain/spiffe_spire_server_p384.conf": SPIFFE_SPIRE_SERVER_P384_CONF,
         "b4_ssh_jwt_supplychain/hashicorp_vault_pki_p384_oidc.tf": HASHICORP_VAULT_PKI_P384_OIDC_TF,
         "b4_ssh_jwt_supplychain/sigstore_policy_controller_p384.yaml": SIGSTORE_POLICY_CONTROLLER_P384_YAML,
+        "b4_ssh_jwt_supplychain/keycloak_realm_es384_oidc.json": KEYCLOAK_REALM_ES384_OIDC_JSON,
+        "b4_ssh_jwt_supplychain/dex_oidc_es384_config.yaml": DEX_OIDC_ES384_CONFIG_YAML,
+        "b4_ssh_jwt_supplychain/argocd_gitops_signature_policy.yaml": ARGOCD_GITOPS_SIGNATURE_POLICY_YAML,
+        "b4_ssh_jwt_supplychain/flux_notation_oci_verify_policy.yaml": FLUX_NOTATION_OCI_VERIFY_POLICY_YAML,
         "b5_secp256k1_custody/btc_bip360_p2mr_readiness_checklist.yaml": BTC_BIP360_P2MR_READINESS_CHECKLIST_YAML,
         "b5_secp256k1_custody/safe_multisig_commit_reveal_policy.json": SAFE_MULTISIG_COMMIT_REVEAL_POLICY_JSON,
         "b5_secp256k1_custody/secp256k1_custody_sweep_dryrun.sh": SECP256K1_CUSTODY_SWEEP_DRYRUN_SH,
@@ -6769,7 +6917,7 @@ def generate_industry_plan_b_kit(out_dir: Path) -> Dict[str, Any]:
         written.append(rel)
 
     manifest = {
-        "kit_version": "2.23.0-planb-wave-b3-ztna-consul-calico-nebula",
+        "kit_version": "2.24.0-planb-wave-b4-oidc-keycloak-dex-argocd-flux",
         "scope": "Plan B General Industry Quick-Win Non-PQC & Hybrid Protection Suite (Workstreams B1-B6)",
         "epistemic_basis": "OFFICIAL_POLICY (Chrome 164 Mar 15 2027, NSA PP-26-4956, NIST IR 8547, RFC 8784, RFC 8725, RFC 10024, EIP-2537, BIP-360 P2MR)",
         "workstreams": {
@@ -7196,6 +7344,7 @@ _RULE_TO_WORKSTREAM: Dict[str, Tuple[str, str, str]] = {
     "supplychain-container-policy-weak": ("B4", "P1", "Enforce Kyverno/Sigstore fail-closed dual image verification (`kyverno_cosign_dual_verify_policy.yaml`, `sigstore_policy_controller_p384.yaml`) and immutable `@sha256:` digests in GitLab CI (`gitlab_ci_cosign_p384_dual_sign.yml`)"),
     "ci-oidc-supplychain-policy-weak": ("B4", "P0", "Eliminate GitHub Actions `permissions: write-all`, `pull_request_target` head checkout, unpinned cloud-OIDC actions, and unsafe Cosign tlog/wildcard flags (`github_actions_slsa_pqc_provenance.yml`)"),
     "workload-identity-pki-weak": ("B4", "P1", "Enforce SPIRE `ca_key_type = \"ec-p384\"` & short SVID TTLs (`spiffe_spire_server_p384.conf`) and HashiCorp Vault PKI P-384 + pinned OIDC/JWT roles (`hashicorp_vault_pki_p384_oidc.tf`)"),
+    "idp-gitops-signing-policy-weak": ("B4", "P0", "Harden Keycloak OIDC ES384/SSL-all (`keycloak_realm_es384_oidc.json`), Dex TLS 1.3 (`dex_oidc_es384_config.yaml`), Argo CD TLS 1.3 + signed AppProject (`argocd_gitops_signature_policy.yaml`), and Flux CD Cosign/Notation OCI verify (`flux_notation_oci_verify_policy.yaml`)"),
     "git-signing-policy-weak": ("B4", "P1", "Enforce Git SSH P-384 commit/tag signing, `fsckObjects = true`, `http.sslVerify = true`, and SHA-384/512 + AES256 GnuPG prefs (`git_ssh_p384_signing.gitconfig`)"),
     "crypto-weak-hash": ("B4", "P1", "Upgrade MD5/SHA-1 to SHA-384/SHA-512 (CNSA 2.0)"),
     "sec-hardcoded-private-key": ("B4", "P1", "Revoke exposed key immediately; move signing to KMS/HSM/step-ca/Cosign"),
@@ -7417,6 +7566,10 @@ def _rewrite_config_line_safely(
     yaml_doc_is_cloudflared: bool = False,
     yaml_doc_is_calico: bool = False,
     yaml_doc_is_nebula: bool = False,
+    is_keycloak_json: bool = False,
+    yaml_doc_is_dex: bool = False,
+    yaml_doc_is_argocd_cm: bool = False,
+    yaml_doc_is_flux: bool = False,
 ) -> Tuple[str, List[str]]:
     """Apply conservative, directive-anchored Plan B rewrites preserving comments, CRLF, and unrelated flags."""
     if is_go_file or is_rust_file:
@@ -8742,6 +8895,115 @@ def _rewrite_config_line_safely(
                 if new_u != updated:
                     updated = new_u
                     notes.append("Enforce Nebula firewall.inbound_action: drop (Wave B3.4)")
+            # Rule 25 (Wave B4.4): CNCF Dex OIDC, CNCF Argo CD ConfigMaps & CNCF Flux CD OCI/GitRepository safe dry-run rewrites
+            elif (
+                yaml_doc_is_dex
+                and not in_yaml_block_scalar
+                and ev_path == ("enablepassworddb",)
+                and (
+                    ev_val_low in ("true", "yes", "on", "1")
+                    or (
+                        len(ev_val.strip()) >= 2
+                        and ev_val.strip()[0] in ("'", '"')
+                        and ev_val.strip()[-1] == ev_val.strip()[0]
+                        and ev_val_low in ("false", "no", "off", "0")
+                    )
+                )
+            ):
+                new_u = re.sub(
+                    r"(['\"]?\benablePasswordDB['\"]?\s*:\s*)(?:['\"]\s*(?:true|yes|on|1|false|no|off|0)\s*['\"]|(?:true|yes|on|1))(?![A-Za-z0-9_-])",
+                    r"\g<1>false",
+                    updated,
+                    count=1,
+                    flags=re.IGNORECASE,
+                )
+                if new_u != updated:
+                    updated = new_u
+                    notes.append("Disable CNCF Dex legacy static enablePasswordDB: false (Wave B4.4)")
+            elif (
+                yaml_doc_is_dex
+                and not in_yaml_block_scalar
+                and ev_path == ("web", "tlsminversion")
+                and (
+                    ev_val_low in ("1.0", "1.1", "1.2", "tls1.0", "tls1.1", "tls1.2", "tlsv1.0", "tlsv1.1", "tlsv1.2", "tls1.3", "tlsv1.3")
+                    or (ev_val.strip() == "1.3")
+                )
+            ):
+                new_u = re.sub(
+                    r"(['\"]?\btlsMinVersion['\"]?\s*:\s*)(?:['\"][^'\"]*['\"]|(?:TLSv?)?1\.[0123])(?![A-Za-z0-9_.-])",
+                    r'\g<1>"1.3"',
+                    updated,
+                    count=1,
+                    flags=re.IGNORECASE,
+                )
+                if new_u != updated:
+                    updated = new_u
+                    notes.append('Upgrade CNCF Dex web.tlsMinVersion to quoted "1.3" (Wave B4.4)')
+            elif (
+                yaml_doc_is_argocd_cm
+                and not in_yaml_block_scalar
+                and len(ev_path) >= 2
+                and ev_path[0] == "data"
+                and ev_path[1:] in (("server", "insecure"), ("accounts", "admin", "enabled"))
+                and ev_val_low in ("true", "yes", "on", "1")
+            ):
+                # K8s ConfigMap `data:` values MUST remain strings (`"false"`)!
+                new_u = re.sub(
+                    r"(['\"]?\b(?:server\.insecure|accounts\.admin\.enabled)['\"]?\s*:\s*)(?:['\"]\s*(?:true|yes|on|1)\s*['\"]|(?:true|yes|on|1))(?![A-Za-z0-9_-])",
+                    r'\g<1>"false"',
+                    updated,
+                    count=1,
+                    flags=re.IGNORECASE,
+                )
+                if new_u != updated:
+                    updated = new_u
+                    notes.append('Harden Argo CD ConfigMap server.insecure / accounts.admin.enabled to "false" (Wave B4.4)')
+            elif (
+                yaml_doc_is_argocd_cm
+                and not in_yaml_block_scalar
+                and len(ev_path) >= 4
+                and ev_path[0] == "data"
+                and ev_path[1:] in (
+                    ("server", "tls", "minversion"),
+                    ("reposerver", "tls", "minversion"),
+                    ("dexserver", "tls", "minversion"),
+                )
+                and ev_val_low in ("1.0", "1.1", "1.2", "tls1.0", "tls1.1", "tls1.2", "tlsv1.0", "tlsv1.1", "tlsv1.2")
+            ):
+                new_u = re.sub(
+                    r"(['\"]?\b(?:server|reposerver|dexserver)\.tls\.minversion['\"]?\s*:\s*)(?:['\"][^'\"]*['\"]|(?:TLSv?)?1\.[012])(?![A-Za-z0-9_.-])",
+                    r'\g<1>"1.3"',
+                    updated,
+                    count=1,
+                    flags=re.IGNORECASE,
+                )
+                if new_u != updated:
+                    updated = new_u
+                    notes.append('Upgrade Argo CD ConfigMap TLS minversion to "1.3" (Wave B4.4)')
+            elif (
+                yaml_doc_is_flux
+                and not in_yaml_block_scalar
+                and ev_path == ("spec", "insecure")
+                and (
+                    ev_val_low in ("true", "yes", "on", "1")
+                    or (
+                        len(ev_val.strip()) >= 2
+                        and ev_val.strip()[0] in ("'", '"')
+                        and ev_val.strip()[-1] == ev_val.strip()[0]
+                        and ev_val_low in ("false", "no", "off", "0")
+                    )
+                )
+            ):
+                new_u = re.sub(
+                    r"(['\"]?\binsecure['\"]?\s*:\s*)(?:['\"]\s*(?:true|yes|on|1|false|no|off|0)\s*['\"]|(?:true|yes|on|1))(?![A-Za-z0-9_-])",
+                    r"\g<1>false",
+                    updated,
+                    count=1,
+                    flags=re.IGNORECASE,
+                )
+                if new_u != updated:
+                    updated = new_u
+                    notes.append("Disable Flux CD OCIRepository/GitRepository spec.insecure: false (Wave B4.4)")
 
     # Rule 19 (Wave B4.3): SPIRE Server/Agent HCL P-384 CA key & bootstrap hardening
     if is_spire_conf:
@@ -9024,6 +9286,94 @@ def _rewrite_config_line_safely(
                     else "Upgrade Consul JSON RSA CA private_key_bits to 3072 interim floor (Wave B3.4)"
                 )
 
+    # Rule 25 (Wave B4.4): Keycloak Realm JSON string-aware token walker (handles compact & multi-line JSON, never mutates string values!)
+    if is_keycloak_json:
+        out_kc: List[str] = []
+        pos_k = 0
+        n_k = len(updated)
+        kc_ssl = False
+        kc_alg = False
+        kc_rot = False
+        kc_flow = False
+        kc_pkce = False
+        _KC_ALG_KEYS = frozenset({
+            "defaultsignaturealgorithm",
+            "id.token.signed.response.alg",
+            "access.token.signed.response.alg",
+            "user.info.response.signature.alg",
+            "userinfo.signed.response.alg",
+        })
+        while pos_k < n_k:
+            ch = updated[pos_k]
+            if ch == '"':
+                s_start = pos_k
+                pos_k += 1
+                while pos_k < n_k:
+                    if updated[pos_k] == "\\" and pos_k + 1 < n_k:
+                        pos_k += 2
+                        continue
+                    if updated[pos_k] == '"':
+                        pos_k += 1
+                        break
+                    pos_k += 1
+                str_tok = updated[s_start:pos_k]
+                key_raw = str_tok[1:-1] if len(str_tok) >= 2 and str_tok.endswith('"') else ""
+                key_low = key_raw.lower()
+                m_col = re.match(r"\s*:\s*", updated[pos_k:])
+                if m_col:
+                    val_start = pos_k + m_col.end()
+                    if key_low == "sslrequired":
+                        m_sr = re.match(r'"\s*(?:none|external)\s*"(?=\s*(?:[,}\]]|$))', updated[val_start:], re.IGNORECASE)
+                        if m_sr:
+                            out_kc.append(str_tok + updated[pos_k:val_start] + '"all"')
+                            pos_k = val_start + m_sr.end()
+                            kc_ssl = True
+                            continue
+                    elif key_low in _KC_ALG_KEYS:
+                        m_al = re.match(r'"\s*(?:RS256|ES256|HS256|PS256|HS384|HS512|none)\s*"(?=\s*(?:[,}\]]|$))', updated[val_start:], re.IGNORECASE)
+                        if m_al:
+                            out_kc.append(str_tok + updated[pos_k:val_start] + '"ES384"')
+                            pos_k = val_start + m_al.end()
+                            kc_alg = True
+                            continue
+                    elif key_low == "revokerefreshtoken":
+                        m_rr = re.match(r"false(?=\s*(?:[,}\]]|$))", updated[val_start:])
+                        if m_rr:
+                            out_kc.append(str_tok + updated[pos_k:val_start] + "true")
+                            pos_k = val_start + m_rr.end()
+                            kc_rot = True
+                            continue
+                    elif key_low in ("implicitflowenabled", "directaccessgrantsenabled"):
+                        m_fl = re.match(r"true(?=\s*(?:[,}\]]|$))", updated[val_start:])
+                        if m_fl:
+                            out_kc.append(str_tok + updated[pos_k:val_start] + "false")
+                            pos_k = val_start + m_fl.end()
+                            kc_flow = True
+                            continue
+                    elif key_low == "pkce.code.challenge.method":
+                        m_pk = re.match(r'"\s*plain\s*"(?=\s*(?:[,}\]]|$))', updated[val_start:], re.IGNORECASE)
+                        if m_pk:
+                            out_kc.append(str_tok + updated[pos_k:val_start] + '"S256"')
+                            pos_k = val_start + m_pk.end()
+                            kc_pkce = True
+                            continue
+                out_kc.append(str_tok)
+            else:
+                out_kc.append(ch)
+                pos_k += 1
+        if kc_ssl or kc_alg or kc_rot or kc_flow or kc_pkce:
+            updated = "".join(out_kc)
+            if kc_ssl:
+                notes.append('Enforce Keycloak realm sslRequired: "all" (Wave B4.4)')
+            if kc_alg:
+                notes.append('Upgrade Keycloak OIDC JWS signing algorithm to "ES384" (Wave B4.4)')
+            if kc_rot:
+                notes.append("Enable Keycloak revokeRefreshToken: true rotation (Wave B4.4)")
+            if kc_flow:
+                notes.append("Disable Keycloak legacy implicit/ROPC grants (Wave B4.4)")
+            if kc_pkce:
+                notes.append('Upgrade Keycloak PKCE challenge method from "plain" to "S256" (Wave B4.4)')
+
     # Rule 20, 21 & 23 (Wave B5.3 / B6.3 / B2.4): Custody, Governance & ZK Rollup/FRI/KZG Policy safe dry-run boolean guardrails
     # Strictly string-aware for JSON (never mutates JSON string values!) and line-anchored for YAML!
     if is_custody_policy_file or is_gov_b63_policy_file or is_zk_b24_policy_file:
@@ -9194,6 +9544,7 @@ _RULE_TO_STANDARD_FALLBACK: Dict[str, str] = {
     "supplychain-cosign-missing-secondary-kms": "cosign-keyless-only",
     "supplychain-container-policy-weak": "kyverno-verify-images-audit-only",
     "ci-oidc-supplychain-policy-weak": "gha-permissions-write-all",
+    "idp-gitops-signing-policy-weak": "keycloak-ssl-required-none",
     "workload-identity-pki-weak": "spire-weak-ca-key-type",
     "git-signing-policy-weak": "git-commit-signing-disabled",
     "crypto-weak-hash": "sha-1",
@@ -9412,8 +9763,19 @@ def generate_industry_remediation_plan(
                 )
             )
         )
-        # Keep `.json` scoped strictly to Wave B5.3 custody, Wave B6.3 governance, Wave B2.4 ZK DA & Wave B3.4 Consul JSON configs!
-        if is_json_file and not (is_custody_policy_file or is_gov_b63_policy_file or is_zk_b24_policy_file or is_consul_json_probe):
+        is_keycloak_json_probe = (
+            is_json_file
+            and bool(re.search(r'"realm"\s*:', custody_probe_text, re.IGNORECASE))
+            and bool(
+                re.search(
+                    r'"(?:sslRequired|defaultSignatureAlgorithm|accessTokenLifespan|revokeRefreshToken|implicitFlowEnabled|directAccessGrantsEnabled|pkce\.code\.challenge\.method|clients)"\s*:',
+                    custody_probe_text,
+                    re.IGNORECASE,
+                )
+            )
+        )
+        # Keep `.json` scoped strictly to Wave B5.3 custody, Wave B6.3 governance, Wave B2.4 ZK DA, Wave B3.4 Consul & Wave B4.4 Keycloak JSON configs!
+        if is_json_file and not (is_custody_policy_file or is_gov_b63_policy_file or is_zk_b24_policy_file or is_consul_json_probe or is_keycloak_json_probe):
             continue
         is_swanctl = path.name.lower() == "swanctl.conf" or (
             bool(re.search(r"\bconnections\s*\{", full_orig, re.IGNORECASE))
@@ -9526,6 +9888,9 @@ def generate_industry_remediation_plan(
         yaml_doc_is_cloudflared_by_lineno: Dict[int, bool] = {}
         yaml_doc_is_calico_by_lineno: Dict[int, bool] = {}
         yaml_doc_is_nebula_by_lineno: Dict[int, bool] = {}
+        yaml_doc_is_dex_by_lineno: Dict[int, bool] = {}
+        yaml_doc_is_argocd_cm_by_lineno: Dict[int, bool] = {}
+        yaml_doc_is_flux_by_lineno: Dict[int, bool] = {}
         yaml_block_scalar_lines: set = set()
         if path.suffix.lower() in {".yml", ".yaml"}:
             active_for_yaml = [
@@ -9569,11 +9934,15 @@ def generate_industry_remediation_plan(
                 doc_certmgr_alg = ""
                 doc_is_gateway_api = False
                 doc_is_calico = False
+                doc_is_flux = False
+                doc_meta_name = ""
                 doc_has_k8s_meta = False
                 for _el, ep, ev, _ei in doc_evs:
                     if ep == ("kind",):
                         doc_kind = ev.strip().strip("\"'").strip().lower()
                         doc_has_k8s_meta = True
+                    elif ep == ("metadata", "name"):
+                        doc_meta_name = ev.strip().strip("\"'").strip().lower()
                     elif ep == ("apiversion",):
                         doc_has_k8s_meta = True
                         api_l = ev.strip().strip("\"'").strip().lower()
@@ -9587,6 +9956,8 @@ def generate_industry_remediation_plan(
                             doc_is_gateway_api = True
                         if "projectcalico.org/" in api_l:
                             doc_is_calico = True
+                        if "source.toolkit.fluxcd.io/" in api_l:
+                            doc_is_flux = True
                     elif ep == ("spec", "privatekey", "algorithm"):
                         doc_certmgr_alg = ev.strip().strip("\"'").strip().lower()
                     if "verifyimages" in ep:
@@ -9641,6 +10012,19 @@ def generate_industry_remediation_plan(
                     and bool(re.search(r"^\s*['\"]?pki['\"]?\s*:", doc_text_rw, re.IGNORECASE | re.MULTILINE))
                     and bool(re.search(r"^\s*['\"]?(?:lighthouse|punchy|tun|listen|firewall)['\"]?\s*:", doc_text_rw, re.IGNORECASE | re.MULTILINE))
                 )
+                doc_is_dex = (
+                    not doc_has_k8s_meta
+                    and bool(re.search(r"^\s*['\"]?issuer['\"]?\s*:", doc_text_rw, re.IGNORECASE | re.MULTILINE))
+                    and bool(re.search(r"^\s*['\"]?(?:web|oauth2|expiry|enablePasswordDB|staticClients|connectors)['\"]?\s*:", doc_text_rw, re.IGNORECASE | re.MULTILINE))
+                )
+                doc_is_argocd_cm = (
+                    doc_kind == "configmap"
+                    and (
+                        doc_meta_name in ("argocd-cmd-params-cm", "argocd-cm")
+                        or ("argocd" in doc_meta_name)
+                    )
+                )
+                doc_is_flux_repo = doc_is_flux and doc_kind in ("ocirepository", "gitrepository", "helmrepository", "bucket")
                 for ev_lineno, ev_path, ev_val, ev_is_item in doc_evs:
                     yaml_events_by_lineno.setdefault(ev_lineno, []).append((ev_path, ev_val, ev_is_item))
                     yaml_doc_kind_by_lineno[ev_lineno] = doc_kind
@@ -9656,6 +10040,9 @@ def generate_industry_remediation_plan(
                     yaml_doc_is_cloudflared_by_lineno[ev_lineno] = doc_is_cloudflared
                     yaml_doc_is_calico_by_lineno[ev_lineno] = doc_is_calico
                     yaml_doc_is_nebula_by_lineno[ev_lineno] = doc_is_nebula
+                    yaml_doc_is_dex_by_lineno[ev_lineno] = doc_is_dex
+                    yaml_doc_is_argocd_cm_by_lineno[ev_lineno] = doc_is_argocd_cm
+                    yaml_doc_is_flux_by_lineno[ev_lineno] = doc_is_flux_repo
                     if ev_is_item and ev_val.strip().strip("\"'").strip().lower() == "tlsv1.3":
                         yaml_paths_with_tls13.add(ev_path)
         is_ovpn_file = (
@@ -9681,6 +10068,7 @@ def generate_industry_remediation_plan(
         spire_skip_lines: set = set()
         is_consul_hcl = False
         is_consul_json = False
+        is_keycloak_json = False
         consul_ca_key_type = ""
         if path.suffix.lower() in {".conf", ".hcl"}:
             # H4: Strip HCL /* ... */ comments, // comments, and <<EOF heredocs BEFORE checking SPIRE/Consul context or rewriting!
@@ -9782,6 +10170,41 @@ def generate_industry_remediation_plan(
                             if d_nm > 0 and not re.match(r"^\s*\{.*\}\s*$", j_raw_ln):
                                 spire_skip_lines.add(j_ln_idx)
                                 nm_j_depth = d_nm
+                is_keycloak_json = (
+                    isinstance(_cjk.get("realm"), str)
+                    and any(
+                        k in _cjk
+                        for k in (
+                            "sslrequired",
+                            "defaultsignaturealgorithm",
+                            "accesstokenlifespan",
+                            "revokerefreshtoken",
+                            "clients",
+                            "bruteforceprotected",
+                            "identityproviders",
+                        )
+                    )
+                )
+            elif isinstance(_cj_rw_obj, list):
+                # RT-B44-C3: Support Keycloak multi-realm JSON export arrays!
+                for _el_kc in _cj_rw_obj:
+                    if not isinstance(_el_kc, dict):
+                        continue
+                    _el_k = {str(k).lower(): v for k, v in _el_kc.items()}
+                    if isinstance(_el_k.get("realm"), str) and any(
+                        k in _el_k
+                        for k in (
+                            "sslrequired",
+                            "defaultsignaturealgorithm",
+                            "accesstokenlifespan",
+                            "revokerefreshtoken",
+                            "clients",
+                            "bruteforceprotected",
+                            "identityproviders",
+                        )
+                    ):
+                        is_keycloak_json = True
+                        break
         if path.suffix.lower() in {".tf", ".hcl"}:
             hcl_parsed = strip_hcl_comments_and_heredocs(orig_lines)
             hcl_active_text = "\n".join(code_h for _ln_h, code_h, _skip_h in hcl_parsed if code_h)
@@ -10068,6 +10491,10 @@ def generate_industry_remediation_plan(
                 yaml_doc_is_cloudflared=yaml_doc_is_cloudflared_by_lineno.get(idx + 1, False),
                 yaml_doc_is_calico=yaml_doc_is_calico_by_lineno.get(idx + 1, False),
                 yaml_doc_is_nebula=yaml_doc_is_nebula_by_lineno.get(idx + 1, False),
+                is_keycloak_json=is_keycloak_json,
+                yaml_doc_is_dex=yaml_doc_is_dex_by_lineno.get(idx + 1, False),
+                yaml_doc_is_argocd_cm=yaml_doc_is_argocd_cm_by_lineno.get(idx + 1, False),
+                yaml_doc_is_flux=yaml_doc_is_flux_by_lineno.get(idx + 1, False),
             )
             new_lines.append(rewritten)
             for n in line_notes:

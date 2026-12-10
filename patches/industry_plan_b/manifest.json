@@ -1,5 +1,5 @@
 {
-  "kit_version": "2.23.0-planb-wave-b3-ztna-consul-calico-nebula",
+  "kit_version": "2.24.0-planb-wave-b4-oidc-keycloak-dex-argocd-flux",
   "scope": "Plan B General Industry Quick-Win Non-PQC & Hybrid Protection Suite (Workstreams B1-B6)",
   "epistemic_basis": "OFFICIAL_POLICY (Chrome 164 Mar 15 2027, NSA PP-26-4956, NIST IR 8547, RFC 8784, RFC 8725, RFC 10024, EIP-2537, BIP-360 P2MR)",
   "workstreams": {
@@ -112,7 +112,7 @@
       "Multi-Framework Compliance Control Matrix (NSA PP-26-4956 / NIST IR 8547 / Chrome 164 / DORA / PCI 4.0.1) YAML"
     ]
   },
-  "file_count": 96,
+  "file_count": 100,
   "files": [
     "b1_webpki_proxies/Caddyfile.p384_tls13",
     "b1_webpki_proxies/apache_p384_tls13.conf",
@@ -175,13 +175,17 @@
     "b3_vpn_ipsec/tailscale_headscale_ztna_acl.json",
     "b3_vpn_ipsec/wireguard_hardened_psk.conf",
     "b3_vpn_ipsec/wireguard_psk_rotator.sh",
+    "b4_ssh_jwt_supplychain/argocd_gitops_signature_policy.yaml",
     "b4_ssh_jwt_supplychain/cosign_dual_sign_workflow.yml",
+    "b4_ssh_jwt_supplychain/dex_oidc_es384_config.yaml",
+    "b4_ssh_jwt_supplychain/flux_notation_oci_verify_policy.yaml",
     "b4_ssh_jwt_supplychain/git_ssh_p384_signing.gitconfig",
     "b4_ssh_jwt_supplychain/github_actions_slsa_pqc_provenance.yml",
     "b4_ssh_jwt_supplychain/gitlab_ci_cosign_p384_dual_sign.yml",
     "b4_ssh_jwt_supplychain/hashicorp_vault_pki_p384_oidc.tf",
     "b4_ssh_jwt_supplychain/jwt_es384_hs384_guard.mjs",
     "b4_ssh_jwt_supplychain/jwt_es384_hs384_guard.py",
+    "b4_ssh_jwt_supplychain/keycloak_realm_es384_oidc.json",
     "b4_ssh_jwt_supplychain/kyverno_cosign_dual_verify_policy.yaml",
     "b4_ssh_jwt_supplychain/oidc_jwks_es384_policy.yaml",
     "b4_ssh_jwt_supplychain/sigstore_policy_controller_p384.yaml",

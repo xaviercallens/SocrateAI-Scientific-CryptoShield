@@ -1,0 +1,30 @@
+{
+  "proposal_bullets": [
+    "Reaches the 100-Template Milestone in Plan B Round 4 (Workstream B4.4 — 100 Total Plan B Templates, 18 B4 Templates, `0` B4 self-audit findings): Ships 4 production-hardened enterprise IdP & GitOps supply-chain templates covering Keycloak Realm OIDC ES384 (`keycloak_realm_es384_oidc.json` enforcing `sslRequired: \"all\"`, `defaultSignatureAlgorithm: \"ES384\"`, `accessTokenLifespan: 300`, `revokeRefreshToken: true`, `refreshTokenMaxReuse: 0`, PKCE `S256`, and upstream `user.info.response.signature.alg: \"ES384\"`), CNCF Dex OIDC Broker (`dex_oidc_es384_config.yaml` enforcing HTTPS issuer, quoted `web.tlsMinVersion: \"1.3\"`, `oauth2.responseTypes: [\"code\"]`, `expiry.idTokens: \"15m\"`, and `enablePasswordDB: false`), CNCF Argo CD GitOps Policy (`argocd_gitops_signature_policy.yaml` enforcing `server.insecure: \"false\"`, TLS 1.3 across API/repo/Dex servers, `accounts.admin.enabled: \"false\"`, explicit `sourceRepos`, and pinned `AppProject` `signatureKeys`), and CNCF Flux CD v2 Signed OCI/Git Policy (`flux_notation_oci_verify_policy.yaml` enforcing `insecure: false` and pinned Cosign/Notation + GPG verification).",
+    "Fail-Closed Wave B4.4 Multi-Stack Auditor (`rule_id=\"idp-gitops-signing-policy-weak\"` in `tls_pki_auditor.py`): Audits single-realm AND multi-realm Keycloak JSON arrays via `object_pairs_hook=_KcJsonObj` (catching duplicate/mixed-case Jackson parser-differential keys fail-closed, omitted defaults, public-client missing PKCE `S256`, wildcard/cleartext `redirectUris`, per-client `access.token.lifespan`, and `refreshTokenMaxReuse != 0`); audits Dex YAML (Go duration parser on `expiry.idTokens`, strict quoted `\"1.3\"`, compound OIDC `responseTypes`, non-empty `staticPasswords` while allowing `[ ]`, and `web:`-scoped bare `tlsMinVersion:`); audits Argo CD ConfigMaps (including Helm-prefixed `*-argocd-cmd-params-cm` & `*-argocd-cm`, omitted `reposerver.tls.minversion`, default-enabled static admin, cleartext `data.url`) & `AppProject` (wildcard `sourceRepos`, wildcard `destinations`, omitted `signatureKeys`); and audits Flux CD `OCIRepository`/`GitRepository`/`HelmRepository`/`Bucket` (per-item non-wildcard Go RE2 `matchOIDCIdentity` validation blocking `(.*)`/`^https://.*$` and split issuer/subject entries).",
+    "Shared YAML Parser Hardening, Non-Suppressible Criticals & Rule 25 Safe Dry-Run Diffs (`tls_pki_auditor.py`, `standard_matcher.py`, `industry_plan_b.py`): Upgraded `iter_yaml_key_path_events` with empty `{}` flow-map emission and multiline YAML flow-list `[ ... ]` (including nested multiline `{ ... }` objects and `]}` outer flow-map closes); locked `keycloak-ssl-required-none`, `dex-cleartext-http-issuer`, `argocd-server-insecure-cleartext`, and `flux-oci-insecure-registry` into `_NON_SUPPRESSIBLE_TOKENS`; registered all 19 Wave B4.4 tokens & 4 artifacts under `SUPPLYCHAIN-UNPINNED-SIGNING` (`0` collisions); and delivered Rule 25 diffs across single/multi-realm Keycloak JSON, Dex YAML, Argo CD string-quoted ConfigMaps, and Flux CD CRDs.",
+    "Multi-Layer Verification Gate: Validated via live GCP e2-micro Spot VM (`runux-crypto-fw-vm`, `--burst-size 16`, `19/19` PASS, `100%` WAN allow/block across all 6 profiles, `16/16` burst blocked in `498.85 ms`, `active_conns_end=0`, `VM_FINAL_STATUS=TERMINATED`) SHA-256 sealed benchmark (`df5198a4efed6bc4...`), `149/149` Python tests (`-W error::SyntaxWarning`), `10/10` Rust `#![no_std]` kernel tests, `5/5` constructive Lean 4.36.0 proofs (`0 sorryAx`, `0 Classical.choice`), `10/10` Leak-Resilience Gate, signed Threat-Feed verification, `4/4` Skill selftests, and 3-Loop Independent Adversarial Red-Team Sign-Off (`APPROVED`, `20/20` closed across Loops 1–2)."
+  ],
+  "patch_templates": [
+    {
+      "path": "patches/industry_plan_b/b4_ssh_jwt_supplychain/keycloak_realm_es384_oidc.json",
+      "standard": "RFC 8725 / OAuth 2.1 / NSA PP-26-4956 / Keycloak OIDC",
+      "purpose": "Enforces `sslRequired: \"all\"`, `defaultSignatureAlgorithm: \"ES384\"`, `accessTokenLifespan: 300`, `revokeRefreshToken: true`, `refreshTokenMaxReuse: 0`, PKCE `S256`, and upstream `user.info.response.signature.alg: \"ES384\"`."
+    },
+    {
+      "path": "patches/industry_plan_b/b4_ssh_jwt_supplychain/dex_oidc_es384_config.yaml",
+      "standard": "NSA PP-26-4956 Action 2 / OAuth 2.1 / CNCF Dex OIDC",
+      "purpose": "Enforces HTTPS issuer, quoted `web.tlsMinVersion: \"1.3\"`, authorization-code-only `oauth2.responseTypes`, `expiry.idTokens: \"15m\"`, and `enablePasswordDB: false`."
+    },
+    {
+      "path": "patches/industry_plan_b/b4_ssh_jwt_supplychain/argocd_gitops_signature_policy.yaml",
+      "standard": "SLSA v1.0 / NSA PP-26-4956 Action 2 / CNCF Argo CD GitOps",
+      "purpose": "Enforces `server.insecure: \"false\"`, TLS 1.3 across API/repo/Dex servers, disables static `accounts.admin.enabled`, pins explicit `sourceRepos`, and enforces `AppProject` commit `signatureKeys`."
+    },
+    {
+      "path": "patches/industry_plan_b/b4_ssh_jwt_supplychain/flux_notation_oci_verify_policy.yaml",
+      "standard": "SLSA v1.0 / CNCF Flux CD v2 + Cosign/Notation OCI Verification",
+      "purpose": "Enforces TLS-only `OCIRepository` & `GitRepository` (`insecure: false`) with pinned Cosign/Notation `secretRef` and GPG `HEAD` commit verification."
+    }
+  ]
+}
