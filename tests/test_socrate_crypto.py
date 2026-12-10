@@ -1500,7 +1500,11 @@ class TestIndustryPlanBSolution(unittest.TestCase):
         with tempfile.TemporaryDirectory() as td:
             out = Path(td) / "plan_b"
             manifest = generate_industry_plan_b_kit(out)
-            self.assertEqual(manifest["file_count"], 50)
+            self.assertEqual(manifest["file_count"], 54)
+            self.assertTrue((out / "b4_ssh_jwt_supplychain/ssh_client_pqc_hybrid_p384.conf").is_file())
+            self.assertTrue((out / "b4_ssh_jwt_supplychain/git_ssh_p384_signing.gitconfig").is_file())
+            self.assertTrue((out / "b4_ssh_jwt_supplychain/kyverno_cosign_dual_verify_policy.yaml").is_file())
+            self.assertTrue((out / "b4_ssh_jwt_supplychain/gitlab_ci_cosign_p384_dual_sign.yml").is_file())
             self.assertTrue((out / "b3_vpn_ipsec/openvpn_tls13_p384_tls_crypt_v2.conf").is_file())
             self.assertTrue((out / "b3_vpn_ipsec/wireguard_hardened_psk.conf").is_file())
             self.assertTrue((out / "b3_vpn_ipsec/istio_cilium_mesh_mtls_p384.yaml").is_file())
@@ -7085,7 +7089,7 @@ class TestPlanBWaveB32VpnMeshPq(unittest.TestCase):
         with tempfile.TemporaryDirectory() as td:
             out = Path(td) / "plan_b"
             manifest = generate_industry_plan_b_kit(out)
-            self.assertEqual(manifest["file_count"], 50)
+            self.assertGreaterEqual(manifest["file_count"], 50)
             b3_dir = out / "b3_vpn_ipsec"
             for fname in (
                 "openvpn_tls13_p384_tls_crypt_v2.conf",
@@ -7511,6 +7515,432 @@ class TestPlanBWaveB32VpnMeshPq(unittest.TestCase):
             r_m3 = audit_config_directory(m3_dir)
             m3_wg = [f for f in r_m3["findings"] if f["rule_id"] == "vpn-wireguard-missing-psk"]
             self.assertEqual(len(m3_wg), 3, f"Expected all 3 blank-placeholder WireGuard peers caught: {m3_wg}")
+
+
+class TestPlanBWaveB42SupplyChainSshPq(unittest.TestCase):
+    """Plan B Wave B4.2 (v2.12.0): OpenSSH Client PQC, Git SSH P-384 Signing & Kyverno/Sigstore/GitLab CI."""
+
+    def test_wave_b42_templates_self_audit_git_syntax_and_matcher(self) -> None:
+        from socrate_crypto.industry_plan_b import generate_industry_plan_b_kit
+        from socrate_crypto.standard_matcher import match_standard_algorithm
+        from socrate_crypto.tls_pki_auditor import audit_config_directory
+
+        with tempfile.TemporaryDirectory() as td:
+            out = Path(td) / "plan_b"
+            manifest = generate_industry_plan_b_kit(out)
+            self.assertEqual(manifest["file_count"], 54)
+            b4_dir = out / "b4_ssh_jwt_supplychain"
+            for fname in (
+                "ssh_client_pqc_hybrid_p384.conf",
+                "git_ssh_p384_signing.gitconfig",
+                "kyverno_cosign_dual_verify_policy.yaml",
+                "gitlab_ci_cosign_p384_dual_sign.yml",
+            ):
+                self.assertTrue((b4_dir / fname).is_file(), f"Missing B4.2 template: {fname}")
+
+            rep = audit_config_directory(b4_dir)
+            self.assertEqual(rep["finding_count"], 0, f"Unexpected B4 self-audit findings: {rep['findings']}")
+
+            # Verify `.gitconfig` template parses cleanly with real `git config --file ... --list`
+            proc = subprocess.run(
+                ["git", "config", "--file", str(b4_dir / "git_ssh_p384_signing.gitconfig"), "--list"],
+                capture_output=True,
+                text=True,
+                check=True,
+            )
+            self.assertIn("gpg.format=ssh", proc.stdout)
+            self.assertIn("commit.gpgsign=true", proc.stdout)
+            self.assertIn("transfer.fsckobjects=true", proc.stdout)
+
+        for tok, expected_canon in (
+            ("ssh-strict-host-key-checking-disabled", "SSH-LEGACY-CIPHER-MAC"),
+            ("ssh-known-hosts-dev-null", "SSH-LEGACY-CIPHER-MAC"),
+            ("ssh-forward-agent-enabled", "SSH-LEGACY-CIPHER-MAC"),
+            ("ssh-cli-mitm-bypass", "SSH-LEGACY-CIPHER-MAC"),
+            ("kyverno-verify-images-audit-only", "SUPPLYCHAIN-UNPINNED-SIGNING"),
+            ("sigstore-static-allow-all", "SUPPLYCHAIN-UNPINNED-SIGNING"),
+            ("gitlab-ci-unpinned-crypto-image", "SUPPLYCHAIN-UNPINNED-SIGNING"),
+            ("git-commit-signing-disabled", "SUPPLYCHAIN-UNPINNED-SIGNING"),
+            ("git-http-sslverify-disabled", "SUPPLYCHAIN-UNPINNED-SIGNING"),
+            ("gpg-weak-digest-algo", "SUPPLYCHAIN-UNPINNED-SIGNING"),
+        ):
+            m = match_standard_algorithm(tok)
+            self.assertIsNotNone(m, f"Matcher returned None for {tok}")
+            self.assertEqual(m["canonical_name"], expected_canon)
+
+    def test_wave_b42_auditor_rules_adversarial_checks_and_rule15_diffs(self) -> None:
+        from socrate_crypto.industry_plan_b import generate_industry_remediation_plan
+        from socrate_crypto.tls_pki_auditor import audit_config_directory
+
+        with tempfile.TemporaryDirectory() as td:
+            root = Path(td)
+
+            # 1. OpenSSH client MITM/weak policy + `-ssh-rsa` negation safety + CI shell bypass
+            (root / "ssh_config").write_text(
+                "Host *\n"
+                "  StrictHostKeyChecking no\n"
+                "  UserKnownHostsFile /dev/null\n"
+                "  ForwardAgent yes\n"
+                "  RequiredRSASize 2048\n"
+                "  HostKeyAlgorithms ssh-rsa,ecdsa-sha2-nistp256\n"
+                "  PubkeyAcceptedAlgorithms -ssh-rsa\n",
+                encoding="utf-8",
+            )
+            (root / "deploy.sh").write_text(
+                "#!/usr/bin/env bash\n"
+                "ssh -o StrictHostKeyChecking=no -o UserKnownHostsFile=/dev/null deploy@prod.internal uptime\n",
+                encoding="utf-8",
+            )
+
+            # 2. Kyverno + Sigstore multi-doc YAML + unrelated Policy isolation
+            (root / "admission.yaml").write_text(
+                "apiVersion: kyverno.io/v1\nkind: ClusterPolicy\nspec:\n"
+                "  validationFailureAction: Audit\n  failurePolicy: Ignore\n"
+                "  rules:\n    - name: verify\n      verifyImages:\n"
+                "        - verifyDigest: false\n          mutateDigest: false\n          required: false\n          ignoreTlog: true\n"
+                "---\n"
+                "apiVersion: policy.sigstore.dev/v1beta1\nkind: ClusterImagePolicy\nspec:\n"
+                "  mode: warn\n  authorities:\n    - static:\n        action: pass\n"
+                "---\n"
+                "apiVersion: kyverno.io/v1\nkind: ClusterPolicy\nmetadata:\n  name: labels-only\nspec:\n"
+                "  validationFailureAction: Audit\n",
+                encoding="utf-8",
+            )
+
+            # 3. GitLab CI unpinned image + keyless-only Cosign
+            (root / ".gitlab-ci.yml").write_text(
+                "stages:\n  - sign\n"
+                "release_sign:\n  stage: sign\n"
+                "  image: cgr.dev/chainguard/cosign:latest\n"
+                "  script:\n    - cosign sign --yes $IMAGE_DIGEST_REF\n",
+                encoding="utf-8",
+            )
+
+            # 4. Git config + `;` comment isolation + GnuPG weak prefs
+            (root / ".gitconfig").write_text(
+                "; sslVerify = false (commented out - MUST NOT trigger)\n"
+                "[commit]\n  gpgSign = false\n"
+                "[transfer]\n  fsckObjects = false\n"
+                "[http]\n  sslVerify = false\n",
+                encoding="utf-8",
+            )
+            (root / "gpg.conf").write_text(
+                "personal-digest-preferences SHA1 MD5\n"
+                "personal-cipher-preferences 3DES CAST5 AES128\n",
+                encoding="utf-8",
+            )
+
+            rep = audit_config_directory(root)
+            by_rule: Dict[str, List[Dict[str, Any]]] = {}
+            for f in rep["findings"]:
+                by_rule.setdefault(f["rule_id"], []).append(f)
+
+            ssh_toks = {f["matched_token"] for f in by_rule.get("ssh-client-mitm-or-weak-policy", [])}
+            for tok in (
+                "ssh-strict-host-key-checking-disabled", "ssh-known-hosts-dev-null",
+                "ssh-forward-agent-enabled", "ssh-weak-rsa-size",
+                "ssh-legacy-hostkey-or-pubkey-alg", "ssh-cli-mitm-bypass",
+            ):
+                self.assertIn(tok, ssh_toks, f"Missing SSH B4.2 token: {tok}")
+            # `-ssh-rsa` removal prefix on line 7 MUST NOT trigger
+            self.assertFalse(
+                any(f["location"] == "ssh_config:7" for f in by_rule.get("ssh-client-mitm-or-weak-policy", [])),
+                "OpenSSH `-ssh-rsa` removal line falsely triggered",
+            )
+
+            sc_findings = by_rule.get("supplychain-container-policy-weak", [])
+            sc_toks = {f["matched_token"] for f in sc_findings}
+            for tok in (
+                "kyverno-verify-images-audit-only", "kyverno-failure-policy-ignore",
+                "kyverno-cosign-verification-weakened", "sigstore-policy-warn-only",
+                "sigstore-static-allow-all", "gitlab-ci-unpinned-crypto-image",
+            ):
+                self.assertIn(tok, sc_toks, f"Missing supply-chain B4.2 token: {tok}")
+            # Unrelated Kyverno labels-only policy (no verifyImages, lines 22+) after doc 3 MUST NOT trigger
+            self.assertFalse(
+                any(f["location"].startswith("admission.yaml:") and int(f["location"].split(":")[1]) >= 22 for f in sc_findings),
+                f"Unrelated Kyverno labels-only policy falsely triggered: {sc_findings}",
+            )
+            self.assertTrue(
+                any(f["location"].startswith(".gitlab-ci.yml:") for f in by_rule.get("supplychain-cosign-missing-secondary-kms", [])),
+                "GitLab CI keyless-only Cosign was not flagged",
+            )
+
+            git_toks = {f["matched_token"] for f in by_rule.get("git-signing-policy-weak", [])}
+            for tok in (
+                "git-commit-signing-disabled", "git-fsck-objects-disabled",
+                "git-http-sslverify-disabled", "gpg-weak-digest-algo", "gpg-weak-cipher-algo",
+            ):
+                self.assertIn(tok, git_toks, f"Missing Git/GPG B4.2 token: {tok}")
+            self.assertFalse(
+                any(f["location"] == ".gitconfig:1" for f in by_rule.get("git-signing-policy-weak", [])),
+                "Gitconfig `;` comment line 1 falsely triggered",
+            )
+
+            # Rule 15 Safe Dry-Run Diffs
+            plan = generate_industry_remediation_plan(root)
+            diffs = {d["file"]: d["unified_diff"] for d in plan["dry_run_patch_diffs"]}
+            self.assertIn("ssh_config", diffs)
+            self.assertIn("+  StrictHostKeyChecking yes", diffs["ssh_config"])
+            self.assertIn("+  ForwardAgent no", diffs["ssh_config"])
+            self.assertIn("+  RequiredRSASize 3072", diffs["ssh_config"])
+            self.assertIn("admission.yaml", diffs)
+            self.assertIn("+  validationFailureAction: Enforce", diffs["admission.yaml"])
+            self.assertIn("+  failurePolicy: Fail", diffs["admission.yaml"])
+            self.assertIn("+        - verifyDigest: true", diffs["admission.yaml"])
+            self.assertIn("+  mode: enforce", diffs["admission.yaml"])
+            self.assertIn(".gitconfig", diffs)
+            self.assertIn("+  gpgSign = true", diffs[".gitconfig"])
+            self.assertIn("+  fsckObjects = true", diffs[".gitconfig"])
+            self.assertIn("+  sslVerify = true", diffs[".gitconfig"])
+            self.assertNotIn("-; sslVerify = false", diffs[".gitconfig"])
+
+    def test_wave_b42_redteam_loop1_regressions_h1_to_h6_m1_l1_l2(self) -> None:
+        """Lock all 9 Wave B4.2 Red-Team Loop 1 findings (HIGH-1..HIGH-6, MEDIUM-1, LOW-1..2)."""
+        from socrate_crypto.industry_plan_b import (
+            GITLAB_CI_COSIGN_P384_DUAL_SIGN_YML,
+            GIT_SSH_P384_SIGNING_GITCONFIG,
+            KYVERNO_COSIGN_DUAL_VERIFY_POLICY_YAML,
+            SSH_CLIENT_PQC_HYBRID_P384_CONF,
+            generate_industry_remediation_plan,
+        )
+        from socrate_crypto.tls_pki_auditor import audit_config_directory
+
+        # HIGH-1: Valid YAML syntax in Kyverno & GitLab CI templates (single-quoted regex, zero ScannerError!)
+        self.assertIn("subjectRegExp: '^https://github\\.com/your-org/.*'", KYVERNO_COSIGN_DUAL_VERIFY_POLICY_YAML)
+        try:
+            import yaml  # type: ignore
+            kyv_docs = list(yaml.safe_load_all(KYVERNO_COSIGN_DUAL_VERIFY_POLICY_YAML))
+            gl_docs = list(yaml.safe_load_all(GITLAB_CI_COSIGN_P384_DUAL_SIGN_YML))
+            self.assertEqual(len(kyv_docs), 1)
+            self.assertEqual(len(gl_docs), 1)
+        except ImportError:
+            pass
+
+        # MEDIUM-1, LOW-1, LOW-2: Template cryptographic & schema accuracy
+        self.assertIn("PIV NISTP384", GIT_SSH_P384_SIGNING_GITCONFIG)
+        self.assertNotIn("[core]\n    fsckObjects", GIT_SSH_P384_SIGNING_GITCONFIG)
+        self.assertIn("# PLACEHOLDER", GITLAB_CI_COSIGN_P384_DUAL_SIGN_YML)
+        self.assertIn("release.sigstore.bundle", GITLAB_CI_COSIGN_P384_DUAL_SIGN_YML)
+        self.assertIn("artifacts:", GITLAB_CI_COSIGN_P384_DUAL_SIGN_YML)
+        self.assertIn("cosign verify --bundle release.sigstore.bundle", GITLAB_CI_COSIGN_P384_DUAL_SIGN_YML)
+        self.assertIn("UpdateHostKeys", SSH_CLIENT_PQC_HYBRID_P384_CONF)
+
+        with tempfile.TemporaryDirectory() as td:
+            root = Path(td)
+
+            # HIGH-2: Rule 15 flow-map key-anchored rewrite MUST NOT mutate sibling `ignoreTlog: false` -> `true`!
+            h2_dir = root / "h2_flow"
+            h2_dir.mkdir()
+            (h2_dir / "kyv_flow.yaml").write_text(
+                "apiVersion: kyverno.io/v1\nkind: ClusterPolicy\nspec:\n"
+                "  validationFailureAction: Enforce\n"
+                "  rules:\n    - name: v\n"
+                "      verifyImages: {ignoreTlog: false, verifyDigest: false}\n"
+                "      verifyImages2: {ignoreSCT: true}\n",
+                encoding="utf-8",
+            )
+            p_h2 = generate_industry_remediation_plan(h2_dir)
+            d_h2 = {d["file"]: d["unified_diff"] for d in p_h2["dry_run_patch_diffs"]}
+            self.assertIn("kyv_flow.yaml", d_h2)
+            self.assertIn("+      verifyImages: {ignoreTlog: false, verifyDigest: true}", d_h2["kyv_flow.yaml"])
+            self.assertNotIn("ignoreTlog: true", d_h2["kyv_flow.yaml"])
+
+            # HIGH-3: `.ssh/config`, GlobalKnownHostsFile, ProxyCommand, multiline `ssh \`, `.env` & `.gitconfig` sshCommand
+            h3_dir = root / "h3_ssh"
+            (h3_dir / ".ssh").mkdir(parents=True)
+            (h3_dir / ".ssh/config").write_text(
+                "Host *\n"
+                "  StrictHostKeyChecking no\n"
+                "  GlobalKnownHostsFile /dev/null\n"
+                "  ForwardAgent yes\n"
+                "  RequiredRSASize 2048\n"
+                "  ProxyCommand ssh -o StrictHostKeyChecking=no -W %h:%p bastion\n",
+                encoding="utf-8",
+            )
+            (h3_dir / "deploy.sh").write_text(
+                "ssh \\\n  -o GlobalKnownHostsFile=/dev/null \\\n  prod@host uptime\n",
+                encoding="utf-8",
+            )
+            (h3_dir / ".env").write_text("GIT_SSH_COMMAND='ssh -o StrictHostKeyChecking=no'\n", encoding="utf-8")
+            (h3_dir / ".gitconfig").write_text("[core]\n  sshCommand = ssh -o StrictHostKeyChecking=no\n", encoding="utf-8")
+            r_h3 = audit_config_directory(h3_dir)
+            h3_ssh = [f for f in r_h3["findings"] if f["rule_id"] == "ssh-client-mitm-or-weak-policy"]
+            h3_files = {f["location"].split(":")[0] for f in h3_ssh}
+            self.assertEqual(h3_files, {".ssh/config", "deploy.sh", ".env", ".gitconfig"})
+            p_h3 = generate_industry_remediation_plan(h3_dir)
+            d_h3 = {d["file"]: d["unified_diff"] for d in p_h3["dry_run_patch_diffs"]}
+            self.assertIn(".ssh/config", d_h3)
+            self.assertIn("+  StrictHostKeyChecking yes", d_h3[".ssh/config"])
+
+            # HIGH-4: Kyverno overrides, count: 0, keyless wildcards, `- {...}` flow-map list item, Sigstore missing identities
+            h4_dir = root / "h4_kyv"
+            h4_dir.mkdir()
+            (h4_dir / "bypasses.yaml").write_text(
+                "apiVersion: kyverno.io/v1\nkind: ClusterPolicy\nspec:\n"
+                "  validationFailureAction: Enforce\n"
+                "  validationFailureActionOverrides: [{action: Audit, namespaces: [prod]}]\n"
+                "  rules:\n    - name: v\n      verifyImages:\n"
+                '        - {imageReferences: ["ghcr.io/a/*"], verifyDigest: false, required: false}\n'
+                '        - attestors: [{count: 0, entries: [{keyless: {issuer: "*", subject: "*", subjectRegExp: ".*"}}]}]\n'
+                "---\n"
+                "apiVersion: policy.sigstore.dev/v1beta1\nkind: ClusterImagePolicy\nspec:\n"
+                "  mode: enforce\n  authorities:\n    - keyless:\n        url: https://fulcio.sigstore.dev\n",
+                encoding="utf-8",
+            )
+            r_h4 = audit_config_directory(h4_dir)
+            h4_toks = {f["matched_token"] for f in r_h4["findings"] if f["rule_id"] == "supplychain-container-policy-weak"}
+            for tok in (
+                "kyverno-verify-images-audit-only",
+                "kyverno-cosign-verification-weakened",
+                "kyverno-cosign-wildcard-identity",
+                "sigstore-wildcard-identity",
+            ):
+                self.assertIn(tok, h4_toks, f"Missed HIGH-4 token {tok}: {h4_toks}")
+
+            # HIGH-5: GitLab CI job named `jobs:`, `variables:` image indirection, unpinned `include:` remote & project
+            h5_dir = root / "h5_gl"
+            h5_dir.mkdir()
+            (h5_dir / ".gitlab-ci.yml").write_text(
+                "include:\n"
+                "  - remote: 'https://example.com/ci/sign.yml'\n"
+                "  - project: 'sec/ci-templates'\n"
+                "    ref: main\n"
+                "variables:\n"
+                "  COSIGN_IMG: 'cgr.dev/chainguard/cosign:latest'\n"
+                "jobs:\n"
+                "  image: \"$COSIGN_IMG\"\n"
+                "  script:\n    - cosign sign --yes $IMAGE_REF\n",
+                encoding="utf-8",
+            )
+            r_h5 = audit_config_directory(h5_dir)
+            h5_toks = {f["matched_token"] for f in r_h5["findings"] if f["rule_id"] == "supplychain-container-policy-weak"}
+            self.assertIn("gitlab-ci-unpinned-crypto-image", h5_toks)
+            self.assertIn("gitlab-ci-unpinned-include", h5_toks)
+
+            # HIGH-6: Git CLI/env flags, `[http]`-only `.ini`, `digest-algo`-only `gpg.conf`, RFC 4880 H1/H2/S2 codes
+            h6_dir = root / "h6_git"
+            h6_dir.mkdir()
+            (h6_dir / "ci_git.sh").write_text(
+                "export GIT_SSL_NO_VERIFY=true\n"
+                "git -c http.sslVerify=false clone https://example.com/r.git\n"
+                "git -c commit.gpgSign=false commit -m x\n"
+                "git commit --no-gpg-sign -m y\n",
+                encoding="utf-8",
+            )
+            (h6_dir / "git_only_http.ini").write_text('[http "https://internal.corp"]\n  sslVerify = false\n', encoding="utf-8")
+            (h6_dir / "custom_gpg.conf").write_text(
+                "digest-algo SHA-1\n"
+                "personal-digest-preferences H2 H1\n"
+                "personal-cipher-preferences S2 S3 S7\n",
+                encoding="utf-8",
+            )
+            r_h6 = audit_config_directory(h6_dir)
+            h6_git = [f for f in r_h6["findings"] if f["rule_id"] == "git-signing-policy-weak"]
+            h6_files = {f["location"].split(":")[0] for f in h6_git}
+            self.assertEqual(h6_files, {"ci_git.sh", "git_only_http.ini", "custom_gpg.conf"})
+            h6_toks = {f["matched_token"] for f in h6_git}
+            for tok in ("git-http-sslverify-disabled", "git-commit-signing-disabled", "gpg-weak-digest-algo", "gpg-weak-cipher-algo"):
+                self.assertIn(tok, h6_toks)
+            p_h6 = generate_industry_remediation_plan(h6_dir)
+            d_h6 = {d["file"]: d["unified_diff"] for d in p_h6["dry_run_patch_diffs"]}
+            self.assertIn("git_only_http.ini", d_h6)
+            self.assertIn("+  sslVerify = true", d_h6["git_only_http.ini"])
+
+    def test_wave_b42_redteam_loop2_regressions_l2(self) -> None:
+        """Lock all 5 Wave B4.2 Red-Team Loop 2 findings (L2-HIGH-1..3, L2-MEDIUM-1, L2-LOW-1)."""
+        from socrate_crypto.tls_pki_auditor import audit_config_directory
+
+        with tempfile.TemporaryDirectory() as td:
+            root = Path(td)
+
+            # L2-HIGH-1 + L2-LOW-1: GitLab CI `include:` per-item isolation (`ref:` before `project:` zero FP, unpinned caught),
+            # `$CI_REGISTRY/org/cosign:latest` caught, and NO duplicate `supplychain-cosign-missing-secondary-kms` on `jobs:`
+            l2_gl = root / "l2_gl"
+            l2_gl.mkdir()
+            (l2_gl / ".gitlab-ci.yml").write_text(
+                "include:\n"
+                "  - project: 'evil/unpinned-no-ref'\n"
+                "    file: '/sign.yml'\n"
+                "  - ref: a1b2c3d4e5f6a1b2c3d4e5f6a1b2c3d4e5f6a1b2\n"
+                "    project: 'good/pinned-ref-first'\n"
+                "    file: '/verify.yml'\n"
+                "jobs:\n"
+                '  image: "$CI_REGISTRY/myorg/cosign:latest"\n'
+                "  script:\n"
+                "    - cosign sign --yes $IMAGE_REF\n",
+                encoding="utf-8",
+            )
+            r_gl = audit_config_directory(l2_gl)
+            inc_hits = [f for f in r_gl["findings"] if f["matched_token"] == "gitlab-ci-unpinned-include"]
+            self.assertEqual(len(inc_hits), 1, f"Expected ONLY evil/unpinned-no-ref flagged: {inc_hits}")
+            self.assertIn("evil/unpinned-no-ref", inc_hits[0]["summary"])
+            self.assertTrue(
+                any(f["matched_token"] == "gitlab-ci-unpinned-crypto-image" for f in r_gl["findings"]),
+                "Expected $CI_REGISTRY/myorg/cosign:latest to be caught",
+            )
+            kms_hits = [f for f in r_gl["findings"] if f["rule_id"] == "supplychain-cosign-missing-secondary-kms"]
+            self.assertEqual(len(kms_hits), 1, f"Expected no duplicate keyless Cosign finding: {kms_hits}")
+
+            # L2-HIGH-2: Sigstore `identities: []` AND multi-authority masking bypass
+            l2_sig = root / "l2_sig"
+            l2_sig.mkdir()
+            (l2_sig / "cip.yaml").write_text(
+                "apiVersion: policy.sigstore.dev/v1beta1\nkind: ClusterImagePolicy\nspec:\n"
+                "  mode: enforce\n"
+                "  authorities:\n"
+                "    - keyless:\n"
+                "        url: https://fulcio.sigstore.dev\n"
+                "        identities:\n"
+                "          - issuer: https://token.actions.githubusercontent.com\n"
+                "            subjectRegExp: '^https://github\\.com/org/.*'\n"
+                "    - keyless:\n"
+                "        url: https://fulcio.sigstore.dev\n"
+                "---\n"
+                "apiVersion: policy.sigstore.dev/v1beta1\nkind: ClusterImagePolicy\nspec:\n"
+                "  mode: enforce\n"
+                "  authorities: [{keyless: {url: https://fulcio.sigstore.dev, identities: []}}]\n",
+                encoding="utf-8",
+            )
+            r_sig = audit_config_directory(l2_sig)
+            sig_hits = [f for f in r_sig["findings"] if f["matched_token"] == "sigstore-wildcard-identity"]
+            self.assertEqual(len(sig_hits), 2, f"Expected BOTH unpinned Authority 2 and empty identities:[] caught: {sig_hits}")
+
+            # L2-HIGH-3: Kyverno wildcard regexes (`^.*`, `.*$`, `^https://.*`) & empty `attestors: []`
+            l2_kyv = root / "l2_kyv"
+            l2_kyv.mkdir()
+            (l2_kyv / "kyv_l2.yaml").write_text(
+                "apiVersion: kyverno.io/v1\nkind: ClusterPolicy\nspec:\n"
+                "  validationFailureAction: Enforce\n"
+                "  rules:\n"
+                "    - name: r1\n"
+                "      verifyImages:\n"
+                '        - imageReferences: ["ghcr.io/org/*"]\n'
+                "          attestors: []\n"
+                '        - imageReferences: ["ghcr.io/org2/*"]\n'
+                "          attestors:\n"
+                "            - entries:\n"
+                "                - keyless:\n"
+                "                    issuerRegExp: '^https://.*'\n"
+                "                    subjectRegExp: '^.*'\n",
+                encoding="utf-8",
+            )
+            r_kyv = audit_config_directory(l2_kyv)
+            kyv_toks = {f["matched_token"] for f in r_kyv["findings"] if f["rule_id"] == "supplychain-container-policy-weak"}
+            self.assertIn("kyverno-cosign-verification-weakened", kyv_toks)
+            self.assertIn("kyverno-cosign-wildcard-identity", kyv_toks)
+
+            # L2-MEDIUM-1: Git CLI per-URL `http.<url>.sslVerify=false` & compact `-chttp.sslVerify=false`
+            l2_git = root / "l2_git"
+            l2_git.mkdir()
+            (l2_git / "ci.sh").write_text(
+                "git -c http.https://internal.corp.sslVerify=false clone https://internal.corp/repo.git\n"
+                "git -chttp.sslVerify=false fetch origin\n",
+                encoding="utf-8",
+            )
+            r_git = audit_config_directory(l2_git)
+            git_ssl = [f for f in r_git["findings"] if f["matched_token"] == "git-http-sslverify-disabled"]
+            self.assertEqual(len(git_ssl), 2, f"Expected both per-URL and compact -c sslVerify=false caught: {git_ssl}")
 
 
 class TestSkillSelftests(unittest.TestCase):

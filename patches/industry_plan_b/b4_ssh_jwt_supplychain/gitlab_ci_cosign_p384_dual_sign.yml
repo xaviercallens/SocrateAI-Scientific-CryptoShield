@@ -1,0 +1,36 @@
+# Plan B [P1.2 / Wave B4.2] — Fail-Closed GitLab CI Dual-Signing Pipeline (Sigstore OIDC + Mandatory P-384 KMS)
+# Epistemic basis: OFFICIAL_POLICY (SLSA v1.0 immutable @sha256 digest pinning, NSA PP-26-4956 P-384 dual signing).
+# Replace the pinned Cosign image digest with your org's verified mirror digest (`crane digest cgr.dev/chainguard/cosign:latest-dev`).
+stages:
+  - build
+  - sign_and_verify
+
+cosign_dual_sign_release:
+  stage: sign_and_verify
+  image:
+    # PLACEHOLDER digest: replace via `crane digest cgr.dev/chainguard/cosign:latest-dev` before deploying
+    name: cgr.dev/chainguard/cosign@sha256:4f8d2b1c9e7a6d5f3c2b1a0e9d8c7b6a5f4e3d2c1b0a9f8e7d6c5b4a3f2e1d0c # PLACEHOLDER
+    entrypoint: [""]
+  id_tokens:
+    SIGSTORE_ID_TOKEN:
+      aud: sigstore
+  rules:
+    - if: '$CI_COMMIT_TAG =~ /^v[0-9]+\.[0-9]+\.[0-9]+/'
+  artifacts:
+    paths:
+      - release.sigstore.bundle
+    expire_in: 30 days
+  script:
+    - set -euo pipefail
+    # Fail closed unless target image reference is pinned by immutable @sha256:<64-hex> digest
+    - test -n "${IMAGE_DIGEST_REF:-}"
+    - printf '%s' "$IMAGE_DIGEST_REF" | grep -Eq '@sha256:[0-9a-f]{64}$'
+    # Fail closed unless secondary P-384 KMS/HSM key URI is configured (never silently downgrade to keyless-only)
+    - test -n "${COSIGN_KMS_P384_URI:-}"
+    # 1. Primary keyless Sigstore OIDC signature recorded in Rekor transparency log
+    - cosign sign --yes --bundle release.sigstore.bundle "$IMAGE_DIGEST_REF"
+    # 2. Mandatory secondary P-384 HSM/KMS signature
+    - cosign sign --yes --key "$COSIGN_KMS_P384_URI" --tlog-upload=true "$IMAGE_DIGEST_REF"
+    # 3. Verify BOTH keyless OIDC bundle AND secondary P-384 KMS signature before release promotion
+    - cosign verify --bundle release.sigstore.bundle --certificate-oidc-issuer "https://gitlab.com" --certificate-identity-regexp "^https://gitlab\.com/${CI_PROJECT_PATH}//.*" "$IMAGE_DIGEST_REF"
+    - cosign verify --key "$COSIGN_KMS_P384_URI" "$IMAGE_DIGEST_REF"

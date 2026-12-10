@@ -1,5 +1,5 @@
 {
-  "kit_version": "2.11.0-planb-wave-b3-vpn-mesh-pq",
+  "kit_version": "2.12.0-planb-wave-b4-supplychain-ssh-pq",
   "scope": "Plan B General Industry Quick-Win Non-PQC & Hybrid Protection Suite (Workstreams B1-B6)",
   "epistemic_basis": "OFFICIAL_POLICY (Chrome 164 Mar 15 2027, NSA PP-26-4956, NIST IR 8547, RFC 8784, RFC 8725, RFC 10024, EIP-2537, BIP-360 P2MR)",
   "workstreams": {
@@ -52,7 +52,11 @@
       "OpenSSH 9.9+/10.0+ ML-KEM-768 Hybrid KEX + P-384 Cert Drop-In",
       "Fail-Closed OIDC / API Gateway ES384/PS384 JWKS Policy YAML",
       "step-ssh P-384 CA",
-      "Cosign Fail-Closed Dual-Sign Workflow"
+      "Cosign Fail-Closed Dual-Sign Workflow",
+      "OpenSSH 9.9+/10.0+ Client PQC Hybrid KEX + StrictHostKeyChecking Drop-In",
+      "Git SSH P-384 Commit/Tag Signing & Object Integrity (.gitconfig)",
+      "Kyverno Fail-Closed Container Image Dual-Signature Admission Policy",
+      "GitLab CI SHA-Pinned Cosign Dual-Sign Pipeline (OIDC + P-384 KMS)"
     ],
     "B5_P1_secp256k1_Custody": [
       "Bitcoin Zero-Hardfork & BIP-360 P2MR Readiness Checklist YAML",
@@ -66,7 +70,7 @@
       "Fail-Closed Fleet CBOM Governance & SIEM Export Shell Wrapper"
     ]
   },
-  "file_count": 50,
+  "file_count": 54,
   "files": [
     "b1_webpki_proxies/Caddyfile.p384_tls13",
     "b1_webpki_proxies/apache_p384_tls13.conf",
@@ -106,9 +110,13 @@
     "b3_vpn_ipsec/wireguard_hardened_psk.conf",
     "b3_vpn_ipsec/wireguard_psk_rotator.sh",
     "b4_ssh_jwt_supplychain/cosign_dual_sign_workflow.yml",
+    "b4_ssh_jwt_supplychain/git_ssh_p384_signing.gitconfig",
+    "b4_ssh_jwt_supplychain/gitlab_ci_cosign_p384_dual_sign.yml",
     "b4_ssh_jwt_supplychain/jwt_es384_hs384_guard.mjs",
     "b4_ssh_jwt_supplychain/jwt_es384_hs384_guard.py",
+    "b4_ssh_jwt_supplychain/kyverno_cosign_dual_verify_policy.yaml",
     "b4_ssh_jwt_supplychain/oidc_jwks_es384_policy.yaml",
+    "b4_ssh_jwt_supplychain/ssh_client_pqc_hybrid_p384.conf",
     "b4_ssh_jwt_supplychain/sshd_pqc_hybrid_p384.conf",
     "b4_ssh_jwt_supplychain/step_ssh_p384_ca.sh",
     "b5_secp256k1_custody/btc_bip360_p2mr_readiness_checklist.yaml",

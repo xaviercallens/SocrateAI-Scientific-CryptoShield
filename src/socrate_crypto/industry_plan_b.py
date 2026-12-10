@@ -3094,6 +3094,160 @@ resource "aws_vpn_connection" "socrate_planb_ikev2_p384" {
 """
 
 # ---------------------------------------------------------------------------
+# Plan B Wave B4.2 — OpenSSH Client PQC, Git SSH P-384 Signing & Supply-Chain Policy
+# ---------------------------------------------------------------------------
+
+SSH_CLIENT_PQC_HYBRID_P384_CONF = """# Plan B [P1.2 / Wave B4.2] — OpenSSH 9.9+/10.0+ Client Post-Quantum Hybrid KEX + P-384 Hardening Drop-In
+# Epistemic basis: OFFICIAL_POLICY (NSA PP-26-4956 Action 2, CNSA 2.0, CVE-2023-48795 Terrapin mitigation).
+# Deploy to `/etc/ssh/ssh_config.d/00-socrate-planb-pqc.conf` (prefix `00-` for OpenSSH first-match-wins)
+# or include at the top of `~/.ssh/config`.
+# OpenSSH 9.0-9.8 compatibility: replace KexAlgorithms with `sntrup761x25519-sha512@openssh.com,ecdh-sha2-nistp384`.
+# Validate syntax cleanly via `ssh -G -F /etc/ssh/ssh_config.d/00-socrate-planb-pqc.conf example.internal`.
+
+Host *
+    KexAlgorithms mlkem768x25519-sha256,sntrup761x25519-sha512,sntrup761x25519-sha512@openssh.com,ecdh-sha2-nistp384
+    Ciphers aes256-gcm@openssh.com,chacha20-poly1305@openssh.com
+    MACs hmac-sha2-512-etm@openssh.com,hmac-sha2-256-etm@openssh.com
+    HostKeyAlgorithms ecdsa-sha2-nistp384-cert-v01@openssh.com,ecdsa-sha2-nistp384,rsa-sha2-512-cert-v01@openssh.com,rsa-sha2-512
+    PubkeyAcceptedAlgorithms ecdsa-sha2-nistp384-cert-v01@openssh.com,ecdsa-sha2-nistp384,rsa-sha2-512-cert-v01@openssh.com,rsa-sha2-512
+    CASignatureAlgorithms ecdsa-sha2-nistp384,rsa-sha2-512
+    RequiredRSASize 3072
+    StrictHostKeyChecking yes
+    HashKnownHosts yes
+    # Note: OpenSSH disables UpdateHostKeys automatically while HashKnownHosts is yes; set no only if using unhashed known_hosts.
+    UpdateHostKeys yes
+    ForwardAgent no
+    ForwardX11 no
+    IdentitiesOnly yes
+    VerifyHostKeyDNS no
+"""
+
+GIT_SSH_P384_SIGNING_GITCONFIG = """# Plan B [P1.2 / Wave B4.2] — Git SSH P-384 Commit/Tag Signing & Object Integrity Hardening
+# Epistemic basis: OFFICIAL_POLICY (SLSA v1.0, NSA PP-26-4956 Action 2 P-384 signing, Git fsckObjects).
+# Eliminates unsigned commits and legacy SHA-1/RSA-2048 OpenPGP keys by enforcing SSH P-384 signing
+# (`ssh-keygen -t ecdsa -b 384 -C "dev@example.org"` or PKCS#11 hardware token PIV NISTP384 via `ssh-keygen -D`;
+# note: OpenSSH FIDO2 `ecdsa-sk` is P-256 only, so use PKCS#11 PIV/HSM for hardware-backed P-384).
+# Include via `[include] path = ~/.config/git/socrate_planb_p384.gitconfig` and validate with `git config --list`.
+
+[gpg]
+    format = ssh
+
+[gpg "ssh"]
+    allowedSignersFile = ~/.config/git/allowed_signers
+    revocationFile = ~/.config/git/revoked_signers
+
+[commit]
+    gpgSign = true
+
+[tag]
+    gpgSign = true
+
+[transfer]
+    fsckObjects = true
+
+[fetch]
+    fsckObjects = true
+
+[receive]
+    fsckObjects = true
+
+[http]
+    sslVerify = true
+
+[user]
+    # Set to your provisioned P-384 SSH public key or PKCS#11 hardware token key:
+    # signingKey = ~/.ssh/id_ecdsa_p384.pub
+"""
+
+KYVERNO_COSIGN_DUAL_VERIFY_POLICY_YAML = """# Plan B [P1.2 / Wave B4.2] — Kyverno Fail-Closed Container Image Dual-Signature Admission Policy
+# Epistemic basis: OFFICIAL_POLICY (SLSA v1.0, NSA PP-26-4956 P-384 HSM/KMS dual signing, Sigstore Cosign).
+# Enforces BOTH (AND semantics across list entries of `attestors`):
+#   1. Keyless Sigstore OIDC signature logged in Rekor + Fulcio SCT verified (`ignoreSCT: false`), AND
+#   2. Mandatory secondary P-384 KMS/HSM signature (`signatureAlgorithm: sha384`) preventing keyless-only downgrade.
+# Replace `ghcr.io/your-org/*`, `subjectRegExp`, and the KMS ARN before applying (`kubectl apply -f`).
+apiVersion: kyverno.io/v1
+kind: ClusterPolicy
+metadata:
+  name: socrate-planb-cosign-dual-verify-p384
+  annotations:
+    policies.kyverno.io/title: Require Dual Cosign Signatures (Sigstore OIDC + P-384 KMS)
+    policies.kyverno.io/severity: high
+spec:
+  validationFailureAction: Enforce
+  background: false
+  webhookTimeoutSeconds: 30
+  failurePolicy: Fail
+  rules:
+    - name: verify-dual-cosign-p384
+      match:
+        any:
+          - resources:
+              kinds:
+                - Pod
+      verifyImages:
+        - imageReferences:
+            - "ghcr.io/your-org/*"
+          mutateDigest: true
+          verifyDigest: true
+          required: true
+          attestors:
+            - count: 1
+              entries:
+                - keyless:
+                    issuer: "https://token.actions.githubusercontent.com"
+                    subjectRegExp: '^https://github\.com/your-org/.*'
+                    rekor:
+                      url: "https://rekor.sigstore.dev"
+                    ctlog:
+                      ignoreSCT: false
+            - count: 1
+              entries:
+                - keys:
+                    kms: "awskms:///arn:aws:kms:us-east-1:111122223333:alias/socrate-p384-release-signer"
+                    signatureAlgorithm: "sha384"
+                    rekor:
+                      url: "https://rekor.sigstore.dev"
+"""
+
+GITLAB_CI_COSIGN_P384_DUAL_SIGN_YML = """# Plan B [P1.2 / Wave B4.2] — Fail-Closed GitLab CI Dual-Signing Pipeline (Sigstore OIDC + Mandatory P-384 KMS)
+# Epistemic basis: OFFICIAL_POLICY (SLSA v1.0 immutable @sha256 digest pinning, NSA PP-26-4956 P-384 dual signing).
+# Replace the pinned Cosign image digest with your org's verified mirror digest (`crane digest cgr.dev/chainguard/cosign:latest-dev`).
+stages:
+  - build
+  - sign_and_verify
+
+cosign_dual_sign_release:
+  stage: sign_and_verify
+  image:
+    # PLACEHOLDER digest: replace via `crane digest cgr.dev/chainguard/cosign:latest-dev` before deploying
+    name: cgr.dev/chainguard/cosign@sha256:4f8d2b1c9e7a6d5f3c2b1a0e9d8c7b6a5f4e3d2c1b0a9f8e7d6c5b4a3f2e1d0c # PLACEHOLDER
+    entrypoint: [""]
+  id_tokens:
+    SIGSTORE_ID_TOKEN:
+      aud: sigstore
+  rules:
+    - if: '$CI_COMMIT_TAG =~ /^v[0-9]+\\.[0-9]+\\.[0-9]+/'
+  artifacts:
+    paths:
+      - release.sigstore.bundle
+    expire_in: 30 days
+  script:
+    - set -euo pipefail
+    # Fail closed unless target image reference is pinned by immutable @sha256:<64-hex> digest
+    - test -n "${IMAGE_DIGEST_REF:-}"
+    - printf '%s' "$IMAGE_DIGEST_REF" | grep -Eq '@sha256:[0-9a-f]{64}$'
+    # Fail closed unless secondary P-384 KMS/HSM key URI is configured (never silently downgrade to keyless-only)
+    - test -n "${COSIGN_KMS_P384_URI:-}"
+    # 1. Primary keyless Sigstore OIDC signature recorded in Rekor transparency log
+    - cosign sign --yes --bundle release.sigstore.bundle "$IMAGE_DIGEST_REF"
+    # 2. Mandatory secondary P-384 HSM/KMS signature
+    - cosign sign --yes --key "$COSIGN_KMS_P384_URI" --tlog-upload=true "$IMAGE_DIGEST_REF"
+    # 3. Verify BOTH keyless OIDC bundle AND secondary P-384 KMS signature before release promotion
+    - cosign verify --bundle release.sigstore.bundle --certificate-oidc-issuer "https://gitlab.com" --certificate-identity-regexp "^https://gitlab\\.com/${CI_PROJECT_PATH}//.*" "$IMAGE_DIGEST_REF"
+    - cosign verify --key "$COSIGN_KMS_P384_URI" "$IMAGE_DIGEST_REF"
+"""
+
+# ---------------------------------------------------------------------------
 # Industry Patch Kit Generator (`patches/industry_plan_b/`)
 # ---------------------------------------------------------------------------
 
@@ -3143,6 +3297,10 @@ def generate_industry_plan_b_kit(out_dir: Path) -> Dict[str, Any]:
         "b4_ssh_jwt_supplychain/cosign_dual_sign_workflow.yml": COSIGN_DUAL_SIGN_WORKFLOW_YML,
         "b4_ssh_jwt_supplychain/sshd_pqc_hybrid_p384.conf": SSHD_PQC_HYBRID_P384_CONF,
         "b4_ssh_jwt_supplychain/oidc_jwks_es384_policy.yaml": OIDC_JWKS_ES384_POLICY_YAML,
+        "b4_ssh_jwt_supplychain/ssh_client_pqc_hybrid_p384.conf": SSH_CLIENT_PQC_HYBRID_P384_CONF,
+        "b4_ssh_jwt_supplychain/git_ssh_p384_signing.gitconfig": GIT_SSH_P384_SIGNING_GITCONFIG,
+        "b4_ssh_jwt_supplychain/kyverno_cosign_dual_verify_policy.yaml": KYVERNO_COSIGN_DUAL_VERIFY_POLICY_YAML,
+        "b4_ssh_jwt_supplychain/gitlab_ci_cosign_p384_dual_sign.yml": GITLAB_CI_COSIGN_P384_DUAL_SIGN_YML,
         "b5_secp256k1_custody/btc_bip360_p2mr_readiness_checklist.yaml": BTC_BIP360_P2MR_READINESS_CHECKLIST_YAML,
         "b5_secp256k1_custody/safe_multisig_commit_reveal_policy.json": SAFE_MULTISIG_COMMIT_REVEAL_POLICY_JSON,
         "b5_secp256k1_custody/secp256k1_custody_sweep_dryrun.sh": SECP256K1_CUSTODY_SWEEP_DRYRUN_SH,
@@ -3162,7 +3320,7 @@ def generate_industry_plan_b_kit(out_dir: Path) -> Dict[str, Any]:
         written.append(rel)
 
     manifest = {
-        "kit_version": "2.11.0-planb-wave-b3-vpn-mesh-pq",
+        "kit_version": "2.12.0-planb-wave-b4-supplychain-ssh-pq",
         "scope": "Plan B General Industry Quick-Win Non-PQC & Hybrid Protection Suite (Workstreams B1-B6)",
         "epistemic_basis": "OFFICIAL_POLICY (Chrome 164 Mar 15 2027, NSA PP-26-4956, NIST IR 8547, RFC 8784, RFC 8725, RFC 10024, EIP-2537, BIP-360 P2MR)",
         "workstreams": {
@@ -3212,6 +3370,10 @@ def generate_industry_plan_b_kit(out_dir: Path) -> Dict[str, Any]:
                 "Fail-Closed OIDC / API Gateway ES384/PS384 JWKS Policy YAML",
                 "step-ssh P-384 CA",
                 "Cosign Fail-Closed Dual-Sign Workflow",
+                "OpenSSH 9.9+/10.0+ Client PQC Hybrid KEX + StrictHostKeyChecking Drop-In",
+                "Git SSH P-384 Commit/Tag Signing & Object Integrity (.gitconfig)",
+                "Kyverno Fail-Closed Container Image Dual-Signature Admission Policy",
+                "GitLab CI SHA-Pinned Cosign Dual-Sign Pipeline (OIDC + P-384 KMS)",
             ],
             "B5_P1_secp256k1_Custody": [
                 "Bitcoin Zero-Hardfork & BIP-360 P2MR Readiness Checklist YAML",
@@ -3529,8 +3691,11 @@ _RULE_TO_WORKSTREAM: Dict[str, Tuple[str, str, str]] = {
     "jwt-unsafe-alg-policy": ("B4", "P0", "Fail-closed reject `alg: none` & unverified JWTs; enforce ES384/PS384 or internal HS384/HS512 via jwt_es384_hs384_guard"),
     "jwt-legacy-256-alg": ("B4", "P1", "Upgrade legacy RS256/HS256/PS256 JWTs to ES384/PS384 (RSA>=3072) or internal HS384 (>=48B) / HS512 (>=64B) with TTL <= 900s"),
     "ssh-legacy-cipher-or-mac": ("B4", "P1", "Enforce OpenSSH 256-bit AEAD ciphers (`aes256-gcm@openssh.com`) & ETM MACs (`hmac-sha2-512-etm@openssh.com`) + ML-KEM-768 hybrid KEX"),
+    "ssh-client-mitm-or-weak-policy": ("B4", "P0", "Enforce OpenSSH `StrictHostKeyChecking yes`, `ForwardAgent no`, `RequiredRSASize 3072`, and P-384 host/pubkey algorithms (`ssh_client_pqc_hybrid_p384.conf`)"),
     "supplychain-unpinned-crypto-action": ("B4", "P1", "Pin all signing/release GitHub Actions to full 40-char commit SHAs (see cosign_dual_sign_workflow.yml)"),
     "supplychain-cosign-missing-secondary-kms": ("B4", "P1", "Add mandatory secondary P-384 HSM/KMS `--key` signature alongside keyless Sigstore OIDC"),
+    "supplychain-container-policy-weak": ("B4", "P1", "Enforce Kyverno/Sigstore fail-closed dual image verification (`kyverno_cosign_dual_verify_policy.yaml`) and immutable `@sha256:` digests in GitLab CI (`gitlab_ci_cosign_p384_dual_sign.yml`)"),
+    "git-signing-policy-weak": ("B4", "P1", "Enforce Git SSH P-384 commit/tag signing, `fsckObjects = true`, `http.sslVerify = true`, and SHA-384/512 + AES256 GnuPG prefs (`git_ssh_p384_signing.gitconfig`)"),
     "crypto-weak-hash": ("B4", "P1", "Upgrade MD5/SHA-1 to SHA-384/SHA-512 (CNSA 2.0)"),
     "sec-hardcoded-private-key": ("B4", "P1", "Revoke exposed key immediately; move signing to KMS/HSM/step-ca/Cosign"),
     # B5 [P1] secp256k1 Custody
@@ -3705,8 +3870,11 @@ def _rewrite_config_line_safely(
     yaml_line_events: Optional[Sequence[Tuple[Tuple[str, ...], str, bool]]] = None,
     yaml_paths_with_tls13: Optional[set] = None,
     yaml_doc_kind: str = "",
+    yaml_doc_has_verify_images: bool = False,
     is_ovpn_file: bool = False,
     is_cloud_vpn_tf: bool = False,
+    is_gitconfig_file: bool = False,
+    git_section: str = "",
 ) -> Tuple[str, List[str]]:
     """Apply conservative, directive-anchored Plan B rewrites preserving comments, CRLF, and unrelated flags."""
     if is_go_file or is_rust_file:
@@ -3743,7 +3911,11 @@ def _rewrite_config_line_safely(
             new_body, notes = _rewrite_code_spans_only(body, spans, _rw_rust)
             return f"{new_body}{eol}", notes
 
-    code, comment, eol = _split_line_and_comment(raw_line, is_properties=is_properties_file, is_ovpn=is_ovpn_file)
+    code, comment, eol = _split_line_and_comment(
+        raw_line,
+        is_properties=is_properties_file,
+        is_ovpn=(is_ovpn_file or is_gitconfig_file),
+    )
     if not code.strip():
         return raw_line, []
 
@@ -4298,6 +4470,114 @@ def _rewrite_config_line_safely(
             updated = f"{tf_lead}{tf_body}"
             notes.append("Upgrade GCP Cloud VPN tunnel ike_version to 2 (Wave B3.2)")
 
+    # Rule 15 (Wave B4.2): OpenSSH Client MITM/RSA, Kyverno/Sigstore Admission & Git Signing safe dry-run rewrites
+    if is_ssh_file:
+        if re.match(r"^\s*StrictHostKeyChecking(?:\s*=\s*|\s+)['\"]?(?:no|off)['\"]?\s*$", updated, re.IGNORECASE):
+            updated = re.sub(
+                r"^(\s*StrictHostKeyChecking(?:\s*=\s*|\s+))(['\"]?)(?:no|off)\2(\s*)$",
+                r"\g<1>\g<2>yes\g<2>\g<3>",
+                updated,
+                count=1,
+                flags=re.IGNORECASE,
+            )
+            notes.append("Enforce OpenSSH StrictHostKeyChecking yes (Wave B4.2)")
+        elif re.match(r"^\s*ForwardAgent(?:\s*=\s*|\s+)['\"]?yes['\"]?\s*$", updated, re.IGNORECASE):
+            updated = re.sub(
+                r"^(\s*ForwardAgent(?:\s*=\s*|\s+))(['\"]?)yes\2(\s*)$",
+                r"\g<1>\g<2>no\g<2>\g<3>",
+                updated,
+                count=1,
+                flags=re.IGNORECASE,
+            )
+            notes.append("Disable OpenSSH ForwardAgent yes (Wave B4.2)")
+        else:
+            m_rsa_rw = re.match(r"^(\s*RequiredRSASize(?:\s*=\s*|\s+))(['\"]?)(\d+)\2(\s*)$", updated, re.IGNORECASE)
+            if m_rsa_rw and int(m_rsa_rw.group(3)) < 3072:
+                updated = f"{m_rsa_rw.group(1)}{m_rsa_rw.group(2)}3072{m_rsa_rw.group(2)}{m_rsa_rw.group(4)}"
+                notes.append("Enforce OpenSSH RequiredRSASize 3072 minimum (Wave B4.2)")
+
+    if yaml_line_events:
+        for ev_path, ev_val, _ev_is_item in yaml_line_events:
+            ev_val_low = ev_val.strip().strip("\"'").strip().lower()
+            if yaml_doc_kind in ("clusterpolicy", "policy") and yaml_doc_has_verify_images:
+                if ev_path == ("spec", "validationfailureaction") and ev_val_low == "audit":
+                    updated = re.sub(
+                        r"(\bvalidationFailureAction\s*:\s*['\"]?)Audit\b",
+                        r"\g<1>Enforce",
+                        updated,
+                        count=1,
+                        flags=re.IGNORECASE,
+                    )
+                    notes.append("Enforce Kyverno validationFailureAction Enforce (Wave B4.2)")
+                elif ev_path == ("spec", "failurepolicy") and ev_val_low == "ignore":
+                    updated = re.sub(
+                        r"(\bfailurePolicy\s*:\s*['\"]?)Ignore\b",
+                        r"\g<1>Fail",
+                        updated,
+                        count=1,
+                        flags=re.IGNORECASE,
+                    )
+                    notes.append("Enforce Kyverno failurePolicy Fail (Wave B4.2)")
+                elif "verifyimages" in ev_path and ev_path[-1] in ("verifydigest", "mutatedigest", "required") and ev_val_low == "false":
+                    # HIGH-2: Anchor substitution strictly to the specific YAML key so flow-map sibling keys (e.g. ignoreTlog: false) are NEVER mutated!
+                    k_pat = {"verifydigest": "verifyDigest", "mutatedigest": "mutateDigest", "required": "required"}[ev_path[-1]]
+                    updated = re.sub(
+                        rf"(\b{k_pat}\s*:\s*['\"]?)false\b",
+                        r"\g<1>true",
+                        updated,
+                        count=1,
+                        flags=re.IGNORECASE,
+                    )
+                    notes.append(f"Enforce Kyverno verifyImages {ev_path[-1]}: true (Wave B4.2)")
+                elif "verifyimages" in ev_path and ev_path[-1] in ("ignoretlog", "ignoresct") and ev_val_low == "true":
+                    k_pat = {"ignoretlog": "ignoreTlog", "ignoresct": "ignoreSCT"}[ev_path[-1]]
+                    updated = re.sub(
+                        rf"(\b{k_pat}\s*:\s*['\"]?)true\b",
+                        r"\g<1>false",
+                        updated,
+                        count=1,
+                        flags=re.IGNORECASE,
+                    )
+                    notes.append(f"Enforce Kyverno verifyImages {ev_path[-1]}: false (Wave B4.2)")
+            elif yaml_doc_kind == "clusterimagepolicy" and ev_path == ("spec", "mode") and ev_val_low == "warn":
+                updated = re.sub(
+                    r"(\bmode\s*:\s*['\"]?)warn\b",
+                    r"\g<1>enforce",
+                    updated,
+                    count=1,
+                    flags=re.IGNORECASE,
+                )
+                notes.append("Enforce Sigstore ClusterImagePolicy mode enforce (Wave B4.2)")
+
+    if is_gitconfig_file and git_section:
+        if git_section in ("commit", "tag") and re.match(r"^\s*gpgSign\s*=\s*['\"]?(?:false|no|0|off)['\"]?\s*$", updated, re.IGNORECASE):
+            updated = re.sub(
+                r"^(\s*gpgSign\s*=\s*)(['\"]?)(?:false|no|0|off)\2(\s*)$",
+                r"\g<1>\g<2>true\g<2>\g<3>",
+                updated,
+                count=1,
+                flags=re.IGNORECASE,
+            )
+            notes.append(f"Enable Git [{git_section}] gpgSign = true (Wave B4.2)")
+        elif git_section in ("transfer", "fetch", "receive", "core") and re.match(r"^\s*fsckObjects\s*=\s*['\"]?(?:false|no|0|off)['\"]?\s*$", updated, re.IGNORECASE):
+            updated = re.sub(
+                r"^(\s*fsckObjects\s*=\s*)(['\"]?)(?:false|no|0|off)\2(\s*)$",
+                r"\g<1>\g<2>true\g<2>\g<3>",
+                updated,
+                count=1,
+                flags=re.IGNORECASE,
+            )
+            notes.append(f"Enable Git [{git_section}] fsckObjects = true (Wave B4.2)")
+        elif git_section == "http" and re.match(r"^\s*sslVerify\s*=\s*['\"]?(?:false|no|0|off)['\"]?\s*$", updated, re.IGNORECASE):
+            updated = re.sub(
+                r"^(\s*sslVerify\s*=\s*)(['\"]?)(?:false|no|0|off)\2(\s*)$",
+                r"\g<1>\g<2>true\g<2>\g<3>",
+                updated,
+                count=1,
+                flags=re.IGNORECASE,
+            )
+            notes.append("Enable Git [http] sslVerify = true (Wave B4.2)")
+
     return f"{updated}{trail_ws}{comment}{eol}", notes
 
 
@@ -4327,8 +4607,11 @@ _RULE_TO_STANDARD_FALLBACK: Dict[str, str] = {
     "jwt-unsafe-alg-policy": "jwt-none",
     "jwt-legacy-256-alg": "rs256",
     "ssh-legacy-cipher-or-mac": "ssh-legacy-cipher-or-mac",
+    "ssh-client-mitm-or-weak-policy": "ssh-strict-host-key-checking-disabled",
     "supplychain-unpinned-crypto-action": "unpinned-crypto-action",
     "supplychain-cosign-missing-secondary-kms": "cosign-keyless-only",
+    "supplychain-container-policy-weak": "kyverno-verify-images-audit-only",
+    "git-signing-policy-weak": "git-commit-signing-disabled",
     "crypto-weak-hash": "sha-1",
     "sec-hardcoded-private-key": "compromised-private-key",
     "ecc-secp256k1-standalone": "secp256k1",
@@ -4467,10 +4750,10 @@ def generate_industry_remediation_plan(
     # Generate safe dry-run unified diffs on scannable config files (never mutating disk!)
     ignore_dirs = {".git", ".venv", "__pycache__", "node_modules", "target", ".pytest_cache"}
     config_exts = {
-        ".conf", ".cfg", ".cnf", ".cf", ".ini", ".ovpn", ".yaml", ".yml", ".toml", ".tf", ".hcl",
+        ".conf", ".cfg", ".cnf", ".cf", ".ini", ".ovpn", ".gitconfig", ".yaml", ".yml", ".toml", ".tf", ".hcl",
         ".caddyfile", ".nginx", ".properties", ".env", ".sh", ".go", ".rs",
     }
-    config_names = {"caddyfile", "sshd_config", "ssh_config", ".env", "dockerfile"}
+    config_names = {"caddyfile", "sshd_config", "ssh_config", ".env", "dockerfile", ".gitconfig", "gitconfig", ".gitlab-ci.yml"}
     root_resolved = target_dir.resolve()
     dry_run_diffs: List[Dict[str, Any]] = []
 
@@ -4490,6 +4773,7 @@ def generate_industry_remediation_plan(
             path.suffix.lower() not in config_exts
             and pname_l not in config_names
             and not pname_l.startswith((".env.", "dockerfile."))
+            and not (pname_l == "config" and path.parent.name.lower() in {".ssh", "ssh"})
         ):
             continue
         try:
@@ -4504,19 +4788,23 @@ def generate_industry_remediation_plan(
         )
         rel_parts_lower = [p.lower() for p in rel.parts]
         has_ssh_rel_part = any(
-            part in {"ssh", "sshd", "sshd_config.d", "ssh_config.d"} or "sshd" in part
+            part in {".ssh", "ssh", "sshd", "sshd_config.d", "ssh_config.d"} or "sshd" in part
             for part in rel_parts_lower[:-1]
         ) or path.name.lower().startswith(("sshd", "ssh_config", "ssh-"))
-        is_ssh = path.name.lower() in {"sshd_config", "ssh_config"} or (
-            path.suffix.lower() in {".conf", ".cfg"}
-            and (
-                has_ssh_rel_part
-                or "@openssh.com" in full_orig.lower()
-                or bool(
-                    re.search(
-                        r"^\s*(?:KexAlgorithms|HostKeyAlgorithms|PubkeyAcceptedAlgorithms|PubkeyAcceptedKeyTypes|CASignatureAlgorithms|TrustedUserCAKeys|AuthorizedKeysFile|PermitRootLogin)(?:\s*=\s*|\s+)",
-                        full_orig,
-                        re.IGNORECASE | re.MULTILINE,
+        is_ssh = (
+            path.name.lower() in {"sshd_config", "ssh_config"}
+            or (pname_l == "config" and path.parent.name.lower() in {".ssh", "ssh"})
+            or (
+                path.suffix.lower() in {".conf", ".cfg"}
+                and (
+                    has_ssh_rel_part
+                    or "@openssh.com" in full_orig.lower()
+                    or bool(
+                        re.search(
+                            r"^\s*(?:KexAlgorithms|HostKeyAlgorithms|PubkeyAcceptedAlgorithms|PubkeyAcceptedKeyTypes|CASignatureAlgorithms|TrustedUserCAKeys|AuthorizedKeysFile|PermitRootLogin|StrictHostKeyChecking|UserKnownHostsFile|GlobalKnownHostsFile|ForwardAgent|RequiredRSASize)(?:\s*=\s*|\s+)",
+                            full_orig,
+                            re.IGNORECASE | re.MULTILINE,
+                        )
                     )
                 )
             )
@@ -4561,6 +4849,7 @@ def generate_industry_remediation_plan(
         yaml_events_by_lineno: Dict[int, List[Tuple[Tuple[str, ...], str, bool]]] = {}
         yaml_paths_with_tls13: set = set()
         yaml_doc_kind_by_lineno: Dict[int, str] = {}
+        yaml_doc_has_vi_by_lineno: Dict[int, bool] = {}
         if path.suffix.lower() in {".yml", ".yaml"}:
             active_for_yaml = [
                 (idx + 1, _split_line_and_comment(ln, is_properties=False)[0])
@@ -4581,13 +4870,16 @@ def generate_industry_remediation_plan(
             for doc_slice in doc_slices:
                 doc_evs = iter_yaml_key_path_events(doc_slice)
                 doc_kind = ""
+                doc_has_vi = False
                 for _el, ep, ev, _ei in doc_evs:
                     if ep == ("kind",):
                         doc_kind = ev.strip().strip("\"'").strip().lower()
-                        break
+                    if "verifyimages" in ep:
+                        doc_has_vi = True
                 for ev_lineno, ev_path, ev_val, ev_is_item in doc_evs:
                     yaml_events_by_lineno.setdefault(ev_lineno, []).append((ev_path, ev_val, ev_is_item))
                     yaml_doc_kind_by_lineno[ev_lineno] = doc_kind
+                    yaml_doc_has_vi_by_lineno[ev_lineno] = doc_has_vi
                     if ev_is_item and ev_val.strip().strip("\"'").strip().lower() == "tlsv1.3":
                         yaml_paths_with_tls13.add(ev_path)
         is_ovpn_file = (
@@ -4618,9 +4910,35 @@ def generate_industry_remediation_plan(
                     hcl_skip_lines.add(ln_h)
         else:
             is_cloud_vpn_tf = False
+        is_gitconfig_file = (
+            path.suffix.lower() == ".gitconfig"
+            or pname_l in {".gitconfig", "gitconfig"}
+            or (
+                path.suffix.lower() in {".conf", ".cfg", ".ini"}
+                and (
+                    bool(
+                        re.search(
+                            r"^\s*\[(?:commit|tag|gpg(?:\s+\"[^\"]+\")?|transfer|fetch|receive)\]\s*$",
+                            full_active_rw,
+                            re.IGNORECASE | re.MULTILINE,
+                        )
+                    )
+                    or (
+                        bool(re.search(r"^\s*\[http(?:\s+\"[^\"]+\")?\]\s*$", full_active_rw, re.IGNORECASE | re.MULTILINE))
+                        and bool(re.search(r"\bsslverify\s*=", full_active_rw, re.IGNORECASE))
+                    )
+                )
+            )
+        )
         new_lines: List[str] = []
         applied_notes: List[str] = []
+        cur_git_sec = ""
         for idx, line in enumerate(orig_lines):
+            if is_gitconfig_file:
+                g_code, _gc, _ge = _split_line_and_comment(line, is_properties=False, is_ovpn=True)
+                m_gs = re.match(r"^\s*\[\s*([A-Za-z0-9_-]+)(?:\s+\"[^\"]*\")?\s*\]\s*$", g_code)
+                if m_gs:
+                    cur_git_sec = m_gs.group(1).lower()
             if is_cloud_vpn_tf and (idx + 1) in hcl_skip_lines:
                 new_lines.append(line)
                 continue
@@ -4641,8 +4959,11 @@ def generate_industry_remediation_plan(
                 yaml_line_events=yaml_events_by_lineno.get(idx + 1),
                 yaml_paths_with_tls13=yaml_paths_with_tls13,
                 yaml_doc_kind=yaml_doc_kind_by_lineno.get(idx + 1, ""),
+                yaml_doc_has_verify_images=yaml_doc_has_vi_by_lineno.get(idx + 1, False),
                 is_ovpn_file=is_ovpn_file,
                 is_cloud_vpn_tf=is_cloud_vpn_tf,
+                is_gitconfig_file=is_gitconfig_file,
+                git_section=cur_git_sec,
             )
             new_lines.append(rewritten)
             for n in line_notes:

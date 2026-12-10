@@ -1,0 +1,48 @@
+# Plan B [P1.2 / Wave B4.2] — Kyverno Fail-Closed Container Image Dual-Signature Admission Policy
+# Epistemic basis: OFFICIAL_POLICY (SLSA v1.0, NSA PP-26-4956 P-384 HSM/KMS dual signing, Sigstore Cosign).
+# Enforces BOTH (AND semantics across list entries of `attestors`):
+#   1. Keyless Sigstore OIDC signature logged in Rekor + Fulcio SCT verified (`ignoreSCT: false`), AND
+#   2. Mandatory secondary P-384 KMS/HSM signature (`signatureAlgorithm: sha384`) preventing keyless-only downgrade.
+# Replace `ghcr.io/your-org/*`, `subjectRegExp`, and the KMS ARN before applying (`kubectl apply -f`).
+apiVersion: kyverno.io/v1
+kind: ClusterPolicy
+metadata:
+  name: socrate-planb-cosign-dual-verify-p384
+  annotations:
+    policies.kyverno.io/title: Require Dual Cosign Signatures (Sigstore OIDC + P-384 KMS)
+    policies.kyverno.io/severity: high
+spec:
+  validationFailureAction: Enforce
+  background: false
+  webhookTimeoutSeconds: 30
+  failurePolicy: Fail
+  rules:
+    - name: verify-dual-cosign-p384
+      match:
+        any:
+          - resources:
+              kinds:
+                - Pod
+      verifyImages:
+        - imageReferences:
+            - "ghcr.io/your-org/*"
+          mutateDigest: true
+          verifyDigest: true
+          required: true
+          attestors:
+            - count: 1
+              entries:
+                - keyless:
+                    issuer: "https://token.actions.githubusercontent.com"
+                    subjectRegExp: '^https://github\.com/your-org/.*'
+                    rekor:
+                      url: "https://rekor.sigstore.dev"
+                    ctlog:
+                      ignoreSCT: false
+            - count: 1
+              entries:
+                - keys:
+                    kms: "awskms:///arn:aws:kms:us-east-1:111122223333:alias/socrate-p384-release-signer"
+                    signatureAlgorithm: "sha384"
+                    rekor:
+                      url: "https://rekor.sigstore.dev"

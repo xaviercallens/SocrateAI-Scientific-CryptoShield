@@ -1,0 +1,30 @@
+{
+  "proposal_bullets": [
+    "Expands Plan B Workstream B4 to End-to-End Developer, CI/CD & Cluster Admission Supply-Chain Defense (`patches/industry_plan_b/b4_ssh_jwt_supplychain/`, 54 total Plan B templates, `0` B4 self-audit findings): Ships 4 turnkey templates covering OpenSSH 9.9+/10.0+ Client PQC Hybrid KEX & strict host-key verification (`ssh_client_pqc_hybrid_p384.conf`), Git SSH P-384 commit/tag signing & object integrity (`git_ssh_p384_signing.gitconfig`, syntax-verified by real `git config --list`), Kyverno fail-closed dual-signature admission (`kyverno_cosign_dual_verify_policy.yaml`), and GitLab CI SHA-pinned Cosign dual-sign pipeline (`gitlab_ci_cosign_p384_dual_sign.yml`).",
+    "Closes Developer & Supply-Chain Auditor Blind Spots (`src/socrate_crypto/tls_pki_auditor.py`): Adds `.gitconfig`, `gpg.conf`, and `.gitlab-ci.yml` scanning plus 3 context-gated rules (`ssh-client-mitm-or-weak-policy`, `supplychain-container-policy-weak`, `git-signing-policy-weak`) and GitLab CI keyless-only Cosign detection (`supplychain-cosign-missing-secondary-kms`).",
+    "Rule 15 Safe Dry-Run Diffs & Standard Matcher Linkage (`src/socrate_crypto/industry_plan_b.py` & `standard_matcher.py`): Generates comment-preserving dry-run unified diffs for OpenSSH client (`StrictHostKeyChecking yes`, `ForwardAgent no`, `RequiredRSASize 3072`), Kyverno/Sigstore (`Enforce`, `Fail`, `verifyDigest: true`, `mutateDigest: true`, `enforce`), and `.gitconfig` (`gpgSign = true`, `fsckObjects = true`, `sslVerify = true`), linking 17 new B4.2 aliases across `SSH-LEGACY-CIPHER-MAC` and `SUPPLYCHAIN-UNPINNED-SIGNING`.",
+    "Multi-Layer Verification Gate: Validated via live GCP e2-micro Spot VM (`runux-crypto-fw-vm`, `19/19` PASS, `1.14 MB` RSS, `16/16` burst blocked) SHA-256 sealed benchmark, `98/98` Python tests (`-W error::SyntaxWarning`), `10/10` Rust `#![no_std]` kernel tests, `5/5` constructive Lean 4.36.0 proofs, `10/10` Leak-Resilience Gate, and 3-Loop Independent Adversarial Red-Team Sign-Off (`APPROVED`, `14/14` findings closed)."
+  ],
+  "patch_templates": [
+    {
+      "path": "patches/industry_plan_b/b4_ssh_jwt_supplychain/ssh_client_pqc_hybrid_p384.conf",
+      "standard": "NSA PP-26-4956 Action 2 / OpenSSH 9.9+ ML-KEM-768 Client Hardening",
+      "purpose": "Hardened OpenSSH client drop-in enforcing `mlkem768x25519-sha256`, 256-bit AEAD/ETM, P-384 host/pubkey algorithms, `StrictHostKeyChecking yes`, `HashKnownHosts yes`, and `ForwardAgent no`."
+    },
+    {
+      "path": "patches/industry_plan_b/b4_ssh_jwt_supplychain/git_ssh_p384_signing.gitconfig",
+      "standard": "SLSA v1.0 / NSA PP-26-4956 P-384 Commit Signing / Git fsckObjects",
+      "purpose": "Turnkey Git configuration mandating SSH P-384 commit & tag signing (`gpg.format = ssh`), `allowedSignersFile`, `revocationFile`, `fsckObjects = true`, and `http.sslVerify = true`."
+    },
+    {
+      "path": "patches/industry_plan_b/b4_ssh_jwt_supplychain/kyverno_cosign_dual_verify_policy.yaml",
+      "standard": "SLSA v1.0 / Kyverno v1.12+ / Sigstore Cosign Dual Attestors",
+      "purpose": "Fail-closed Kubernetes `ClusterPolicy` (`Enforce`, `failurePolicy: Fail`, `verifyDigest: true`) requiring BOTH keyless Sigstore OIDC (Rekor + SCT) AND secondary P-384 KMS (`sha384`) signatures."
+    },
+    {
+      "path": "patches/industry_plan_b/b4_ssh_jwt_supplychain/gitlab_ci_cosign_p384_dual_sign.yml",
+      "standard": "SLSA v1.0 / GitLab CI Immutable @sha256 Digest & Fail-Closed Dual Signing",
+      "purpose": "GitLab CI release signing pipeline pinning Cosign by `@sha256:<64-hex>` digest and failing closed unless both Sigstore OIDC and secondary P-384 KMS signatures succeed."
+    }
+  ]
+}
