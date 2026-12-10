@@ -1,0 +1,39 @@
+# Plan B [P0.1 / Wave B1.2] — Elasticsearch 8.x / OpenSearch 2.x TLS 1.3 + P-384 + Full mTLS Hardening
+# Deploy into `elasticsearch.yml`. For OpenSearch 2.x (`opensearch.yml`), use the real OpenSearch keys:
+#   plugins.security.disabled: false
+#   plugins.security.ssl.http.enabled: true
+#   plugins.security.ssl.http.enabled_protocols: ["TLSv1.3"]
+#   plugins.security.ssl.transport.enabled: true
+#   plugins.security.ssl.transport.enforce_hostname_verification: true
+#   plugins.security.ssl.transport.enabled_protocols: ["TLSv1.3"]
+# Set JVM options in `jvm.options.d/10-socrate-tls13-pq.options`:
+#   -Djdk.tls.namedGroups=X25519MLKEM768,secp384r1
+#   -Djdk.tls.server.enableSessionTicketExtension=false
+
+xpack.security.enabled: true
+xpack.security.enrollment.enabled: false
+
+# 1. External HTTP / REST API TLS 1.3 + P-384 + mTLS
+xpack.security.http.ssl.enabled: true
+xpack.security.http.ssl.key: /etc/elasticsearch/certs/http-p384.key
+xpack.security.http.ssl.certificate: /etc/elasticsearch/certs/http-p384.crt
+xpack.security.http.ssl.certificate_authorities:
+  - /etc/elasticsearch/certs/ca-p384.crt
+xpack.security.http.ssl.supported_protocols:
+  - "TLSv1.3"
+xpack.security.http.ssl.cipher_suites:
+  - "TLS_AES_256_GCM_SHA384"
+xpack.security.http.ssl.verification_mode: full
+xpack.security.http.ssl.client_authentication: required
+
+# 2. Internal Inter-Node Cluster Transport TLS 1.3 + P-384 + Full Hostname Verification
+xpack.security.transport.ssl.enabled: true
+xpack.security.transport.ssl.key: /etc/elasticsearch/certs/transport-p384.key
+xpack.security.transport.ssl.certificate: /etc/elasticsearch/certs/transport-p384.crt
+xpack.security.transport.ssl.certificate_authorities:
+  - /etc/elasticsearch/certs/ca-p384.crt
+xpack.security.transport.ssl.supported_protocols:
+  - "TLSv1.3"
+xpack.security.transport.ssl.cipher_suites:
+  - "TLS_AES_256_GCM_SHA384"
+xpack.security.transport.ssl.verification_mode: full

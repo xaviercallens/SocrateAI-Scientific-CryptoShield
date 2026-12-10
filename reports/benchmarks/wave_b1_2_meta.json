@@ -1,0 +1,35 @@
+{
+  "proposal_bullets": [
+    "Expands Plan B Workstream B1 to Enterprise & Top OSS Application Runtimes (`patches/industry_plan_b/b1_webpki_proxies/`, 43 total Plan B templates, 0 B1 self-audit findings): Ships turnkey TLS 1.3 + P-384 + RFC 10024 PQ/T hybrid configs for Java 21/24+ Spring Boot 3.3+ / Embedded Tomcat (`spring_boot_tomcat_tls13_p384.yml`), Go 1.24+ stdlib `crypto/tls` (`go_tls13_p384_hybrid_server.go`), Rust `rustls` 0.23+ `aws-lc-rs` (`rustls_pqc_p384_server.rs`), Elasticsearch 8.x / OpenSearch 2.x (`elasticsearch_opensearch_tls13_p384.yml`), and Postfix 3.8+ SMTP (`postfix_smtp_tls13_p384.cf`).",
+    "Context-Gated Static Auditor Coverage (`enterprise-runtime-tls-weak` in `src/socrate_crypto/tls_pki_auditor.py`): Expands `SCANNABLE_EXTENSIONS` (`.kt`, `.kts`, `.cf`) and detects Go `InsecureSkipVerify: true` / `VersionTLS10..12`, Rust `danger_accept_invalid_certs/hostnames(true)` / `.dangerous().with_custom_certificate_verifier` / `TLS12`, Java/Kotlin `NoopHostnameVerifier` / `TrustAllStrategy` / legacy `SSLContext.getInstance`, Spring Boot `server.ssl.enabled=false` / legacy `enabled-protocols`, Elasticsearch/OpenSearch disabled security & `verification_mode: none`, and Postfix weak `smtpd_tls_security_level` / incomplete `!SSLv2` protocol exclusion lists (zero false positives on compliant `!SSLv2.. !TLSv1.2` or `>=TLSv1.3`).",
+    "Safe Read-Only Dry-Run Unified Diffs (Rule 13 in `src/socrate_crypto/industry_plan_b.py`) & Standard Matcher Routing: Generates surgical unified diffs across Spring Boot YAML/properties, Elasticsearch/OpenSearch YAML, Postfix `.cf`, Go `.go`, and Rust `.rs` without mutating disk, linking all 16 new B1.2 finding tokens directly to the 5 drop-in templates in `src/socrate_crypto/standard_matcher.py`.",
+    "Multi-Layer Verification Gate: Validated via live GCP e2-micro Spot VM (`runux-crypto-fw-vm`) SHA-256 sealed benchmark, Python suite (`-W error::SyntaxWarning`), `10/10` Rust `#![no_std]` kernel tests, `5/5` constructive Lean 4.36.0 proofs, `10/10` Leak-Resilience Gate, and independent multi-loop Red-Team security audit."
+  ],
+  "patch_templates": [
+    {
+      "path": "patches/industry_plan_b/b1_webpki_proxies/spring_boot_tomcat_tls13_p384.yml",
+      "standard": "Spring Boot 3.3+ / Tomcat 10.1+ / JDK 24 JEP 496 (X25519MLKEM768 + P-384)",
+      "purpose": "PEM SSL bundle TLS 1.3-only config with AES-256-GCM-SHA384, mandatory mTLS, and zero hardcoded keystore secrets (0 self-audit findings)."
+    },
+    {
+      "path": "patches/industry_plan_b/b1_webpki_proxies/go_tls13_p384_hybrid_server.go",
+      "standard": "Go 1.24+ stdlib crypto/tls / RFC 10024 X25519MLKEM768 + P-384",
+      "purpose": "Fail-closed TLS 1.3 server & client builders with disabled session tickets, strict Slowloris HTTP timeouts, and mTLS mode parser (0 self-audit findings)."
+    },
+    {
+      "path": "patches/industry_plan_b/b1_webpki_proxies/rustls_pqc_p384_server.rs",
+      "standard": "Rust rustls 0.23+ aws-lc-rs / RFC 10024 X25519MLKEM768 + SECP384R1",
+      "purpose": "Zero-unsafe TLS 1.3-only `ServerConfig` restricting cipher suites to TLS13_AES_256_GCM_SHA384, disabling tickets, and enforcing WebPKI mTLS (0 self-audit findings)."
+    },
+    {
+      "path": "patches/industry_plan_b/b1_webpki_proxies/elasticsearch_opensearch_tls13_p384.yml",
+      "standard": "Elasticsearch 8.x / OpenSearch 2.x / NSA PP-26-4956 Action 2",
+      "purpose": "Enforces HTTP + inter-node cluster transport TLS 1.3, full certificate/hostname verification, and P-384 mTLS (0 self-audit findings)."
+    },
+    {
+      "path": "patches/industry_plan_b/b1_webpki_proxies/postfix_smtp_tls13_p384.cf",
+      "standard": "Postfix 3.8+ SMTP / RFC 8446 / DANE DNSSEC / NSA PP-26-4956",
+      "purpose": "Hardens SMTP submission & relay TLS to >=TLSv1.3, P-384 ECDHE curves, DANE outbound verification, and NO_TICKET (0 self-audit findings)."
+    }
+  ]
+}

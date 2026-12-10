@@ -1,5 +1,5 @@
 {
-  "kit_version": "2.8.0-planb-wave-b6-cbom-siem-governance",
+  "kit_version": "2.9.0-planb-wave-b1-enterprise-runtimes",
   "scope": "Plan B General Industry Quick-Win Non-PQC & Hybrid Protection Suite (Workstreams B1-B6)",
   "epistemic_basis": "OFFICIAL_POLICY (Chrome 164 Mar 15 2027, NSA PP-26-4956, NIST IR 8547, RFC 8784, RFC 8725, RFC 10024, EIP-2537, BIP-360 P2MR)",
   "workstreams": {
@@ -21,7 +21,12 @@
       "MongoDB 7.0/8.0+ requireTLS P-384 + mTLS",
       "RabbitMQ 3.13+/4.0+ AMQPS TLS 1.3 P-384 + mTLS",
       "Node.js 20/22/24+ TLS 1.3 P-384 + Optional ML-KEM Hybrid",
-      "Python Gunicorn 22+ / Uvicorn TLS 1.3 P-384"
+      "Python Gunicorn 22+ / Uvicorn TLS 1.3 P-384",
+      "Java 21/24+ Spring Boot 3.3+ / Embedded Tomcat TLS 1.3 + P-384 + JDK 24 ML-KEM",
+      "Go 1.24+ stdlib crypto/tls TLS 1.3 + X25519MLKEM768 + P-384",
+      "Rust rustls 0.23+ aws-lc-rs TLS 1.3 + X25519MLKEM768 + P-384",
+      "Elasticsearch 8.x / OpenSearch 2.x HTTP + Transport mTLS 1.3 + P-384",
+      "Postfix 3.8+ SMTP TLS 1.3 + P-384 + DANE"
     ],
     "B2_P0_BN254_ZK": [
       "gnark BLS12-381 EIP-2537",
@@ -54,13 +59,15 @@
       "Fail-Closed Fleet CBOM Governance & SIEM Export Shell Wrapper"
     ]
   },
-  "file_count": 38,
+  "file_count": 43,
   "files": [
     "b1_webpki_proxies/Caddyfile.p384_tls13",
     "b1_webpki_proxies/apache_p384_tls13.conf",
     "b1_webpki_proxies/aws_alb_tls13_pq_policy.tf",
     "b1_webpki_proxies/aws_cloudfront_tls13_policy.tf",
+    "b1_webpki_proxies/elasticsearch_opensearch_tls13_p384.yml",
     "b1_webpki_proxies/envoy_p384_tls13.yaml",
+    "b1_webpki_proxies/go_tls13_p384_hybrid_server.go",
     "b1_webpki_proxies/gunicorn_uvicorn_tls13_p384.py",
     "b1_webpki_proxies/haproxy_p384_tls13.cfg",
     "b1_webpki_proxies/k8s_ingress_p384_tls13.yaml",
@@ -70,9 +77,12 @@
     "b1_webpki_proxies/nodejs_tls13_p384_server.mjs",
     "b1_webpki_proxies/openssl35_rfc10024_hybrid.cnf",
     "b1_webpki_proxies/php_tls13_p384_hardened.php",
+    "b1_webpki_proxies/postfix_smtp_tls13_p384.cf",
     "b1_webpki_proxies/postgresql_p384_tls13.conf",
     "b1_webpki_proxies/rabbitmq_p384_tls13.conf",
     "b1_webpki_proxies/redis_valkey_p384_tls13.conf",
+    "b1_webpki_proxies/rustls_pqc_p384_server.rs",
+    "b1_webpki_proxies/spring_boot_tomcat_tls13_p384.yml",
     "b1_webpki_proxies/traefik_p384_tls13.yaml",
     "b2_bn254_zk/StarkBridgeSettlementAdapter.sol",
     "b2_bn254_zk/circom_to_bls12_381_or_stark.sh",

@@ -1,0 +1,31 @@
+# Plan B [P0.1 / Wave B1.2] — Java 21/24+ Spring Boot 3.3+ / Embedded Tomcat 10.1+ TLS 1.3 + P-384 + RFC 10024 Hybrid
+# Launch JVM with PQ/T hybrid key-exchange groups (JDK 24+ JEP 496 supports X25519MLKEM768 natively; JDK 21 uses secp384r1):
+#   JAVA_TOOL_OPTIONS="-Djdk.tls.namedGroups=X25519MLKEM768,secp384r1 -Djdk.tls.ephemeralDHKeySize=3072 -Djdk.tls.server.enableSessionTicketExtension=false"
+# Uses Spring Boot 3.2+/3.3+ native PEM SSL Bundles (zero hardcoded keystore passwords; mount secrets read-only via KMS/Vault).
+# Note: When `server.ssl.bundle` is set, Embedded Tomcat reads `enabled-protocols` and `ciphers` directly from the bundle `options`.
+
+spring:
+  ssl:
+    bundle:
+      pem:
+        p384-server:
+          reload-on-update: true
+          keystore:
+            certificate: ${TLS_CERT_PEM:/etc/app/tls/server-p384.crt}
+            private-key: ${TLS_KEY_PEM:/etc/app/tls/server-p384.key}
+          truststore:
+            certificate: ${TLS_CA_PEM:/etc/app/tls/ca-p384.crt}
+          options:
+            enabled-protocols:
+              - TLSv1.3
+            ciphers:
+              - TLS_AES_256_GCM_SHA384
+
+server:
+  port: ${SERVER_PORT:8443}
+  ssl:
+    enabled: true
+    bundle: p384-server
+    client-auth: ${SERVER_SSL_CLIENT_AUTH:need}
+  http2:
+    enabled: true

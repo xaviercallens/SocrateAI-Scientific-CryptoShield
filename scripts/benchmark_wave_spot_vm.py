@@ -534,6 +534,49 @@ def run_local_benchmarks(iterations: int = 200) -> Dict[str, Any]:
         **_summarize_ms(b6_times_ms),
     }
 
+    # 3J. Plan B Wave B1.2 Enterprise Runtimes (Java/Spring Boot, Go, Rust, Elasticsearch/OpenSearch, Postfix) Benchmark
+    b12_times_ms: List[float] = []
+    last_b12_summary: Dict[str, Any] = {}
+    with tempfile.TemporaryDirectory(prefix="socrate_bench_b12_") as td_b12:
+        root_b12 = Path(td_b12)
+        (root_b12 / "application.yml").write_text(
+            "server:\n  ssl:\n    enabled: false\nserver.ssl.enabled-protocols: TLSv1.2,TLSv1.3\n",
+            encoding="utf-8",
+        )
+        (root_b12 / "server.go").write_text(
+            "package main\nimport \"crypto/tls\"\nvar cfg = &tls.Config{MinVersion: tls.VersionTLS12, InsecureSkipVerify: true}\n",
+            encoding="utf-8",
+        )
+        (root_b12 / "client.rs").write_text(
+            "fn mk() { let _ = reqwest::Client::builder().danger_accept_invalid_certs(true); }\n",
+            encoding="utf-8",
+        )
+        (root_b12 / "elasticsearch.yml").write_text(
+            "xpack.security.enabled: false\n"
+            "xpack.security.http.ssl.verification_mode: none\n"
+            "xpack.security.transport.ssl.supported_protocols: [\"TLSv1.2\"]\n",
+            encoding="utf-8",
+        )
+        (root_b12 / "main.cf").write_text(
+            "smtpd_tls_security_level = none\n"
+            "smtpd_tls_mandatory_protocols = !SSLv2, !SSLv3\n"
+            "smtpd_tls_mandatory_ciphers = medium\n",
+            encoding="utf-8",
+        )
+        for _ in range(10):
+            t0 = time.perf_counter_ns()
+            b12_plan = generate_industry_remediation_plan(root_b12)
+            b12_times_ms.append((time.perf_counter_ns() - t0) / 1_000_000.0)
+            last_b12_summary = {
+                "total_findings": b12_plan["total_findings"],
+                "dry_run_patch_diffs_count": b12_plan["dry_run_patch_diffs_count"],
+                "matched_standards": [m["canonical_name"] for m in b12_plan["standard_algorithm_matches"]],
+            }
+    results["plan_b_wave_b1_2_enterprise_runtimes_audit"] = {
+        **last_b12_summary,
+        **_summarize_ms(b12_times_ms),
+    }
+
     # 4. Rust `#![no_std]` `runux-crypto-fw` cargo test timing & exact count
     cargo_toml = ROOT / "patches" / "wave3" / "runux_kernel" / "Cargo.toml"
     cargo_bin = shutil.which("cargo") or (
@@ -1001,6 +1044,10 @@ def main(argv: Optional[List[str]] = None) -> int:
         or int(b6_res.get("ocsf_records", 0)) != 2
     ):
         print("ERROR: Wave B6 CBOM/SIEM Governance local benchmark gate failed!", file=sys.stderr)
+        return 1
+    b12_res = lb.get("plan_b_wave_b1_2_enterprise_runtimes_audit")
+    if not isinstance(b12_res, dict) or int(b12_res.get("total_findings", 0)) < 10 or int(b12_res.get("dry_run_patch_diffs_count", 0)) < 5:
+        print("ERROR: Wave B1.2 Enterprise Runtimes local benchmark gate failed!", file=sys.stderr)
         return 1
     rust_res = lb.get("rust_runux_crypto_fw_tests")
     if rust_res is not None and rust_res.get("passed") is False:
