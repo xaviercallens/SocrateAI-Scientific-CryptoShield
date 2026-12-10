@@ -621,6 +621,48 @@ def run_local_benchmarks(iterations: int = 200) -> Dict[str, Any]:
         **_summarize_ms(b22_times_ms),
     }
 
+    # 3L. Plan B Wave B3.2 Enterprise VPN, Service Mesh mTLS & Cloud Site-to-Site VPN Benchmark
+    b32_times_ms: List[float] = []
+    last_b32_summary: Dict[str, Any] = {}
+    with tempfile.TemporaryDirectory(prefix="socrate_bench_b32_") as td_b32:
+        root_b32 = Path(td_b32)
+        (root_b32 / "wg0.conf").write_text(
+            "[Interface]\nListenPort = 51820\n\n[Peer]\nPublicKey = <PEER_PUBKEY>\nAllowedIPs = 10.66.0.2/32\n",
+            encoding="utf-8",
+        )
+        (root_b32 / "server.ovpn").write_text(
+            "proto udp\ndev tun\ntls-server\ntls-version-min 1.2\ncipher BF-CBC\nauth SHA1\necdh-curve prime256v1\ntls-auth ta.key 0\n",
+            encoding="utf-8",
+        )
+        (root_b32 / "mesh.yaml").write_text(
+            "apiVersion: security.istio.io/v1\nkind: PeerAuthentication\nspec:\n  mtls:\n    mode: PERMISSIVE\n---\n"
+            "apiVersion: install.istio.io/v1alpha1\nkind: IstioOperator\nspec:\n  meshConfig:\n    meshMTLS:\n      minProtocolVersion: TLSV1_2\n---\n"
+            "encryption:\n  enabled: true\n  type: wireguard\n  strictMode:\n    enabled: false\n",
+            encoding="utf-8",
+        )
+        (root_b32 / "aws_vpn.tf").write_text(
+            'resource "aws_vpn_connection" "legacy" {\n'
+            '  tunnel1_ike_versions = ["ikev1", "ikev2"]\n'
+            '  tunnel1_phase1_dh_group_numbers = [2, 14]\n'
+            '  tunnel1_phase1_encryption_algorithms = ["AES128"]\n'
+            '  tunnel1_phase1_integrity_algorithms = ["SHA1"]\n'
+            '}\n',
+            encoding="utf-8",
+        )
+        for _ in range(10):
+            t0 = time.perf_counter_ns()
+            b32_plan = generate_industry_remediation_plan(root_b32)
+            b32_times_ms.append((time.perf_counter_ns() - t0) / 1_000_000.0)
+            last_b32_summary = {
+                "total_findings": b32_plan["total_findings"],
+                "dry_run_patch_diffs_count": b32_plan["dry_run_patch_diffs_count"],
+                "matched_standards": [m["canonical_name"] for m in b32_plan["standard_algorithm_matches"]],
+            }
+    results["plan_b_wave_b3_2_vpn_mesh_audit"] = {
+        **last_b32_summary,
+        **_summarize_ms(b32_times_ms),
+    }
+
     # 4. Rust `#![no_std]` `runux-crypto-fw` cargo test timing & exact count
     cargo_toml = ROOT / "patches" / "wave3" / "runux_kernel" / "Cargo.toml"
     cargo_bin = shutil.which("cargo") or (
@@ -1096,6 +1138,10 @@ def main(argv: Optional[List[str]] = None) -> int:
     b22_res = lb.get("plan_b_wave_b2_2_zk_ecosystem_audit")
     if not isinstance(b22_res, dict) or not b22_res.get("bn254_exposed") or int(b22_res.get("finding_count", 0)) < 6:
         print("ERROR: Wave B2.2 ZK Ecosystem local benchmark gate failed!", file=sys.stderr)
+        return 1
+    b32_res = lb.get("plan_b_wave_b3_2_vpn_mesh_audit")
+    if not isinstance(b32_res, dict) or int(b32_res.get("total_findings", 0)) < 10 or int(b32_res.get("dry_run_patch_diffs_count", 0)) < 3:
+        print("ERROR: Wave B3.2 VPN/Mesh/Cloud-VPN local benchmark gate failed!", file=sys.stderr)
         return 1
     rust_res = lb.get("rust_runux_crypto_fw_tests")
     if rust_res is not None and rust_res.get("passed") is False:

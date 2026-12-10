@@ -1,5 +1,5 @@
 {
-  "kit_version": "2.10.0-planb-wave-b2-zk-ecosystem",
+  "kit_version": "2.11.0-planb-wave-b3-vpn-mesh-pq",
   "scope": "Plan B General Industry Quick-Win Non-PQC & Hybrid Protection Suite (Workstreams B1-B6)",
   "epistemic_basis": "OFFICIAL_POLICY (Chrome 164 Mar 15 2027, NSA PP-26-4956, NIST IR 8547, RFC 8784, RFC 8725, RFC 10024, EIP-2537, BIP-360 P2MR)",
   "workstreams": {
@@ -40,7 +40,11 @@
       "Libreswan RFC 8784 Mandatory PPK",
       "StrongSwan swanctl.conf RFC 8784 PPK + RFC 9370 ML-KEM-1024",
       "Rosenpass Post-Quantum Hybrid PSK Sidecar for WireGuard",
-      "WireGuard Coordinated PSK Rotator"
+      "WireGuard Coordinated PSK Rotator",
+      "OpenVPN 2.6+ TLS 1.3 + P-384 + tls-crypt-v2 256-bit PQ Wrap",
+      "Hardened WireGuard Interface & Mandatory 256-bit PresharedKey",
+      "Kubernetes Istio Strict mTLS (TLS 1.3 + X25519MLKEM768) & Cilium Encryption",
+      "AWS Site-to-Site VPN Terraform IKEv2 + DH 20/21 + AES256-GCM-16"
     ],
     "B4_P1_SSH_JWT_SupplyChain": [
       "Python HS384/HS512/ES384 Guard (RFC 8725 \u00a73.11 header-injection reject)",
@@ -62,7 +66,7 @@
       "Fail-Closed Fleet CBOM Governance & SIEM Export Shell Wrapper"
     ]
   },
-  "file_count": 46,
+  "file_count": 50,
   "files": [
     "b1_webpki_proxies/Caddyfile.p384_tls13",
     "b1_webpki_proxies/apache_p384_tls13.conf",
@@ -93,9 +97,13 @@
     "b2_bn254_zk/gnark_bls12_381_migration.go",
     "b2_bn254_zk/halo2_kzg_to_fri_stark_migration.rs",
     "b2_bn254_zk/zk_bridge_circuit_breaker_policy.yaml",
+    "b3_vpn_ipsec/aws_site_to_site_vpn_ikev2_p384.tf",
+    "b3_vpn_ipsec/istio_cilium_mesh_mtls_p384.yaml",
     "b3_vpn_ipsec/libreswan_rfc8784_ppk.conf",
+    "b3_vpn_ipsec/openvpn_tls13_p384_tls_crypt_v2.conf",
     "b3_vpn_ipsec/rosenpass_wireguard_hybrid.toml",
     "b3_vpn_ipsec/strongswan_rfc8784_ppk_swanctl.conf",
+    "b3_vpn_ipsec/wireguard_hardened_psk.conf",
     "b3_vpn_ipsec/wireguard_psk_rotator.sh",
     "b4_ssh_jwt_supplychain/cosign_dual_sign_workflow.yml",
     "b4_ssh_jwt_supplychain/jwt_es384_hs384_guard.mjs",

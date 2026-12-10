@@ -163,7 +163,7 @@ CONFIG_AUDIT_RULES: Sequence[Tuple[str, str, str, str, str, str]] = (
 SCANNABLE_EXTENSIONS = {
     ".py", ".go", ".ts", ".tsx", ".js", ".jsx", ".mjs", ".cjs", ".php",
     ".rs", ".sol", ".java", ".kt", ".kts", ".c", ".cpp", ".h",
-    ".conf", ".cnf", ".cf", ".cfg", ".ini", ".yaml", ".yml", ".json", ".toml", ".tf", ".nginx",
+    ".conf", ".cnf", ".cf", ".cfg", ".ini", ".ovpn", ".yaml", ".yml", ".json", ".toml", ".tf", ".hcl", ".nginx",
     ".env", ".sh", ".txt", ".properties", ".xml", ".pem", ".key", ".crt",
 }
 
@@ -436,10 +436,14 @@ def _split_pem_blocks(pem_text: str) -> List[str]:
     )
 
 
-def _strip_line_comment(line: str, *, is_properties: bool = False) -> str:
-    """Strip full-line AND inline `#` / `//` comments outside quoted strings and URLs (`://`)."""
+def _strip_line_comment(line: str, *, is_properties: bool = False, is_ovpn: bool = False) -> str:
+    """Strip full-line AND inline `#` / `//` (and OpenVPN `;`) comments outside quoted strings and URLs (`://`)."""
     stripped = line.lstrip()
-    if stripped.startswith(("#", "//", "/*", "*")) or (is_properties and stripped.startswith("!")):
+    if (
+        stripped.startswith(("#", "//", "/*", "*"))
+        or (is_properties and stripped.startswith("!"))
+        or (is_ovpn and stripped.startswith(";"))
+    ):
         return ""
     in_single = False
     in_double = False
@@ -455,7 +459,7 @@ def _strip_line_comment(line: str, *, is_properties: bool = False) -> str:
         elif ch == '"' and not in_single:
             in_double = not in_double
         elif not in_single and not in_double:
-            if ch == "#":
+            if ch == "#" or (is_ovpn and ch == ";"):
                 return line[:i]
             if ch == "/" and i + 1 < n and line[i + 1] == "/":
                 # Preserve URLs like https://...
@@ -1542,7 +1546,7 @@ def _scan_c_style_lines(
 
 
 def iter_yaml_key_path_events(active_lines: Sequence[Tuple[int, str]]) -> List[Tuple[int, Tuple[str, ...], str, bool]]:
-    """Parse indentation-scoped YAML key paths (dotted keys, nested maps, inline `{k: v}` flow maps, and `- item` lists)."""
+    """Parse indentation-scoped YAML key paths (dotted keys, nested maps, recursive `{k: v}` flow maps, and `- item` lists)."""
     events: List[Tuple[int, Tuple[str, ...], str, bool]] = []
     stack: List[Tuple[int, Tuple[str, ...]]] = []
 
@@ -1551,6 +1555,77 @@ def iter_yaml_key_path_events(active_lines: Sequence[Tuple[int, str]]) -> List[T
         for _, segs in stack:
             out.extend(segs)
         return tuple(out)
+
+    def _split_top_level_commas(text: str) -> List[str]:
+        parts: List[str] = []
+        buf: List[str] = []
+        brace_d = 0
+        bracket_d = 0
+        in_s = False
+        in_d = False
+        esc = False
+        for ch in text:
+            if esc:
+                buf.append(ch)
+                esc = False
+                continue
+            if ch == "\\" and (in_s or in_d):
+                buf.append(ch)
+                esc = True
+                continue
+            if ch == "'" and not in_d:
+                in_s = not in_s
+            elif ch == '"' and not in_s:
+                in_d = not in_d
+            elif not in_s and not in_d:
+                if ch == "{":
+                    brace_d += 1
+                elif ch == "}":
+                    brace_d = max(0, brace_d - 1)
+                elif ch == "[":
+                    bracket_d += 1
+                elif ch == "]":
+                    bracket_d = max(0, bracket_d - 1)
+                elif ch == "," and brace_d == 0 and bracket_d == 0:
+                    parts.append("".join(buf))
+                    buf = []
+                    continue
+            buf.append(ch)
+        if buf:
+            parts.append("".join(buf))
+        return parts
+
+    def _emit_flow_map(lineno: int, base_path: Tuple[str, ...], raw_map: str, depth: int = 0) -> None:
+        if depth > 8:
+            return
+        inner = raw_map[1:-1].strip()
+        if not inner:
+            return
+        for pair in _split_top_level_commas(inner):
+            # Split on first unquoted `:`
+            in_s = False
+            in_d = False
+            colon_idx = -1
+            for idx, ch in enumerate(pair):
+                if ch == "'" and not in_d:
+                    in_s = not in_s
+                elif ch == '"' and not in_s:
+                    in_d = not in_d
+                elif ch == ":" and not in_s and not in_d:
+                    colon_idx = idx
+                    break
+            if colon_idx == -1:
+                continue
+            fk = pair[:colon_idx].strip()
+            fv = pair[colon_idx + 1 :].strip()
+            fk_segs = tuple(s.strip().strip("\"'").lower() for s in fk.split(".") if s.strip().strip("\"'"))
+            if not fk_segs:
+                continue
+            full_p = base_path + fk_segs
+            if fv.startswith("{") and fv.endswith("}"):
+                _emit_flow_map(lineno, full_p, fv, depth + 1)
+            else:
+                events.append((lineno, full_p, fv, False))
 
     for lineno, act in active_lines:
         stripped = act.strip()
@@ -1564,8 +1639,27 @@ def iter_yaml_key_path_events(active_lines: Sequence[Tuple[int, str]]) -> List[T
             ind = len(m_list.group(1).expandtabs(2))
             while stack and stack[-1][0] > ind:
                 stack.pop()
+            item_text = m_list.group(2).strip()
+            # Support YAML list-of-mappings (`- tls:\n    mode: DISABLE` and `- tls: {mode: DISABLE}`)
+            m_item_kv = _YAML_KEY_VAL_RE.match(item_text)
+            if m_item_kv:
+                raw_key = m_item_kv.group(3) if m_item_kv.group(3) is not None else m_item_kv.group(4)
+                key_segs = tuple(s.strip().lower() for s in raw_key.split(".") if s.strip())
+                val = m_item_kv.group(5).strip()
+                expanded = act.expandtabs(2)
+                dash_idx = expanded.find("-")
+                key_col = dash_idx + 1
+                while key_col < len(expanded) and expanded[key_col] == " ":
+                    key_col += 1
+                base_path = _cur_path() + key_segs
+                if not val:
+                    stack.append((key_col, key_segs))
+                elif val.startswith("{") and val.endswith("}"):
+                    _emit_flow_map(lineno, base_path, val)
+                else:
+                    events.append((lineno, base_path, val, False))
             if stack:
-                events.append((lineno, _cur_path(), m_list.group(2).strip(), True))
+                events.append((lineno, _cur_path(), item_text, True))
             continue
         m_kv = _YAML_KEY_VAL_RE.match(act)
         if not m_kv:
@@ -1581,17 +1675,93 @@ def iter_yaml_key_path_events(active_lines: Sequence[Tuple[int, str]]) -> List[T
             stack.append((ind, key_segs))
             continue
         if val.startswith("{") and val.endswith("}"):
-            inner = val[1:-1].strip()
-            for pair in inner.split(","):
-                if ":" in pair:
-                    fk, fv = pair.split(":", 1)
-                    fk_segs = tuple(s.strip().strip("\"'").lower() for s in fk.strip().split(".") if s.strip())
-                    if fk_segs:
-                        events.append((lineno, base_path + fk_segs, fv.strip(), False))
+            _emit_flow_map(lineno, base_path, val)
             continue
         events.append((lineno, base_path, val, False))
 
     return events
+
+
+def strip_hcl_comments_and_heredocs(raw_lines: Sequence[str]) -> List[Tuple[int, str, bool]]:
+    """Strip HCL `/* ... */`, `#`, and `//` comments outside quotes and heredocs.
+
+    Returns `(lineno, active_code, is_inside_heredoc_or_block_comment)` for every input line.
+    Heredoc bodies (`<<EOF` / `<<-EOF`) are never parsed for `/*` comments so globs/paths inside
+    heredocs cannot blind downstream Terraform auditing or dry-run diffing.
+    """
+    out: List[Tuple[int, str, bool]] = []
+    in_block = False
+    heredoc_delim: Optional[str] = None
+    heredoc_indent = False
+    _HEREDOC_START_RE = re.compile(r"<<(-?)([A-Za-z_][A-Za-z0-9_]*)\s*$")
+
+    for lineno, raw_l in enumerate(raw_lines, start=1):
+        line_no_eol = raw_l.rstrip("\r\n")
+        if heredoc_delim is not None:
+            candidate = line_no_eol.lstrip(" \t") if heredoc_indent else line_no_eol
+            if candidate == heredoc_delim:
+                heredoc_delim = None
+                heredoc_indent = False
+            out.append((lineno, "", True))
+            continue
+
+        started_in_block = in_block
+        out_chars: List[str] = []
+        i = 0
+        n = len(line_no_eol)
+        in_q = False
+        while i < n:
+            ch = line_no_eol[i]
+            if in_block:
+                if ch == "*" and i + 1 < n and line_no_eol[i + 1] == "/":
+                    in_block = False
+                    i += 2
+                else:
+                    i += 1
+                continue
+            if ch == "\\" and in_q and i + 1 < n:
+                out_chars.append(line_no_eol[i : i + 2])
+                i += 2
+                continue
+            if ch == '"':
+                in_q = not in_q
+                out_chars.append(ch)
+                i += 1
+                continue
+            if not in_q:
+                if ch == "/" and i + 1 < n and line_no_eol[i + 1] == "*":
+                    in_block = True
+                    i += 2
+                    continue
+                if ch == "#" or (ch == "/" and i + 1 < n and line_no_eol[i + 1] == "/" and (i == 0 or line_no_eol[i - 1] != ":")):
+                    break
+            out_chars.append(ch)
+            i += 1
+
+        active_code = "".join(out_chars).strip()
+        if not in_block and active_code:
+            hm = _HEREDOC_START_RE.search(active_code)
+            if hm:
+                heredoc_indent = hm.group(1) == "-"
+                heredoc_delim = hm.group(2)
+        out.append((lineno, active_code, started_in_block and not active_code))
+    return out
+
+
+def _split_yaml_documents(active_lines: Sequence[Tuple[int, str]]) -> List[List[Tuple[int, str]]]:
+    """Split active YAML lines into independent document slices at `---` / `...` boundaries."""
+    docs: List[List[Tuple[int, str]]] = []
+    cur: List[Tuple[int, str]] = []
+    for lineno, act in active_lines:
+        if act.strip() in ("---", "..."):
+            if cur:
+                docs.append(cur)
+                cur = []
+            continue
+        cur.append((lineno, act))
+    if cur:
+        docs.append(cur)
+    return docs
 
 
 def audit_config_directory(target_dir: Path, ignore_dirs: Optional[Sequence[str]] = None) -> Dict[str, object]:
@@ -1781,6 +1951,18 @@ def audit_config_directory(target_dir: Path, ignore_dirs: Optional[Sequence[str]
         _SSH_MAC_NEGATION_RE = re.compile(r"^\s*MACs(?:\s*=\s*|\s+)['\"]?-", re.IGNORECASE)
         yaml_deny_indent: Optional[int] = None
         in_json_deny_arr = False
+        is_ovpn_config_file = (
+            file_ext_l == ".ovpn"
+            or (
+                file_ext_l in {".conf", ".cfg"}
+                and bool(
+                    re.search(
+                        r"(?im)^\s*(?:--)?(?:tls-crypt|tls-crypt-v2|tls-auth|tls-version-min|data-ciphers|tls-server|tls-client)\b",
+                        text,
+                    )
+                )
+            )
+        )
 
         prev_line_ctx = ""
         for lineno, line in enumerate(all_lines, start=1):
@@ -1813,7 +1995,11 @@ def audit_config_directory(target_dir: Path, ignore_dirs: Optional[Sequence[str]
             if c_comment_stripped_lines is not None:
                 active = c_comment_stripped_lines[lineno - 1]
             else:
-                active = _strip_line_comment(line, is_properties=(path.suffix.lower() == ".properties"))
+                active = _strip_line_comment(
+                    line,
+                    is_properties=(path.suffix.lower() == ".properties"),
+                    is_ovpn=is_ovpn_config_file,
+                )
             sup = _extract_inline_suppression(line, active)
             if sup is not None:
                 inline_suppressions[(rel.as_posix(), lineno)] = sup
@@ -3038,6 +3224,901 @@ def audit_config_directory(target_dir: Path, ignore_dirs: Optional[Sequence[str]
                                 matched_token="elasticsearch-tls-legacy-protocol",
                             )
                         )
+
+            # Plan B Wave B3.2: WireGuard missing/zero/malformed PresharedKey (Noise_IKpsk2 HNDL PQ floor)
+            if ext_lower in {".conf", ".ini", ".cfg", ".txt"} and active_lines:
+                has_wg_peer = any(re.match(r"^\s*\[peer\]\s*$", a, re.IGNORECASE) for _, a in active_lines)
+                has_wg_pub = any(re.match(r"^\s*PublicKey\s*=\s*\S+", a, re.IGNORECASE) for _, a in active_lines)
+                has_wg_iface_or_peer_keys = any(
+                    re.match(r"^\s*\[interface\]\s*$", a, re.IGNORECASE)
+                    or re.match(r"^\s*(?:AllowedIPs|Endpoint|PersistentKeepalive)\s*=", a, re.IGNORECASE)
+                    for _, a in active_lines
+                )
+                has_wg_ctx = has_wg_peer and has_wg_pub and has_wg_iface_or_peer_keys
+                if has_wg_ctx:
+                    wg_in_peer = False
+                    wg_peer_start = 0
+                    wg_peer_has_pub = False
+                    wg_peer_has_valid_psk = False
+                    wg_peer_weak_psk_line = 0
+
+                    def _is_valid_wg_psk(val: str) -> bool:
+                        if not val:
+                            return False
+                        low = val.lower()
+                        if low in {"none", "null", "false", "0", "disabled", "off"}:
+                            return False
+                        # Accept explicit non-blank template / secret-manager placeholders (`<TOKEN>`, `${VAR}`, `{{VAR}}`, `$ENV`, `vault:...`)
+                        if (
+                            bool(re.fullmatch(r"<[^\s<>]+>", val))
+                            or bool(re.fullmatch(r"\$\{[^\s{}]+\}", val))
+                            or bool(re.fullmatch(r"\{\{\s*[^\s{}]+\s*\}\}", val))
+                            or bool(re.fullmatch(r"\$[A-Z_][A-Z0-9_]*", val))
+                            or bool(re.match(r"^(?:vault|kms|secretsmanager|sops|file):[^\s]+$", val, re.IGNORECASE))
+                        ):
+                            return True
+                        # Otherwise enforce exact WireGuard 32-byte non-constant Base64 key (44 chars ending in `=`)
+                        if len(val) != 44 or not val.endswith("="):
+                            return False
+                        try:
+                            raw_k = base64.b64decode(val.encode("ascii"), validate=True)
+                        except (ValueError, UnicodeEncodeError):
+                            return False
+                        return len(raw_k) == 32 and len(set(raw_k)) > 1
+
+                    def _flush_wg_peer() -> None:
+                        if wg_in_peer and wg_peer_has_pub and not wg_peer_has_valid_psk:
+                            loc_ln = wg_peer_weak_psk_line or wg_peer_start
+                            findings.append(
+                                AuditFinding(
+                                    rule_id="vpn-wireguard-missing-psk",
+                                    severity="HIGH",
+                                    standard="NSA PP-26-4956 / Plan B Wave B3.2 (WireGuard Noise_IKpsk2)",
+                                    location=f"{rel}:{loc_ln}",
+                                    summary="WireGuard [Peer] block omits, zeroes, or sets an invalid `PresharedKey` (standalone X25519 is exposed to HNDL).",
+                                    remediation="Add a valid 256-bit Base64 `PresharedKey` per peer and rotate continuously via `rosenpass_wireguard_hybrid.toml` or `wireguard_psk_rotator.sh` (`wireguard_hardened_psk.conf`).",
+                                    matched_token="wireguard-peer-missing-psk",
+                                )
+                            )
+
+                    for lineno, act in active_lines:
+                        sec_m = re.match(r"^\s*\[([^\]]+)\]\s*$", act)
+                        if sec_m:
+                            _flush_wg_peer()
+                            sec_name = sec_m.group(1).strip().lower()
+                            wg_in_peer = sec_name == "peer"
+                            wg_peer_start = lineno
+                            wg_peer_has_pub = False
+                            wg_peer_has_valid_psk = False
+                            wg_peer_weak_psk_line = 0
+                            continue
+                        if not wg_in_peer:
+                            continue
+                        if re.match(r"^\s*PublicKey\s*=\s*\S+", act, re.IGNORECASE):
+                            wg_peer_has_pub = True
+                        psk_m = re.match(r"^\s*PresharedKey\s*=\s*(.*)$", act, re.IGNORECASE)
+                        if psk_m:
+                            psk_val = psk_m.group(1).strip().strip("\"'").strip()
+                            # WireGuard uses last-wins semantics for duplicate PresharedKey lines!
+                            if _is_valid_wg_psk(psk_val):
+                                wg_peer_has_valid_psk = True
+                                wg_peer_weak_psk_line = 0
+                            else:
+                                wg_peer_has_valid_psk = False
+                                wg_peer_weak_psk_line = lineno
+                    _flush_wg_peer()
+
+            # Plan B Wave B3.2: OpenVPN 2.6+ weak cipher / legacy TLS / static DH / inline block / missing tls-crypt-v2 audit
+            if ext_lower in {".ovpn", ".conf", ".cfg", ".txt"} and active_lines:
+                ovpn_lines: List[Tuple[int, str]] = []
+                for lineno, act in active_lines:
+                    # Strip OpenVPN `;` comments outside quotes on local copy only
+                    in_s = False
+                    in_d = False
+                    cut = len(act)
+                    for idx, ch in enumerate(act):
+                        if ch == "'" and not in_d:
+                            in_s = not in_s
+                        elif ch == '"' and not in_s:
+                            in_d = not in_d
+                        elif ch == ";" and not in_s and not in_d:
+                            cut = idx
+                            break
+                    cleaned = act[:cut].strip()
+                    if cleaned:
+                        ovpn_lines.append((lineno, cleaned))
+
+                _OVPN_STRONG_DIRS = {
+                    "tls-crypt", "tls-crypt-v2", "tls-auth", "tls-version-min", "tls-version-max",
+                    "data-ciphers", "data-ciphers-fallback", "ncp-ciphers", "ncp-disable",
+                    "remote-cert-tls", "ecdh-curve", "tls-ciphersuites", "tls-cipher",
+                    "tls-server", "tls-client", "verify-client-cert", "client-cert-not-required",
+                }
+                _OVPN_INLINE_TAGS = {
+                    "tls-crypt", "tls-crypt-v2", "tls-auth", "dh", "ca", "cert", "key",
+                    "secret", "extra-certs", "crl-verify", "key-direction",
+                }
+                ovpn_parsed: List[Tuple[int, str, List[str]]] = []
+                ovpn_inline_hits: List[Tuple[int, str, bool]] = []
+                ovpn_strong_hit = False
+                ovpn_has_dev = False
+                ovpn_has_proto = False
+                in_inline_tag: Optional[str] = None
+                in_inline_open_ln = 0
+                in_inline_has_body = False
+                for lineno, cleaned in ovpn_lines:
+                    if in_inline_tag is not None:
+                        if cleaned.lower() == f"</{in_inline_tag}>":
+                            ovpn_inline_hits.append((in_inline_open_ln, in_inline_tag, in_inline_has_body))
+                            in_inline_tag = None
+                            in_inline_open_ln = 0
+                            in_inline_has_body = False
+                        elif cleaned.strip():
+                            in_inline_has_body = True
+                        continue
+                    m_open = re.fullmatch(r"<([A-Za-z0-9_-]+)>", cleaned)
+                    if m_open and m_open.group(1).lower() in _OVPN_INLINE_TAGS:
+                        tag_l = m_open.group(1).lower()
+                        in_inline_tag = tag_l
+                        in_inline_open_ln = lineno
+                        in_inline_has_body = False
+                        if tag_l in ("tls-crypt", "tls-crypt-v2", "tls-auth", "dh"):
+                            ovpn_strong_hit = True
+                        continue
+                    parts = cleaned.split()
+                    if not parts:
+                        continue
+                    d_name = parts[0].strip("\"'").lower()
+                    if d_name.startswith("--"):
+                        d_name = d_name[2:]
+                    args = [p.strip("\"'") for p in parts[1:]]
+                    ovpn_parsed.append((lineno, d_name, args))
+                    if d_name in _OVPN_STRONG_DIRS:
+                        ovpn_strong_hit = True
+                    elif d_name in ("dev", "dev-type") and args and args[0].lower().startswith(("tun", "tap")):
+                        ovpn_has_dev = True
+                    elif d_name == "proto" and args and args[0].lower().startswith(("udp", "tcp")):
+                        ovpn_has_proto = True
+
+                if ext_lower == ".ovpn" or ovpn_strong_hit or (ovpn_has_dev and ovpn_has_proto):
+                    ovpn_has_tls_crypt = False
+                    ovpn_tls_auth_line = 0
+                    ovpn_has_role = False
+                    ovpn_role_line = 0
+                    for iln, tag_l, has_body in ovpn_inline_hits:
+                        if tag_l in ("tls-crypt", "tls-crypt-v2"):
+                            if has_body:
+                                ovpn_has_tls_crypt = True
+                        elif tag_l == "tls-auth":
+                            ovpn_tls_auth_line = iln
+                        elif tag_l == "dh":
+                            findings.append(
+                                AuditFinding(
+                                    rule_id="vpn-openvpn-weak-crypto",
+                                    severity="HIGH",
+                                    standard="NSA PP-26-4956 Action 2 / Plan B Wave B3.2 (OpenVPN)",
+                                    location=f"{rel}:{iln}",
+                                    summary="OpenVPN embeds static FFDHE `<dh>` parameters instead of ephemeral ECDHE (`dh none`).",
+                                    remediation="Remove `<dh>` parameters and enforce `dh none` with `tls-groups secp384r1` (`openvpn_tls13_p384_tls_crypt_v2.conf`).",
+                                    matched_token="openvpn-static-dh-params",
+                                )
+                            )
+
+                    _OVPN_WEAK_DATA_RE = re.compile(r"(?:CBC|CFB|OFB|ECB|BF-|DES|RC2|RC4|CAST5|SEED|AES-128-|AES-192-)", re.IGNORECASE)
+                    for lineno, d_name, args in ovpn_parsed:
+                        arg0 = args[0] if args else ""
+                        arg0_low = arg0.lower()
+                        if d_name in ("tls-server", "tls-client", "server", "client"):
+                            ovpn_has_role = True
+                            if not ovpn_role_line:
+                                ovpn_role_line = lineno
+                        elif d_name in ("tls-crypt", "tls-crypt-v2") and arg0:
+                            ovpn_has_tls_crypt = True
+                        elif d_name == "tls-auth":
+                            ovpn_tls_auth_line = lineno
+                        elif d_name == "dh" and arg0 and arg0_low != "none":
+                            findings.append(
+                                AuditFinding(
+                                    rule_id="vpn-openvpn-weak-crypto",
+                                    severity="HIGH",
+                                    standard="NSA PP-26-4956 Action 2 / Plan B Wave B3.2 (OpenVPN)",
+                                    location=f"{rel}:{lineno}",
+                                    summary=f"OpenVPN configures static FFDHE DH parameters (`dh {arg0}`) instead of ephemeral ECDHE (`dh none`).",
+                                    remediation="Replace static DH parameters with `dh none` and `tls-groups secp384r1` (`openvpn_tls13_p384_tls_crypt_v2.conf`).",
+                                    matched_token="openvpn-static-dh-params",
+                                )
+                            )
+                        elif d_name == "cipher" and arg0:
+                            if arg0_low == "none":
+                                findings.append(
+                                    AuditFinding(
+                                        rule_id="vpn-openvpn-weak-crypto",
+                                        severity="CRITICAL",
+                                        standard="NSA PP-26-4956 Action 2 / Plan B Wave B3.2 (OpenVPN)",
+                                        location=f"{rel}:{lineno}",
+                                        summary="OpenVPN disables tunnel data-channel encryption (`cipher none`).",
+                                        remediation="Remove `cipher none` and enforce `data-ciphers AES-256-GCM:CHACHA20-POLY1305` (`openvpn_tls13_p384_tls_crypt_v2.conf`).",
+                                        matched_token="openvpn-cipher-none",
+                                    )
+                                )
+                            elif _OVPN_WEAK_DATA_RE.search(arg0):
+                                findings.append(
+                                    AuditFinding(
+                                        rule_id="vpn-openvpn-weak-crypto",
+                                        severity="HIGH",
+                                        standard="NSA PP-26-4956 Action 2 / Plan B Wave B3.2 (OpenVPN)",
+                                        location=f"{rel}:{lineno}",
+                                        summary=f"OpenVPN configures legacy/non-AEAD/sub-256-bit cipher (`cipher {arg0}`).",
+                                        remediation="Use `data-ciphers AES-256-GCM:CHACHA20-POLY1305` and `data-ciphers-fallback AES-256-GCM` (`openvpn_tls13_p384_tls_crypt_v2.conf`).",
+                                        matched_token="openvpn-weak-data-cipher",
+                                    )
+                                )
+                        elif d_name in ("data-ciphers", "ncp-ciphers", "data-ciphers-fallback") and arg0:
+                            ciphers = [c.strip() for c in arg0.split(":") if c.strip()]
+                            if any(c.lower() == "none" for c in ciphers):
+                                findings.append(
+                                    AuditFinding(
+                                        rule_id="vpn-openvpn-weak-crypto",
+                                        severity="CRITICAL",
+                                        standard="NSA PP-26-4956 Action 2 / Plan B Wave B3.2 (OpenVPN)",
+                                        location=f"{rel}:{lineno}",
+                                        summary=f"OpenVPN `{d_name}` permits unencrypted `none` cipher.",
+                                        remediation="Restrict `data-ciphers` strictly to `AES-256-GCM:CHACHA20-POLY1305` (`openvpn_tls13_p384_tls_crypt_v2.conf`).",
+                                        matched_token="openvpn-cipher-none",
+                                    )
+                                )
+                            elif any(_OVPN_WEAK_DATA_RE.search(c) for c in ciphers):
+                                findings.append(
+                                    AuditFinding(
+                                        rule_id="vpn-openvpn-weak-crypto",
+                                        severity="HIGH",
+                                        standard="NSA PP-26-4956 Action 2 / Plan B Wave B3.2 (OpenVPN)",
+                                        location=f"{rel}:{lineno}",
+                                        summary=f"OpenVPN `{d_name}` permits legacy non-AEAD or sub-256-bit cipher.",
+                                        remediation="Restrict `data-ciphers` strictly to `AES-256-GCM:CHACHA20-POLY1305` (`openvpn_tls13_p384_tls_crypt_v2.conf`).",
+                                        matched_token="openvpn-weak-data-cipher",
+                                    )
+                                )
+                        elif d_name in ("tls-version-min", "tls-version-max") and arg0:
+                            if arg0_low in {"1.0", "1.1", "1.2", "tlsv1", "tlsv1.0", "tlsv1.1", "tlsv1.2"}:
+                                findings.append(
+                                    AuditFinding(
+                                        rule_id="vpn-openvpn-weak-crypto",
+                                        severity="HIGH",
+                                        standard="NSA PP-26-4956 Action 2 / Plan B Wave B3.2 (OpenVPN)",
+                                        location=f"{rel}:{lineno}",
+                                        summary=f"OpenVPN control channel permits or caps at legacy TLS (`{d_name} {arg0}`).",
+                                        remediation="Pin `tls-version-min 1.3` (and remove any `tls-version-max <= 1.2`) with `tls-ciphersuites TLS_AES_256_GCM_SHA384:TLS_CHACHA20_POLY1305_SHA256` (`openvpn_tls13_p384_tls_crypt_v2.conf`).",
+                                        matched_token="openvpn-tls-version-legacy",
+                                    )
+                                )
+                        elif d_name == "tls-ciphersuites" and arg0:
+                            suites = [s.strip() for s in arg0.split(":") if s.strip()]
+                            if any(re.search(r"AES_128_|CCM_8|NULL", s, re.IGNORECASE) for s in suites):
+                                findings.append(
+                                    AuditFinding(
+                                        rule_id="vpn-openvpn-weak-crypto",
+                                        severity="HIGH",
+                                        standard="NSA PP-26-4956 Action 2 / Plan B Wave B3.2 (OpenVPN)",
+                                        location=f"{rel}:{lineno}",
+                                        summary=f"OpenVPN `tls-ciphersuites` allows 128-bit or weak TLS 1.3 suite (`{arg0}`).",
+                                        remediation="Restrict `tls-ciphersuites` strictly to `TLS_AES_256_GCM_SHA384:TLS_CHACHA20_POLY1305_SHA256` (`openvpn_tls13_p384_tls_crypt_v2.conf`).",
+                                        matched_token="openvpn-weak-tls-ciphersuite",
+                                    )
+                                )
+                        elif d_name == "tls-cipher" and arg0:
+                            suites = [s.strip() for s in arg0.split(":") if s.strip()]
+                            if any(
+                                re.search(
+                                    r"(?:CBC|SHA$|MD5|DES|RC4|NULL|EXPORT|AES-128|AES128|DHE-RSA|@SECLEVEL=[01]\b|^(?:ALL|DEFAULT|HIGH)(?:$|@))",
+                                    s,
+                                    re.IGNORECASE,
+                                )
+                                for s in suites
+                            ):
+                                findings.append(
+                                    AuditFinding(
+                                        rule_id="vpn-openvpn-weak-crypto",
+                                        severity="HIGH",
+                                        standard="NSA PP-26-4956 Action 2 / Plan B Wave B3.2 (OpenVPN)",
+                                        location=f"{rel}:{lineno}",
+                                        summary=f"OpenVPN legacy `tls-cipher` configures weak TLS 1.2 cipher suite (`{arg0}`).",
+                                        remediation="Remove legacy `tls-cipher` and enforce `tls-version-min 1.3` with `tls-ciphersuites TLS_AES_256_GCM_SHA384:TLS_CHACHA20_POLY1305_SHA256` (`openvpn_tls13_p384_tls_crypt_v2.conf`).",
+                                        matched_token="openvpn-weak-tls-ciphersuite",
+                                    )
+                                )
+                        elif d_name == "auth" and arg0:
+                            if arg0_low == "none":
+                                findings.append(
+                                    AuditFinding(
+                                        rule_id="vpn-openvpn-weak-crypto",
+                                        severity="CRITICAL",
+                                        standard="NSA PP-26-4956 Action 2 / Plan B Wave B3.2 (OpenVPN)",
+                                        location=f"{rel}:{lineno}",
+                                        summary="OpenVPN disables HMAC authentication (`auth none`).",
+                                        remediation="Enforce `auth SHA384` (or `SHA512`) alongside AEAD `AES-256-GCM` (`openvpn_tls13_p384_tls_crypt_v2.conf`).",
+                                        matched_token="openvpn-weak-auth-digest",
+                                    )
+                                )
+                            elif arg0_low in {"md5", "sha1", "sha", "sha224", "ripemd160"}:
+                                findings.append(
+                                    AuditFinding(
+                                        rule_id="vpn-openvpn-weak-crypto",
+                                        severity="HIGH",
+                                        standard="NSA PP-26-4956 Action 2 / Plan B Wave B3.2 (OpenVPN)",
+                                        location=f"{rel}:{lineno}",
+                                        summary=f"OpenVPN uses legacy HMAC digest (`auth {arg0}`).",
+                                        remediation="Upgrade to `auth SHA384` with `data-ciphers AES-256-GCM:CHACHA20-POLY1305` (`openvpn_tls13_p384_tls_crypt_v2.conf`).",
+                                        matched_token="openvpn-weak-auth-digest",
+                                    )
+                                )
+                        elif d_name in ("ecdh-curve", "tls-groups") and arg0:
+                            grp_tokens = [g.strip() for g in arg0.split(":") if g.strip()]
+                            if any(
+                                re.fullmatch(r"(?:prime256v1|secp256r1|p-256|secp224r1|secp192r1|prime192v1|x25519)", g, re.IGNORECASE)
+                                for g in grp_tokens
+                            ):
+                                findings.append(
+                                    AuditFinding(
+                                        rule_id="vpn-openvpn-weak-crypto",
+                                        severity="HIGH",
+                                        standard="NSA PP-26-4956 Action 2 / Plan B Wave B3.2 (OpenVPN)",
+                                        location=f"{rel}:{lineno}",
+                                        summary=f"OpenVPN `{d_name}` pins deprecated/standalone 256-bit ECDH curve (`{arg0}`).",
+                                        remediation="Upgrade to `tls-groups secp384r1` (or `X25519MLKEM768:secp384r1` on OpenSSL 3.5+) (`openvpn_tls13_p384_tls_crypt_v2.conf`).",
+                                        matched_token="openvpn-weak-ecdh-curve",
+                                    )
+                                )
+                        elif d_name == "ncp-disable":
+                            findings.append(
+                                AuditFinding(
+                                    rule_id="vpn-openvpn-weak-crypto",
+                                    severity="HIGH",
+                                    standard="NSA PP-26-4956 Action 2 / Plan B Wave B3.2 (OpenVPN)",
+                                    location=f"{rel}:{lineno}",
+                                    summary="OpenVPN disables AEAD cipher negotiation (`ncp-disable`).",
+                                    remediation="Remove `ncp-disable` and enforce `data-ciphers AES-256-GCM:CHACHA20-POLY1305` (`openvpn_tls13_p384_tls_crypt_v2.conf`).",
+                                    matched_token="openvpn-ncp-disabled",
+                                )
+                            )
+                        elif d_name == "client-cert-not-required" or (d_name == "verify-client-cert" and arg0_low in ("none", "optional")):
+                            findings.append(
+                                AuditFinding(
+                                    rule_id="vpn-openvpn-weak-crypto",
+                                    severity="CRITICAL",
+                                    standard="NSA PP-26-4956 / Plan B Wave B3.2 (OpenVPN mTLS)",
+                                    location=f"{rel}:{lineno}",
+                                    summary=f"OpenVPN disables mandatory client certificate verification (`{d_name} {arg0}`)." if arg0 else f"OpenVPN disables client certificate verification (`{d_name}`).",
+                                    remediation="Enforce `verify-client-cert require` and `remote-cert-tls client` with P-384 PKI (`openvpn_tls13_p384_tls_crypt_v2.conf`).",
+                                    matched_token="openvpn-client-cert-disabled",
+                                )
+                            )
+                    if ovpn_tls_auth_line and not ovpn_has_tls_crypt:
+                        findings.append(
+                            AuditFinding(
+                                rule_id="vpn-openvpn-weak-crypto",
+                                severity="HIGH",
+                                standard="NSA PP-26-4956 / Plan B Wave B3.2 (OpenVPN Control-Channel PQ Wrap)",
+                                location=f"{rel}:{ovpn_tls_auth_line}",
+                                summary="OpenVPN uses legacy `tls-auth` (HMAC-only) instead of 256-bit encrypting `tls-crypt-v2`.",
+                                remediation="Migrate `tls-auth` to `tls-crypt-v2` to add 256-bit symmetric control-channel encryption and HNDL/DoS defense (`openvpn_tls13_p384_tls_crypt_v2.conf`).",
+                                matched_token="openvpn-legacy-tls-auth",
+                            )
+                        )
+                    elif not ovpn_has_tls_crypt and ovpn_has_dev and ovpn_has_role:
+                        findings.append(
+                            AuditFinding(
+                                rule_id="vpn-openvpn-weak-crypto",
+                                severity="HIGH",
+                                standard="NSA PP-26-4956 / Plan B Wave B3.2 (OpenVPN Control-Channel PQ Wrap)",
+                                location=f"{rel}:{ovpn_role_line or (ovpn_parsed[0][0] if ovpn_parsed else 1)}",
+                                summary="OpenVPN config omits `tls-crypt` / `tls-crypt-v2` 256-bit pre-shared control-channel wrapping.",
+                                remediation="Enable `tls-crypt-v2` with per-client 256-bit wrapped keys for immediate symmetric quantum resistance on the control channel (`openvpn_tls13_p384_tls_crypt_v2.conf`).",
+                                matched_token="openvpn-missing-tls-crypt-v2",
+                            )
+                        )
+
+            # Plan B Wave B3.2: Istio / Cilium Service Mesh Strict mTLS & Transparent Cluster Encryption
+            if ext_lower in {".yml", ".yaml"} and active_lines:
+                _MESH_WEAK_CURVE_RE = re.compile(
+                    r"(?<![A-Za-z0-9_-])(?:P-256|prime256v1|secp256r1|X25519)(?![A-Za-z0-9_-])",
+                    re.IGNORECASE,
+                )
+                for doc_lines in _split_yaml_documents(active_lines):
+                    doc_events = iter_yaml_key_path_events(doc_lines)
+                    if not doc_events:
+                        continue
+                    doc_kind = ""
+                    doc_api = ""
+                    doc_meta_name = ""
+                    doc_has_mesh_tls = False
+                    doc_is_cilium = any("cilium" in a.lower() for _, a in doc_lines)
+                    for _ln, yp, yv, _ii in doc_events:
+                        yv_c = yv.strip().strip("\"'").strip().lower()
+                        if yp == ("kind",):
+                            doc_kind = yv_c
+                        elif yp == ("apiversion",):
+                            doc_api = yv_c
+                        elif yp == ("metadata", "name"):
+                            doc_meta_name = yv_c
+                        elif any(seg in ("meshconfig", "meshmtls", "meshtls", "tlsdefaults") for seg in yp):
+                            doc_has_mesh_tls = True
+                        elif yp[-2:] == ("encryption", "type") and yv_c in ("wireguard", "ipsec"):
+                            doc_is_cilium = True
+                        elif yp[-2:] in {("encryption", "nodeencryption"), ("strictmode", "enabled")} and "encryption" in yp:
+                            doc_is_cilium = True
+
+                    # HIGH-2: Parse embedded Istio `ConfigMap` (`data.mesh: |`) YAML block scalars with original line numbers
+                    if doc_kind == "configmap" and (
+                        doc_meta_name.startswith("istio")
+                        or any(yp == ("data", "mesh") for _, yp, _, _ in doc_events)
+                    ):
+                        idx_l = 0
+                        while idx_l < len(doc_lines):
+                            ln_m, act_m = doc_lines[idx_l]
+                            m_mesh = re.match(r"^([ \t]*)['\"]?mesh['\"]?\s*:\s*[|>][+-]?\s*$", act_m, re.IGNORECASE)
+                            if m_mesh:
+                                base_ind = len(m_mesh.group(1).expandtabs(2))
+                                block_raw: List[Tuple[int, str]] = []
+                                j_l = idx_l + 1
+                                while j_l < len(doc_lines):
+                                    ln_b, act_b = doc_lines[j_l]
+                                    b_exp = act_b.expandtabs(2)
+                                    b_ind = len(b_exp) - len(b_exp.lstrip(" "))
+                                    if b_ind <= base_ind:
+                                        break
+                                    block_raw.append((ln_b, b_exp))
+                                    j_l += 1
+                                if block_raw:
+                                    min_ind = min(len(b) - len(b.lstrip(" ")) for _, b in block_raw)
+                                    dedented = [(ln_b, b[min_ind:]) for ln_b, b in block_raw]
+                                    emb_events = iter_yaml_key_path_events(dedented)
+                                    if emb_events:
+                                        doc_events.extend(emb_events)
+                                        doc_has_mesh_tls = True
+                                idx_l = j_l
+                                continue
+                            idx_l += 1
+
+                    # Track Cilium ConfigMap data keys (`enable-wireguard`, `enable-ipsec`, `encrypt-node`, `enable-encryption-strict-mode`)
+                    cilium_cm_vals: Dict[str, Tuple[int, str]] = {}
+                    for lineno, ypath, yval, _is_item in doc_events:
+                        if doc_is_cilium and ypath and ypath[-1] in (
+                            "enable-wireguard", "enable-ipsec", "encrypt-node", "enable-encryption-strict-mode"
+                        ):
+                            cilium_cm_vals[ypath[-1]] = (lineno, yval.strip().strip("\"'").strip().lower())
+
+                    seen_mesh_locs: set = set()
+                    for lineno, ypath, yval, is_item in doc_events:
+                        yval_clean = yval.strip().strip("\"'").strip()
+                        yval_low = yval_clean.lower()
+
+                        if doc_kind == "peerauthentication":
+                            if (
+                                ypath == ("spec", "mtls", "mode")
+                                or (len(ypath) == 4 and ypath[:2] == ("spec", "portlevelmtls") and ypath[3] == "mode")
+                            ) and yval_low in ("permissive", "disable"):
+                                key_loc = (lineno, "istio-mtls-permissive-or-disabled")
+                                if key_loc not in seen_mesh_locs:
+                                    seen_mesh_locs.add(key_loc)
+                                    findings.append(
+                                        AuditFinding(
+                                            rule_id="mesh-mtls-permissive-or-weak",
+                                            severity="CRITICAL" if yval_low == "disable" else "HIGH",
+                                            standard="NSA PP-26-4956 / NIST SP 800-204A / Plan B Wave B3.2 (Istio)",
+                                            location=f"{rel}:{lineno}",
+                                            summary=f"Istio PeerAuthentication permits plaintext or permissive mTLS (`mode: {yval_clean}`).",
+                                            remediation="Enforce `spec.mtls.mode: STRICT` mesh-wide with TLS 1.3 + P-384 / ML-KEM hybrid (`istio_cilium_mesh_mtls_p384.yaml`).",
+                                            matched_token="istio-mtls-permissive-or-disabled",
+                                        )
+                                    )
+                        elif doc_kind == "destinationrule":
+                            if (
+                                (
+                                    (len(ypath) >= 3 and ypath[-3:] == ("trafficpolicy", "tls", "mode"))
+                                    or ("portlevelsettings" in ypath and len(ypath) >= 2 and ypath[-2:] == ("tls", "mode"))
+                                )
+                                and yval_low == "disable"
+                            ) or (
+                                is_item
+                                and ypath[-1:] == ("portlevelsettings",)
+                                and re.search(r"\btls\s*:\s*\{[^}]*\bmode\s*:\s*['\"]?disable['\"]?\b", yval, re.IGNORECASE)
+                            ):
+                                key_loc = (lineno, "istio-destination-tls-disabled")
+                                if key_loc not in seen_mesh_locs:
+                                    seen_mesh_locs.add(key_loc)
+                                    findings.append(
+                                        AuditFinding(
+                                            rule_id="mesh-mtls-permissive-or-weak",
+                                            severity="HIGH",
+                                            standard="NSA PP-26-4956 / NIST SP 800-204A / Plan B Wave B3.2 (Istio)",
+                                            location=f"{rel}:{lineno}",
+                                            summary="Istio DestinationRule disables upstream mTLS (`tls.mode: DISABLE`).",
+                                            remediation="Enforce `tls.mode: ISTIO_MUTUAL` (or `MUTUAL` with P-384 certificates) (`istio_cilium_mesh_mtls_p384.yaml`).",
+                                            matched_token="istio-destination-tls-disabled",
+                                        )
+                                    )
+
+                        if doc_kind in ("istiooperator", "meshconfig") or "istio.io" in doc_api or doc_has_mesh_tls:
+                            if len(ypath) >= 2 and ypath[-2] in ("meshtls", "meshmtls", "tlsdefaults") and ypath[-1] == "minprotocolversion":
+                                if yval_low in {"tlsv1_0", "tlsv1_1", "tlsv1_2", "tls_auto", "tlsv1.0", "tlsv1.1", "tlsv1.2"}:
+                                    key_loc = (lineno, "istio-mesh-tls-legacy-protocol")
+                                    if key_loc not in seen_mesh_locs:
+                                        seen_mesh_locs.add(key_loc)
+                                        findings.append(
+                                            AuditFinding(
+                                                rule_id="mesh-mtls-permissive-or-weak",
+                                                severity="HIGH",
+                                                standard="NSA PP-26-4956 Action 2 / Plan B Wave B3.2 (Istio MeshConfig)",
+                                                location=f"{rel}:{lineno}",
+                                                summary=f"Istio MeshConfig pins legacy mTLS minimum version (`minProtocolVersion: {yval_clean}`).",
+                                                remediation="Pin `minProtocolVersion: TLSV1_3` with `ecdhCurves: [\"X25519MLKEM768\", \"P-384\"]` (`istio_cilium_mesh_mtls_p384.yaml`).",
+                                                matched_token="istio-mesh-tls-legacy-protocol",
+                                            )
+                                        )
+                            elif len(ypath) >= 2 and ypath[-2] in ("meshtls", "meshmtls", "tlsdefaults") and ypath[-1] == "ecdhcurves":
+                                if _MESH_WEAK_CURVE_RE.search(yval):
+                                    key_loc = (lineno, "istio-mesh-weak-ecdh-curve")
+                                    if key_loc not in seen_mesh_locs:
+                                        seen_mesh_locs.add(key_loc)
+                                        findings.append(
+                                            AuditFinding(
+                                                rule_id="mesh-mtls-permissive-or-weak",
+                                                severity="HIGH",
+                                                standard="NSA PP-26-4956 Action 2 / Plan B Wave B3.2 (Istio MeshConfig)",
+                                                location=f"{rel}:{lineno}",
+                                                summary="Istio MeshConfig `ecdhCurves` permits deprecated P-256 or standalone X25519.",
+                                                remediation="Restrict `ecdhCurves` to `[\"X25519MLKEM768\", \"P-384\"]` (`istio_cilium_mesh_mtls_p384.yaml`).",
+                                                matched_token="istio-mesh-weak-ecdh-curve",
+                                            )
+                                        )
+
+                        if doc_is_cilium:
+                            if len(ypath) >= 2 and ypath[-2:] == ("encryption", "enabled") and yval_low == "false":
+                                findings.append(
+                                    AuditFinding(
+                                        rule_id="mesh-mtls-permissive-or-weak",
+                                        severity="HIGH",
+                                        standard="NSA PP-26-4956 / Plan B Wave B3.2 (Cilium Transparent Encryption)",
+                                        location=f"{rel}:{lineno}",
+                                        summary="Cilium transparent cluster encryption is disabled (`encryption.enabled: false`).",
+                                        remediation="Set `encryption.enabled: true`, `encryption.nodeEncryption: true`, and `encryption.strictMode.enabled: true` (`istio_cilium_mesh_mtls_p384.yaml`).",
+                                        matched_token="cilium-encryption-disabled",
+                                    )
+                                )
+                            elif len(ypath) >= 2 and ypath[-2:] == ("encryption", "type") and yval_low in ("none", "disabled", "off"):
+                                findings.append(
+                                    AuditFinding(
+                                        rule_id="mesh-mtls-permissive-or-weak",
+                                        severity="HIGH",
+                                        standard="NSA PP-26-4956 / Plan B Wave B3.2 (Cilium Transparent Encryption)",
+                                        location=f"{rel}:{lineno}",
+                                        summary=f"Cilium encryption type disables transport encryption (`encryption.type: {yval_clean}`).",
+                                        remediation="Configure `encryption.type: wireguard` or `ipsec` (AES-256-GCM) with strict mode enabled (`istio_cilium_mesh_mtls_p384.yaml`).",
+                                        matched_token="cilium-encryption-disabled",
+                                    )
+                                )
+                            elif len(ypath) >= 3 and ypath[-3:] == ("encryption", "strictmode", "enabled") and yval_low == "false":
+                                findings.append(
+                                    AuditFinding(
+                                        rule_id="mesh-mtls-permissive-or-weak",
+                                        severity="HIGH",
+                                        standard="NSA PP-26-4956 / Plan B Wave B3.2 (Cilium Transparent Encryption)",
+                                        location=f"{rel}:{lineno}",
+                                        summary="Cilium encryption strict mode is disabled (`encryption.strictMode.enabled: false`), permitting unencrypted egress fallback.",
+                                        remediation="Set `encryption.strictMode.enabled: true` to fail closed on unencrypted pod-to-pod traffic (`istio_cilium_mesh_mtls_p384.yaml`).",
+                                        matched_token="cilium-strictmode-disabled",
+                                    )
+                                )
+                            elif len(ypath) >= 2 and ypath[-2:] == ("encryption", "nodeencryption") and yval_low == "false":
+                                findings.append(
+                                    AuditFinding(
+                                        rule_id="mesh-mtls-permissive-or-weak",
+                                        severity="HIGH",
+                                        standard="NSA PP-26-4956 / Plan B Wave B3.2 (Cilium Transparent Encryption)",
+                                        location=f"{rel}:{lineno}",
+                                        summary="Cilium node-to-node transparent encryption is disabled (`encryption.nodeEncryption: false`).",
+                                        remediation="Enable `encryption.nodeEncryption: true` alongside `encryption.strictMode.enabled: true` (`istio_cilium_mesh_mtls_p384.yaml`).",
+                                        matched_token="cilium-node-encryption-disabled",
+                                    )
+                                )
+
+                    # HIGH-2: Evaluate Cilium ConfigMap (`cilium-config`) data keys without false-flagging mutually exclusive WireGuard vs IPsec
+                    if cilium_cm_vals:
+                        wg_cm = cilium_cm_vals.get("enable-wireguard")
+                        ipsec_cm = cilium_cm_vals.get("enable-ipsec")
+                        any_enc_enabled = (wg_cm is not None and wg_cm[1] == "true") or (ipsec_cm is not None and ipsec_cm[1] == "true")
+                        if not any_enc_enabled:
+                            for enc_k, enc_pair in (("enable-wireguard", wg_cm), ("enable-ipsec", ipsec_cm)):
+                                if enc_pair is not None and enc_pair[1] == "false":
+                                    findings.append(
+                                        AuditFinding(
+                                            rule_id="mesh-mtls-permissive-or-weak",
+                                            severity="HIGH",
+                                            standard="NSA PP-26-4956 / Plan B Wave B3.2 (Cilium ConfigMap)",
+                                            location=f"{rel}:{enc_pair[0]}",
+                                            summary=f"Cilium ConfigMap disables transparent cluster encryption (`{enc_k}: \"false\"`) without an active alternative.",
+                                            remediation="Enable `enable-wireguard: \"true\"` (or `enable-ipsec: \"true\"`), `encrypt-node: \"true\"`, and `enable-encryption-strict-mode: \"true\"` (`istio_cilium_mesh_mtls_p384.yaml`).",
+                                            matched_token="cilium-encryption-disabled",
+                                        )
+                                    )
+                        if "encrypt-node" in cilium_cm_vals and cilium_cm_vals["encrypt-node"][1] == "false":
+                            findings.append(
+                                AuditFinding(
+                                    rule_id="mesh-mtls-permissive-or-weak",
+                                    severity="HIGH",
+                                    standard="NSA PP-26-4956 / Plan B Wave B3.2 (Cilium ConfigMap)",
+                                    location=f"{rel}:{cilium_cm_vals['encrypt-node'][0]}",
+                                    summary="Cilium ConfigMap disables node-to-node encryption (`encrypt-node: \"false\"`).",
+                                    remediation="Enable `encrypt-node: \"true\"` and `enable-encryption-strict-mode: \"true\"` (`istio_cilium_mesh_mtls_p384.yaml`).",
+                                    matched_token="cilium-node-encryption-disabled",
+                                )
+                            )
+                        if "enable-encryption-strict-mode" in cilium_cm_vals and cilium_cm_vals["enable-encryption-strict-mode"][1] == "false":
+                            findings.append(
+                                AuditFinding(
+                                    rule_id="mesh-mtls-permissive-or-weak",
+                                    severity="HIGH",
+                                    standard="NSA PP-26-4956 / Plan B Wave B3.2 (Cilium ConfigMap)",
+                                    location=f"{rel}:{cilium_cm_vals['enable-encryption-strict-mode'][0]}",
+                                    summary="Cilium ConfigMap disables encryption strict mode (`enable-encryption-strict-mode: \"false\"`).",
+                                    remediation="Enable `enable-encryption-strict-mode: \"true\"` to drop unencrypted pod-to-pod traffic (`istio_cilium_mesh_mtls_p384.yaml`).",
+                                    matched_token="cilium-strictmode-disabled",
+                                )
+                            )
+
+            # Plan B Wave B3.2: Cloud Site-to-Site VPN Terraform / HCL (AWS / GCP / Azure)
+            if ext_lower in {".tf", ".hcl"} and all_lines:
+                hcl_active = [
+                    (ln_h, code_h)
+                    for ln_h, code_h, _in_hd in strip_hcl_comments_and_heredocs(all_lines)
+                    if code_h
+                ]
+                hcl_joined = "\n".join(a for _, a in hcl_active)
+                has_cloud_vpn = bool(
+                    re.search(
+                        r"\b(?:aws_vpn_connection|azurerm_virtual_network_gateway_connection|google_compute_vpn_tunnel)\b",
+                        hcl_joined,
+                    )
+                )
+                if has_cloud_vpn:
+                    # Collect single-line and multiline `key = [...]` / `key = val` assignments AND track `aws_vpn_connection` blocks
+                    hcl_assigns: List[Tuple[int, str, str]] = []
+                    aws_vpn_blocks: List[Tuple[int, str, set]] = []
+                    cur_aws_start = 0
+                    cur_aws_name = ""
+                    cur_aws_depth = 0
+                    cur_aws_keys: set = set()
+                    pending_key: Optional[str] = None
+                    pending_ln = 0
+                    pending_buf: List[str] = []
+                    pending_aws_top = False
+                    bracket_depth = 0
+
+                    def _count_unquoted_braces(s: str) -> Tuple[int, int]:
+                        op = 0
+                        cl = 0
+                        in_q = False
+                        esc = False
+                        for ch in s:
+                            if esc:
+                                esc = False
+                                continue
+                            if ch == "\\" and in_q:
+                                esc = True
+                                continue
+                            if ch == '"':
+                                in_q = not in_q
+                                continue
+                            if not in_q:
+                                if ch == "{":
+                                    op += 1
+                                elif ch == "}":
+                                    cl += 1
+                        return op, cl
+
+                    for lineno, hline in hcl_active:
+                        m_aws_res = re.match(r'^resource\s+"aws_vpn_connection"\s+"([^"]+)"\s*\{', hline)
+                        if m_aws_res and cur_aws_depth == 0:
+                            cur_aws_start = lineno
+                            cur_aws_name = m_aws_res.group(1)
+                            op_b, cl_b = _count_unquoted_braces(hline)
+                            cur_aws_depth = op_b - cl_b
+                            cur_aws_keys = set()
+                            if cur_aws_depth <= 0:
+                                aws_vpn_blocks.append((cur_aws_start, cur_aws_name, cur_aws_keys))
+                                cur_aws_depth = 0
+                        elif cur_aws_depth > 0:
+                            op_b, cl_b = _count_unquoted_braces(hline)
+                            cur_aws_depth += op_b - cl_b
+
+                        if pending_key is not None:
+                            pending_buf.append(hline)
+                            bracket_depth += hline.count("[") - hline.count("]")
+                            if bracket_depth <= 0:
+                                joined_rhs = " ".join(pending_buf)
+                                hcl_assigns.append((pending_ln, pending_key, joined_rhs))
+                                if pending_aws_top and not re.fullmatch(r"\[\s*\]", joined_rhs.strip()):
+                                    cur_aws_keys.add(pending_key)
+                                pending_key = None
+                                pending_buf = []
+                                pending_aws_top = False
+                                bracket_depth = 0
+                        else:
+                            am = re.match(r"^([A-Za-z0-9_]+)\s*=\s*(.+)$", hline)
+                            if am:
+                                k_name = am.group(1).lower()
+                                rhs = am.group(2).strip()
+                                rhs_clean = rhs.strip().lower()
+                                if "[" in rhs and rhs.count("[") > rhs.count("]"):
+                                    pending_key = k_name
+                                    pending_ln = lineno
+                                    pending_buf = [rhs]
+                                    pending_aws_top = (cur_aws_depth == 1)
+                                    bracket_depth = rhs.count("[") - rhs.count("]")
+                                else:
+                                    if (
+                                        cur_aws_depth == 1
+                                        and not re.fullmatch(r"\[\s*\]", rhs)
+                                        and rhs_clean not in {"null", '""', "''"}
+                                    ):
+                                        cur_aws_keys.add(k_name)
+                                    hcl_assigns.append((lineno, k_name, rhs))
+
+                        if cur_aws_start and cur_aws_depth <= 0 and not m_aws_res:
+                            aws_vpn_blocks.append((cur_aws_start, cur_aws_name, cur_aws_keys))
+                            cur_aws_start = 0
+                            cur_aws_name = ""
+                            cur_aws_depth = 0
+                            cur_aws_keys = set()
+                    if pending_key is not None:
+                        hcl_assigns.append((pending_ln, pending_key, " ".join(pending_buf)))
+                    if cur_aws_start and cur_aws_depth > 0:
+                        aws_vpn_blocks.append((cur_aws_start, cur_aws_name, cur_aws_keys))
+
+                    # HIGH-1: AWS `aws_vpn_connection` silently defaults omitted tunnel options to IKEv1 + DH Group 2 + AES128 + SHA1!
+                    for blk_ln, blk_name, blk_keys in aws_vpn_blocks:
+                        for t_prefix in ("tunnel1", "tunnel2"):
+                            req_keys = (
+                                f"{t_prefix}_ike_versions",
+                                f"{t_prefix}_phase1_dh_group_numbers",
+                                f"{t_prefix}_phase2_dh_group_numbers",
+                                f"{t_prefix}_phase1_encryption_algorithms",
+                                f"{t_prefix}_phase2_encryption_algorithms",
+                                f"{t_prefix}_phase1_integrity_algorithms",
+                                f"{t_prefix}_phase2_integrity_algorithms",
+                            )
+                            missing = [k for k in req_keys if k not in blk_keys]
+                            if missing:
+                                findings.append(
+                                    AuditFinding(
+                                        rule_id="cloud-vpn-weak-ike",
+                                        severity="HIGH",
+                                        standard="NSA PP-26-4956 Action 2 / Plan B Wave B3.2 (AWS Site-to-Site VPN Defaults)",
+                                        location=f"{rel}:{blk_ln}",
+                                        summary=f"AWS Site-to-Site VPN `{blk_name}` omits {t_prefix} hardening options ({', '.join(missing[:3])}{'...' if len(missing) > 3 else ''}), inheriting AWS legacy defaults (IKEv1/DH2/AES128/SHA1).",
+                                        remediation="Explicitly pin both `tunnel1_*` and `tunnel2_*` to `[\"ikev2\"]`, DH `[20, 21]`, `[\"AES256-GCM-16\"]`, and `[\"SHA2-384\", \"SHA2-512\"]` (`aws_site_to_site_vpn_ikev2_p384.tf`).",
+                                        matched_token="aws-vpn-default-weak-tunnel-options",
+                                    )
+                                )
+
+                    for lineno, k_name, rhs in hcl_assigns:
+                        if re.fullmatch(r"tunnel[12]_ike_versions", k_name):
+                            if re.search(r"['\"]ikev1['\"]", rhs, re.IGNORECASE):
+                                findings.append(
+                                    AuditFinding(
+                                        rule_id="cloud-vpn-weak-ike",
+                                        severity="HIGH",
+                                        standard="NSA PP-26-4956 Action 2 / Plan B Wave B3.2 (AWS Site-to-Site VPN)",
+                                        location=f"{rel}:{lineno}",
+                                        summary=f"AWS Site-to-Site VPN `{k_name}` permits deprecated IKEv1.",
+                                        remediation="Restrict `tunnel1_ike_versions` and `tunnel2_ike_versions` strictly to `[\"ikev2\"]` (`aws_site_to_site_vpn_ikev2_p384.tf`).",
+                                        matched_token="aws-vpn-ikev1-enabled",
+                                    )
+                                )
+                        elif re.fullmatch(r"tunnel[12]_phase[12]_dh_group_numbers", k_name):
+                            nums = {int(n) for n in re.findall(r"\b\d+\b", rhs)}
+                            crit_nums = sorted(nums & {1, 2, 5, 22, 23, 24})
+                            high_nums = sorted(nums & {14, 15, 19})
+                            if crit_nums or high_nums:
+                                bad_nums = crit_nums or high_nums
+                                findings.append(
+                                    AuditFinding(
+                                        rule_id="cloud-vpn-weak-ike",
+                                        severity="CRITICAL" if crit_nums else "HIGH",
+                                        standard="NSA PP-26-4956 Action 2 / Plan B Wave B3.2 (AWS Site-to-Site VPN)",
+                                        location=f"{rel}:{lineno}",
+                                        summary=f"AWS Site-to-Site VPN `{k_name}` allows weak/deprecated DH groups {bad_nums}.",
+                                        remediation="Pin DH groups strictly to `[20, 21]` (ECP-384 / ECP-521) or `[16, 17, 18]` (MODP >= 4096) (`aws_site_to_site_vpn_ikev2_p384.tf`).",
+                                        matched_token="aws-vpn-weak-dh-group",
+                                    )
+                                )
+                        elif re.fullmatch(r"tunnel[12]_phase[12]_encryption_algorithms", k_name):
+                            algs = [m.group(1) for m in re.finditer(r"['\"]([^'\"]+)['\"]", rhs)]
+                            weak_algs = [a for a in algs if re.fullmatch(r"(?:DES|3DES|AES128|AES256|AES128-GCM-16)", a, re.IGNORECASE)]
+                            if weak_algs:
+                                findings.append(
+                                    AuditFinding(
+                                        rule_id="cloud-vpn-weak-ike",
+                                        severity="HIGH",
+                                        standard="NSA PP-26-4956 Action 2 / Plan B Wave B3.2 (AWS Site-to-Site VPN)",
+                                        location=f"{rel}:{lineno}",
+                                        summary=f"AWS Site-to-Site VPN `{k_name}` allows CBC or 128-bit encryption {weak_algs}.",
+                                        remediation="Pin encryption algorithms strictly to `[\"AES256-GCM-16\"]` (`aws_site_to_site_vpn_ikev2_p384.tf`).",
+                                        matched_token="aws-vpn-weak-encryption",
+                                    )
+                                )
+                        elif re.fullmatch(r"tunnel[12]_phase[12]_integrity_algorithms", k_name):
+                            algs = [m.group(1) for m in re.finditer(r"['\"]([^'\"]+)['\"]", rhs)]
+                            weak_int = [a for a in algs if re.fullmatch(r"(?:MD5|SHA1)", a, re.IGNORECASE)]
+                            if weak_int:
+                                findings.append(
+                                    AuditFinding(
+                                        rule_id="cloud-vpn-weak-ike",
+                                        severity="HIGH",
+                                        standard="NSA PP-26-4956 Action 2 / Plan B Wave B3.2 (AWS Site-to-Site VPN)",
+                                        location=f"{rel}:{lineno}",
+                                        summary=f"AWS Site-to-Site VPN `{k_name}` allows legacy integrity digest {weak_int}.",
+                                        remediation="Pin integrity algorithms to `[\"SHA2-384\", \"SHA2-512\"]` (`aws_site_to_site_vpn_ikev2_p384.tf`).",
+                                        matched_token="aws-vpn-weak-integrity",
+                                    )
+                                )
+                        elif k_name == "ike_version" and re.fullmatch(r"1", rhs.strip("\"'")):
+                            findings.append(
+                                AuditFinding(
+                                    rule_id="cloud-vpn-weak-ike",
+                                    severity="HIGH",
+                                    standard="NSA PP-26-4956 Action 2 / Plan B Wave B3.2 (GCP Cloud VPN)",
+                                    location=f"{rel}:{lineno}",
+                                    summary="GCP Cloud VPN tunnel configures deprecated `ike_version = 1`.",
+                                    remediation="Upgrade to `ike_version = 2` with ECP-384/AES-256-GCM peer policy (`aws_site_to_site_vpn_ikev2_p384.tf`).",
+                                    matched_token="gcp-vpn-ikev1-enabled",
+                                )
+                            )
+                        elif k_name == "connection_protocol" and re.search(r"['\"]ikev1['\"]", rhs, re.IGNORECASE):
+                            findings.append(
+                                AuditFinding(
+                                    rule_id="cloud-vpn-weak-ike",
+                                    severity="HIGH",
+                                    standard="NSA PP-26-4956 Action 2 / Plan B Wave B3.2 (Azure VPN Gateway)",
+                                    location=f"{rel}:{lineno}",
+                                    summary="Azure VPN Gateway connection configures deprecated `connection_protocol = \"IKEv1\"`.",
+                                    remediation="Upgrade to `connection_protocol = \"IKEv2\"` with ECP384 + GCMAES256 `ipsec_policy`.",
+                                    matched_token="azure-vpn-ikev1-enabled",
+                                )
+                            )
+                        elif (
+                            (k_name == "dh_group" and re.search(r"['\"]DHGroup24['\"]", rhs, re.IGNORECASE))
+                            or (k_name == "pfs_group" and re.search(r"['\"]PFS24['\"]", rhs, re.IGNORECASE))
+                        ):
+                            findings.append(
+                                AuditFinding(
+                                    rule_id="cloud-vpn-weak-ike",
+                                    severity="CRITICAL",
+                                    standard="NSA PP-26-4956 Action 2 (RFC 5114 Group 24 Forbidden) / Plan B Wave B3.2 (Azure VPN Gateway)",
+                                    location=f"{rel}:{lineno}",
+                                    summary=f"Azure VPN Gateway `ipsec_policy` configures NSA-forbidden RFC 5114 Group 24 (`{k_name} = {rhs}`).",
+                                    remediation="Remove `DHGroup24`/`PFS24` immediately; use `dh_group = \"ECP384\"` and `pfs_group = \"ECP384\"`.",
+                                    matched_token="azure-vpn-weak-ipsec-policy",
+                                )
+                            )
+                        elif (
+                            (k_name == "dh_group" and re.search(r"['\"](?:DHGroup1|DHGroup2|DHGroup14|DHGroup2048|ECP256|None)['\"]", rhs, re.IGNORECASE))
+                            or (k_name == "pfs_group" and re.search(r"['\"](?:PFS1|PFS2|PFS14|PFS2048|PFSMM|ECP256|None)['\"]", rhs, re.IGNORECASE))
+                            or (k_name in ("ike_encryption", "ipsec_encryption") and re.search(r"['\"](?:DES|DES3|AES128|AES192|GCMAES128|GCMAES192|None)['\"]", rhs, re.IGNORECASE))
+                            or (k_name in ("ike_integrity", "ipsec_integrity") and re.search(r"['\"](?:MD5|SHA1|GCMAES128|GCMAES192)['\"]", rhs, re.IGNORECASE))
+                        ):
+                            findings.append(
+                                AuditFinding(
+                                    rule_id="cloud-vpn-weak-ike",
+                                    severity="HIGH",
+                                    standard="NSA PP-26-4956 Action 2 / Plan B Wave B3.2 (Azure VPN Gateway)",
+                                    location=f"{rel}:{lineno}",
+                                    summary=f"Azure VPN Gateway `ipsec_policy` sets weak `{k_name} = {rhs}`.",
+                                    remediation="Use `dh_group = \"ECP384\"`, `pfs_group = \"ECP384\"`, `ike_encryption = \"AES256\"`, `ike_integrity = \"SHA384\"`, `ipsec_encryption = \"GCMAES256\"`, `ipsec_integrity = \"GCMAES256\"`.",
+                                    matched_token="azure-vpn-weak-ipsec-policy",
+                                )
+                            )
 
     # REX-002: Apply audited `.cryptoshieldignore` & inline suppressions (NEVER suppressing secret/key-leak rules!)
     active_findings: List[AuditFinding] = []

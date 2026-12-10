@@ -280,6 +280,7 @@ def build_wave_report_html(
     planb6 = local_b.get("plan_b_wave_b6_cbom_siem_governance")
     planb12 = local_b.get("plan_b_wave_b1_2_enterprise_runtimes_audit")
     planb22 = local_b.get("plan_b_wave_b2_2_zk_ecosystem_audit")
+    planb32 = local_b.get("plan_b_wave_b3_2_vpn_mesh_audit")
     rust_t = local_b.get("rust_runux_crypto_fw_tests", {})
 
     b2_bench_row = ""
@@ -391,6 +392,17 @@ def build_wave_report_html(
             f"      <td>{_esc(planb22.get('p95_ms', 0))} ms</td>\n"
             f"      <td>{_esc(planb22.get('p99_ms', 0))} ms</td>\n"
             f"      <td>{_esc(planb22.get('finding_count', 0))} findings across {_esc(planb22.get('files_scanned', 0))} files ({_esc(planb22.get('readiness', 'N/A'))})</td>\n"
+            "    </tr>\n"
+        )
+    if isinstance(planb32, dict):
+        b2_bench_row += (
+            "    <tr>\n"
+            "      <td><strong>Plan B B3.2 VPN/Mesh/Cloud-VPN Audit</strong></td>\n"
+            "      <td>WireGuard PSK + OpenVPN 2.6 + Istio/Cilium mTLS + AWS/GCP/Azure VPN IaC</td>\n"
+            f"      <td>{_esc(planb32.get('p50_ms', 0))} ms</td>\n"
+            f"      <td>{_esc(planb32.get('p95_ms', 0))} ms</td>\n"
+            f"      <td>{_esc(planb32.get('p99_ms', 0))} ms</td>\n"
+            f"      <td>{_esc(planb32.get('total_findings', 0))} findings, {_esc(planb32.get('dry_run_patch_diffs_count', 0))} dry-run diffs</td>\n"
             "    </tr>\n"
         )
 

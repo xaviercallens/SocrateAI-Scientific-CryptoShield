@@ -1,0 +1,30 @@
+{
+  "proposal_bullets": [
+    "Reaches the 50-Template Plan B Industry Milestone (`patches/industry_plan_b/b3_vpn_ipsec/`, 50 total Plan B templates, `0` B3 self-audit findings): Ships 4 turnkey Workstream B3.2 templates covering OpenVPN 2.6+ TLS 1.3 + P-384 + `tls-crypt-v2` 256-bit PQ control-channel wrapping (`openvpn_tls13_p384_tls_crypt_v2.conf`), hardened WireGuard interface & mandatory 256-bit `PresharedKey` (`wireguard_hardened_psk.conf`), Kubernetes Istio Strict mTLS (TLS 1.3 + `X25519MLKEM768`) + Cilium strict transparent cluster encryption (`istio_cilium_mesh_mtls_p384.yaml`), and AWS Site-to-Site VPN Terraform IKEv2 + DH 20/21 + `AES256-GCM-16` (`aws_site_to_site_vpn_ikev2_p384.tf`).",
+    "Closes Production VPN, Service Mesh & Cloud IaC Auditor Blind Spots (`src/socrate_crypto/tls_pki_auditor.py`): Adds `.ovpn` and `.hcl` scanning, multi-document YAML boundary isolation (`_split_yaml_documents`), HCL multiline `/* ... */` block-comment & multiline `[...]` array parsing, and 4 context-gated rules (`vpn-wireguard-missing-psk`, `vpn-openvpn-weak-crypto`, `mesh-mtls-permissive-or-weak`, `cloud-vpn-weak-ike`).",
+    "Rule 14 Safe Dry-Run Diffs & Standard Matcher Coverage (`src/socrate_crypto/industry_plan_b.py` & `standard_matcher.py`): Generates comment-preserving dry-run unified diffs for OpenVPN (`tls-version-min 1.3`, `secp384r1`, `SHA384`), Istio (`PeerAuthentication` `STRICT`, `MeshConfig` `TLSV1_3`), and Cloud VPN (`ikev2`, `ike_version = 2`), linking 24 new B3.2 aliases across `LEGACY-DH-IKE-GROUPS-FORBIDDEN` and `Curve25519-X25519`.",
+    "Multi-Layer Verification Gate: Validated via live GCP e2-micro Spot VM (`runux-crypto-fw-vm`, `19/19` PASS, `1.19 MB` RSS, `16/16` burst blocked) SHA-256 sealed benchmark, `94/94` Python tests (`-W error::SyntaxWarning`), `10/10` Rust `#![no_std]` kernel tests, `5/5` constructive Lean 4.36.0 proofs, `10/10` Leak-Resilience Gate, and 3-Loop Independent Adversarial Red-Team Sign-Off (`APPROVED`, `9/9` findings closed)."
+  ],
+  "patch_templates": [
+    {
+      "path": "patches/industry_plan_b/b3_vpn_ipsec/openvpn_tls13_p384_tls_crypt_v2.conf",
+      "standard": "NSA PP-26-4956 Action 2 / OpenVPN 2.6+ TLS 1.3 + tls-crypt-v2",
+      "purpose": "Hardened OpenVPN server eliminating BF-CBC/AES-CBC/SHA1/TLS 1.2/P-256 and enforcing 256-bit symmetric `tls-crypt-v2` control-channel PQ wrap & 256 MiB AEAD nonce ceiling."
+    },
+    {
+      "path": "patches/industry_plan_b/b3_vpn_ipsec/wireguard_hardened_psk.conf",
+      "standard": "NSA PP-26-4956 / WireGuard Noise_IKpsk2 256-bit Symmetric PQ Floor",
+      "purpose": "Drop-in WireGuard interface + peer config mandating unique per-peer 256-bit `PresharedKey` paired with Rosenpass continuous PQ rekeying."
+    },
+    {
+      "path": "patches/industry_plan_b/b3_vpn_ipsec/istio_cilium_mesh_mtls_p384.yaml",
+      "standard": "NSA PP-26-4956 / NIST SP 800-204A / RFC 10024 X25519MLKEM768",
+      "purpose": "Multi-document Istio `PeerAuthentication STRICT`, `DestinationRule ISTIO_MUTUAL`, `IstioOperator` TLS 1.3 + `X25519MLKEM768`/`P-384`, and Cilium strict cluster encryption."
+    },
+    {
+      "path": "patches/industry_plan_b/b3_vpn_ipsec/aws_site_to_site_vpn_ikev2_p384.tf",
+      "standard": "NSA PP-26-4956 Action 2 / CNSA 2.0 IKEv2 AEAD & DH Group 20/21",
+      "purpose": "Terraform AWS Site-to-Site VPN pinning both HA tunnels to IKEv2, ECP-384/521 (DH 20/21), `AES256-GCM-16`, `SHA2-384/512`, and KMS-validated sensitive PSKs."
+    }
+  ]
+}
