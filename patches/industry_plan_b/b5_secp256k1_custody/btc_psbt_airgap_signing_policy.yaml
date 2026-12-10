@@ -1,0 +1,26 @@
+# Plan B [P1.3 / Wave B5.3] — Institutional Bitcoin BIP-174 / BIP-370 (PSBT v2) Air-Gapped Signing Policy
+# Epistemic basis:
+#   - PEER_REVIEWED: Google QAI / Stanford / EF arXiv:2603.28846 (<500k physical qubits for exposed secp256k1 pubkeys)
+#   - OFFICIAL_POLICY: BIP-174 / BIP-370 PSBT v2, BIP-360 P2MR tracking, FIPS 186-5 Hedged ECDSA
+apiVersion: custody.socrateai.org/v1
+kind: BitcoinPsbtSigningPolicy
+metadata:
+  name: institutional-btc-psbt-v2-airgap-policy
+spec:
+  psbt_version_min: 2
+  require_full_utxo_verification: true
+  require_bip32_derivation_origin: true
+  require_change_output_verification: true
+  allowed_sighash_types:
+    - SIGHASH_ALL
+  max_fee_rate_sat_vb: 250
+  max_fee_share_pct: 5.0
+  max_fee_sats: 1000000
+  forbid_p2tr_and_p2pk_outputs: true
+  allowed_cold_output_scripts:
+    - P2WSH
+    - P2WPKH
+    - P2MR
+  forbid_address_reuse: true
+  require_zero_private_key_export: true
+  mandatory_hedged_rfc6979_and_post_sign_verify: true

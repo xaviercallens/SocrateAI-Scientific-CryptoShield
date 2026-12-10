@@ -1,0 +1,19 @@
+# Plan B [P1.3 / Wave B5.3] — Institutional Threshold ECDSA / MPC Custody Policy (CGGMP21 / DKLs23)
+# Epistemic basis:
+#   - PEER_REVIEWED: CVE-2023-33241 (BitForge) proves unverified Paillier/factoring proofs in GG18/GG20 leak key shares.
+#   - OFFICIAL_POLICY: Enforces identifiable abort, full ZKP verification, proactive share refresh & multi-region isolation.
+apiVersion: custody.socrateai.org/v1
+kind: MpcThresholdCustodyPolicy
+metadata:
+  name: institutional-mpc-cggmp21-dkls23-policy
+spec:
+  protocol_allowlist:
+    - CGGMP21
+    - DKLS23
+  require_identifiable_abort: true
+  require_paillier_blum_and_no_small_factors_zkp: true
+  min_threshold_t: 2
+  min_parties_n: 3
+  require_proactive_key_refresh_days: 30
+  forbid_single_vendor_colocated_shares: true
+  require_tee_or_hsm_backed_shares: true

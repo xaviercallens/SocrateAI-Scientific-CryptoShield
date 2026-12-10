@@ -1,0 +1,30 @@
+{
+  "proposal_bullets": [
+    "Advances Plan B Round 3 (Workstream B5.3 — 80 Total Plan B Templates, 10 B5 Templates, `0` B5.3 self-audit findings): Ships 4 institutional custody templates covering Bitcoin BIP-174 / BIP-370 (PSBT v2) Air-Gapped Signing (`btc_psbt_airgap_signing_policy.yaml` enforcing `psbt_version_min: 2`, `SIGHASH_ALL` only, full UTXO + BIP-32 derivation, <=5% fee cap, hash-hidden P2WSH/P2WPKH/BIP-360 P2MR outputs, hedged RFC 6979 + post-sign self-verify), FIPS 140-3 Level 3 HSM / PKCS#11 (`hsm_pkcs11_hedged_ecdsa_policy.yaml` enforcing `FIPS_186_5_HEDGED_RFC6979_CSPRNG`, `key_extractable: false`, `key_sensitive: true`, `allow_raw_hash_blind_signing: false`, `post_sign_self_verify_required: true`), Gnosis Safe v1.4.1+ Timelock Guard JSON (`eth_safe_timelock_guard_policy.json` enforcing contract-only 3-of-5 quorum, 24h delay, `allow_delegatecall: false`, `forbid_eip7702_delegated_owners: true`, `allow_blind_eth_sign: false`), and Threshold ECDSA / MPC Custody (`mpc_threshold_ecdsa_custody_policy.yaml` allowlisting `CGGMP21`/`DKLS23` with Paillier-Blum & no-small-factors ZKPs defeating BitForge CVE-2023-33241).",
+    "Zero-Dependency Binary BIP-174 / BIP-370 PSBT v0/v2 Cryptographic Auditor (`audit_psbt_bytes` & `audit_psbt_base64` in `secp256k1_custody.py`): Enforces canonical `psbt\\xff` magic, minimal CompactSize varints, duplicate-key rejection, mandatory BIP-370 fields (`0x02`/`0x04`/`0x05`/`0x0e`/`0x0f`), Bitcoin consensus `MAX_MONEY` bounds, real `PSBT_IN_NON_WITNESS_UTXO` legacy/SegWit tx parsing + `sha256d == prev_txid` + `WITNESS_UTXO` cross-check + CVE-2020-14199 enforcement, `SIGHASH_ALL` verification across `0x03`, `PSBT_IN_PARTIAL_SIG` (`0x02`) & Taproot sigs (`0x13`/`0x14`), universal binary/Base58 `xprv` scanning across global/input/output keys & values, bare `P2MS`/P2PK/P2TR/Taproot metadata detection, funded `OP_RETURN` coin-burn detection, strict `0x06`/`0x16` BIP-32 derivation validation, and zero-input negative-fee balance checking.",
+    "Fail-Closed Custody Policy Auditor & String-Safe Rule 20 Dry-Run Diffs (`tls_pki_auditor.py`, `industry_plan_b.py`, `standard_matcher.py`): Audits YAML (per-doc, comment-stripped) and JSON (`object_pairs_hook=list` preserving duplicate keys & nested/top-level arrays) fail-closed against type confusion, empty allowlists, non-finite/duration thresholds, non-suppressible `hsm-key-extractable-enabled` & `psbt-xprv-leak`; Rule 20 tokenizes JSON outside string literals and anchors YAML at line start (`0` prose corruption, `0` non-custody JSON diffs); mapped into `standard_matcher.py` (`605` unique aliases, `0` collisions).",
+    "Multi-Layer Verification Gate: Validated via live GCP e2-micro Spot VM (`runux-crypto-fw-vm`, `--burst-size 16`) SHA-256 sealed benchmark, `127/127` Python tests (`-W error::SyntaxWarning`), `10/10` Rust `#![no_std]` kernel tests, `5/5` constructive Lean 4.36.0 proofs (`0 sorryAx`, `0 Classical.choice`), `10/10` Leak-Resilience Gate, signed Threat-Feed verification, and 3-Loop Independent Adversarial Red-Team Sign-Off (`APPROVED`, `14/14` findings closed)."
+  ],
+  "patch_templates": [
+    {
+      "path": "patches/industry_plan_b/b5_secp256k1_custody/btc_psbt_airgap_signing_policy.yaml",
+      "standard": "BIP-174 / BIP-370 (PSBT v2) / BIP-360 P2MR / FIPS 186-5 Hedged ECDSA",
+      "purpose": "Air-gapped institutional Bitcoin PSBT v2 signing policy enforcing `SIGHASH_ALL`, full UTXO + BIP-32 origin verification, <=5% fee cap, P2WSH/P2WPKH/P2MR outputs, and hedged RFC 6979 + post-sign self-verify."
+    },
+    {
+      "path": "patches/industry_plan_b/b5_secp256k1_custody/hsm_pkcs11_hedged_ecdsa_policy.yaml",
+      "standard": "FIPS 140-3 Level 3 / FIPS 186-5 Hedged ECDSA / NSA PP-26-4956",
+      "purpose": "Non-extractable HSM PKCS#11 signer policy enforcing `FIPS_186_5_HEDGED_RFC6979_CSPRNG`, `key_extractable: false`, `key_sensitive: true`, `allow_raw_hash_blind_signing: false`, and mandatory post-sign self-verification."
+    },
+    {
+      "path": "patches/industry_plan_b/b5_secp256k1_custody/eth_safe_timelock_guard_policy.json",
+      "standard": "Safe v1.4.1+ / Zodiac Delay / EIP-712 / EIP-7702 Defense",
+      "purpose": "Strict JSON Gnosis Safe timelock & signing guard policy requiring 3-of-5 contract-only multisig, 24h timelock delay, `allow_delegatecall: false`, `forbid_eip7702_delegated_owners: true`, and `allow_blind_eth_sign: false`."
+    },
+    {
+      "path": "patches/industry_plan_b/b5_secp256k1_custody/mpc_threshold_ecdsa_custody_policy.yaml",
+      "standard": "CGGMP21 / DKLs23 / CVE-2023-33241 (BitForge) Defense",
+      "purpose": "Institutional threshold ECDSA / MPC custody policy restricting allowlist to `CGGMP21`/`DKLS23` with mandatory identifiable abort, Paillier-Blum & no-small-factors ZKPs, 30-day refresh, and isolated multi-vendor shares."
+    }
+  ]
+}

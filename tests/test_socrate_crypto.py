@@ -1509,7 +1509,7 @@ class TestIndustryPlanBSolution(unittest.TestCase):
         with tempfile.TemporaryDirectory() as td:
             out = Path(td) / "plan_b"
             manifest = generate_industry_plan_b_kit(out)
-            self.assertEqual(manifest["file_count"], 76)
+            self.assertEqual(manifest["file_count"], 80)
             self.assertTrue((out / "b3_vpn_ipsec/gcp_ha_vpn_ikev2_p384.tf").is_file())
             self.assertTrue((out / "b3_vpn_ipsec/azure_vpn_gateway_ikev2_p384.tf").is_file())
             self.assertTrue((out / "b3_vpn_ipsec/linkerd_mtls_p384_policy.yaml").is_file())
@@ -10946,6 +10946,538 @@ class TestPlanBWaveB43CiOidcSupplyChainSigning(unittest.TestCase):
                 if f["location"].startswith("gha_l2_m2.yml:") and f["matched_token"] == "gha-cosign-unsafe-tlog-or-wildcard"
             ]
             self.assertEqual(len(m2_hits), 2, m2_hits)
+
+
+class TestPlanBWaveB53PsbtHsmMpcCustody(unittest.TestCase):
+    """Plan B Round 3 Wave B5.3: Binary BIP-174/370 PSBT v0/v2, FIPS 140-3 HSM Hedged ECDSA, Safe Timelock & MPC Custody."""
+
+    def test_wave_b53_templates_self_audit_and_standard_matcher(self) -> None:
+        from socrate_crypto.industry_plan_b import generate_industry_plan_b_kit
+        from socrate_crypto.standard_matcher import match_standard_algorithm
+        from socrate_crypto.tls_pki_auditor import audit_config_directory
+
+        new_files = (
+            "btc_psbt_airgap_signing_policy.yaml",
+            "hsm_pkcs11_hedged_ecdsa_policy.yaml",
+            "eth_safe_timelock_guard_policy.json",
+            "mpc_threshold_ecdsa_custody_policy.yaml",
+        )
+        with tempfile.TemporaryDirectory() as td:
+            kit_dir = Path(td) / "kit"
+            manifest = generate_industry_plan_b_kit(kit_dir)
+            self.assertGreaterEqual(manifest["file_count"], 80)
+            self.assertIn("planb", manifest["kit_version"])
+
+            b5_dir = kit_dir / "b5_secp256k1_custody"
+            repo_b5_dir = ROOT / "patches" / "industry_plan_b" / "b5_secp256k1_custody"
+            for fn in new_files:
+                self.assertTrue((b5_dir / fn).is_file(), fn)
+                self.assertEqual(
+                    (b5_dir / fn).read_text(encoding="utf-8"),
+                    (repo_b5_dir / fn).read_text(encoding="utf-8"),
+                    f"Disk parity mismatch on {fn}",
+                )
+
+            # Strict JSON parse on Safe Timelock Guard policy
+            safe_obj = json.loads((b5_dir / "eth_safe_timelock_guard_policy.json").read_text(encoding="utf-8"))
+            self.assertFalse(safe_obj["allow_delegatecall"])
+            self.assertTrue(safe_obj["forbid_eip7702_delegated_owners"])
+            self.assertGreaterEqual(safe_obj["timelock_delay_seconds"], 86400)
+
+            # 0 self-audit findings across all 4 new Wave B5.3 templates
+            b5_rep = audit_config_directory(b5_dir)
+            new_hits = [f for f in b5_rep["findings"] if f["location"].split(":")[0] in set(new_files)]
+            self.assertEqual(new_hits, [], new_hits)
+
+        # Standard Matcher verification
+        for alias in (
+            "custody-psbt-hsm-mpc-weak",
+            "psbt-non-all-sighash",
+            "psbt-xprv-leak",
+            "btc-psbt-taproot-exposed",
+            "btc-psbt-p2pk-raw-pubkey-exposed",
+            "hsm-key-extractable-enabled",
+            "hsm-unhedged-ecdsa-nonce",
+            "safe-delegatecall-enabled",
+            "mpc-legacy-gg18-gg20-bitforge",
+        ):
+            m = match_standard_algorithm(alias)
+            self.assertIsNotNone(m, alias)
+            self.assertEqual(m["canonical_name"], "secp256k1", alias)
+            self.assertEqual(m["plan_b_workstream"], "B5", alias)
+            for fn in new_files:
+                self.assertIn(f"patches/industry_plan_b/b5_secp256k1_custody/{fn}", m["patch_kit_artifacts"])
+
+    def test_wave_b53_binary_psbt_v0_v2_auditor_and_fail_closed_validation(self) -> None:
+        import base64
+        from socrate_crypto.secp256k1_custody import audit_psbt_base64, audit_psbt_bytes, build_test_psbt_v2
+
+        p2wsh_spk = b"\x00\x20" + b"\xaa" * 32
+        p2mr_spk = b"\x52\x20" + b"\xbb" * 32
+        p2tr_spk = b"\x51\x20" + b"\xcc" * 32
+        p2pk_spk = b"\x21\x02" + b"\xdd" * 32 + b"\xac"
+
+        # 1. Compliant PSBT v2 (P2WSH -> P2WSH + BIP-360 P2MR, SIGHASH_ALL, 1% fee)
+        good_psbt = build_test_psbt_v2(
+            inputs=[{"witness_utxo_sats": 100_000, "witness_utxo_spk": p2wsh_spk, "sighash_type": 0x01, "bip32_derivation": True}],
+            outputs=[
+                {"amount_sats": 60_000, "script_pubkey": p2mr_spk},
+                {"amount_sats": 39_000, "script_pubkey": p2wsh_spk},
+            ],
+        )
+        rep_good = audit_psbt_base64(base64.b64encode(good_psbt).decode("ascii"))
+        self.assertEqual(rep_good["verdict"], "PASS_SIGNING_POLICY", rep_good)
+        self.assertEqual(rep_good["finding_count"], 0)
+        self.assertEqual(rep_good["fee_sats"], 1_000)
+        self.assertEqual(rep_good["output_scripts"], ["P2MR", "P2WSH"])
+
+        # 2. Hostile PSBT v2 (xprv leak, SIGHASH_NONE|ANYONECANPAY, P2TR + P2PK outputs, missing UTXO, missing BIP-32, 20% fee)
+        fake_xprv = bytes.fromhex("0488ade4") + b"\x00" * 74
+        bad_psbt = build_test_psbt_v2(
+            inputs=[
+                {"witness_utxo_sats": 100_000, "witness_utxo_spk": p2tr_spk, "sighash_type": 0x82, "bip32_derivation": False},
+            ],
+            outputs=[
+                {"amount_sats": 40_000, "script_pubkey": p2tr_spk},
+                {"amount_sats": 40_000, "script_pubkey": p2pk_spk},
+            ],
+            global_xpubs=[fake_xprv],
+        )
+        rep_bad = audit_psbt_bytes(bad_psbt)
+        self.assertEqual(rep_bad["verdict"], "REJECT_CRITICAL_CUSTODY_RISK")
+        bad_toks = {f["matched_token"] for f in rep_bad["findings"]}
+        for expected in (
+            "psbt-xprv-leak",
+            "psbt-non-all-sighash",
+            "btc-psbt-taproot-exposed",
+            "btc-psbt-p2pk-raw-pubkey-exposed",
+            "psbt-missing-bip32-derivation",
+            "psbt-excessive-fee-or-invalid-value",
+        ):
+            self.assertIn(expected, bad_toks, bad_toks)
+
+        # Missing UTXO check
+        no_utxo_psbt = build_test_psbt_v2(
+            inputs=[{"sighash_type": 0x01, "bip32_derivation": True}],
+            outputs=[{"amount_sats": 50_000, "script_pubkey": p2wsh_spk}],
+        )
+        rep_no_utxo = audit_psbt_bytes(no_utxo_psbt)
+        self.assertIn("psbt-missing-utxo-verification", {f["matched_token"] for f in rep_no_utxo["findings"]})
+
+        # 3. Fail-closed validation on malformed/non-canonical/trailing/duplicate PSBTs
+        with self.assertRaises(ValueError):
+            audit_psbt_bytes(b"not-a-psbt")
+        with self.assertRaises(ValueError):
+            audit_psbt_bytes(good_psbt + b"\x00")
+        with self.assertRaises(ValueError):
+            # Non-canonical CompactSize 0xfd 0x01 0x00 (encoding 1 in 3 bytes)
+            audit_psbt_bytes(b"psbt\xff\xfd\x01\x00\x02\x00")
+        with self.assertRaises(ValueError):
+            # Duplicate key 0xfb in global map
+            audit_psbt_bytes(b"psbt\xff\x01\xfb\x04\x02\x00\x00\x00\x01\xfb\x04\x02\x00\x00\x00\x00")
+
+    def test_wave_b53_custody_policy_auditor_and_rule20_diffs(self) -> None:
+        from socrate_crypto.industry_plan_b import generate_industry_remediation_plan
+        from socrate_crypto.tls_pki_auditor import audit_config_directory
+
+        with tempfile.TemporaryDirectory() as td:
+            root = Path(td)
+            (root / "psbt_bad.yaml").write_text(
+                "apiVersion: custody.socrateai.org/v1\n"
+                "kind: BitcoinPsbtSigningPolicy\n"
+                "spec:\n"
+                "  allowed_sighash_types: [SIGHASH_ALL, SIGHASH_NONE]\n"
+                "  forbid_p2tr_and_p2pk_outputs: false\n"
+                "  require_change_output_verification: false\n"
+                "  mandatory_hedged_rfc6979_and_post_sign_verify: false\n"
+                "  max_fee_share_pct: 25.0\n",
+                encoding="utf-8",
+            )
+            (root / "hsm_bad.yaml").write_text(
+                "apiVersion: custody.socrateai.org/v1\n"
+                "kind: HsmCustodySignerPolicy\n"
+                "spec:\n"
+                "  fips_140_3_level_min: 2\n"
+                "  ecdsa_nonce_mode: RAW_UNHEDGED_DETERMINISTIC\n"
+                "  post_sign_self_verify_required: false\n"
+                "  key_extractable: true\n"
+                "  allow_raw_hash_blind_signing: true\n",
+                encoding="utf-8",
+            )
+            (root / "safe_bad.json").write_text(
+                "{\n"
+                '  "schema": "socrateai.eth_safe_timelock_guard_policy/v1",\n'
+                '  "forbid_eip7702_delegated_owners": false,\n'
+                '  "min_owner_threshold": 1,\n'
+                '  "timelock_delay_seconds": 60,\n'
+                '  "allow_delegatecall": true,\n'
+                '  "allow_blind_eth_sign": true,\n'
+                '  "allow_unlimited_erc20_approvals": true\n'
+                "}\n",
+                encoding="utf-8",
+            )
+            (root / "mpc_bad.yaml").write_text(
+                "apiVersion: custody.socrateai.org/v1\n"
+                "kind: MpcThresholdCustodyPolicy\n"
+                "spec:\n"
+                "  protocol_allowlist:\n"
+                "    - GG20\n"
+                "    - CGGMP21\n"
+                "  require_identifiable_abort: false\n"
+                "  require_paillier_blum_and_no_small_factors_zkp: false\n"
+                "  forbid_single_vendor_colocated_shares: false\n"
+                "  min_threshold_t: 1\n",
+                encoding="utf-8",
+            )
+            # Unrelated non-custody JSON must yield 0 findings and 0 diffs
+            (root / "package.json").write_text(
+                '{\n  "name": "demo-app",\n  "allow_delegatecall": true\n}\n',
+                encoding="utf-8",
+            )
+
+            rep = audit_config_directory(root)
+            toks = {f["matched_token"] for f in rep["findings"]}
+            for expected in (
+                "psbt-non-all-sighash",
+                "btc-psbt-taproot-exposed",
+                "psbt-missing-bip32-derivation",
+                "hsm-unhedged-ecdsa-nonce",
+                "psbt-excessive-fee-or-invalid-value",
+                "hsm-fips-level-weak",
+                "hsm-missing-post-sign-verify",
+                "hsm-key-extractable-enabled",
+                "hsm-blind-signing-enabled",
+                "eth-eip7702-delegation-custody-risk",
+                "safe-threshold-too-low",
+                "safe-timelock-too-short",
+                "safe-delegatecall-enabled",
+                "safe-blind-eth-sign-enabled",
+                "safe-unlimited-erc20-approval",
+                "mpc-legacy-gg18-gg20-bitforge",
+                "mpc-missing-zkp-or-abort",
+                "mpc-colocated-shares-or-low-t",
+            ):
+                self.assertIn(expected, toks, f"Missing {expected} in {toks}")
+
+            self.assertEqual([f for f in rep["findings"] if f["location"].startswith("package.json:")], [])
+
+            plan = generate_industry_remediation_plan(root)
+            diffs = {d["file"]: d["unified_diff"] for d in plan["dry_run_patch_diffs"]}
+            self.assertNotIn("package.json", diffs)
+            self.assertIn("psbt_bad.yaml", diffs)
+            self.assertIn("+  forbid_p2tr_and_p2pk_outputs: true", diffs["psbt_bad.yaml"])
+            self.assertIn("hsm_bad.yaml", diffs)
+            self.assertIn("+  key_extractable: false", diffs["hsm_bad.yaml"])
+            self.assertIn("+  post_sign_self_verify_required: true", diffs["hsm_bad.yaml"])
+            self.assertIn("safe_bad.json", diffs)
+            self.assertIn('+  "allow_delegatecall": false,', diffs["safe_bad.json"])
+            self.assertIn('+  "allow_unlimited_erc20_approvals": false', diffs["safe_bad.json"])
+            self.assertIn("mpc_bad.yaml", diffs)
+            self.assertIn("+  require_paillier_blum_and_no_small_factors_zkp: true", diffs["mpc_bad.yaml"])
+
+    def test_wave_b53_redteam_loop1_regressions_01_to_10(self) -> None:
+        """Lock all 10 Wave B5.3 Red-Team Loop 1 findings (RT-B53-01..10)."""
+        import hashlib
+        import struct
+        from socrate_crypto.industry_plan_b import generate_industry_remediation_plan
+        from socrate_crypto.secp256k1_custody import audit_psbt_bytes, build_test_psbt_v2
+        from socrate_crypto.tls_pki_auditor import audit_config_directory
+
+        def _cs(n: int) -> bytes:
+            return bytes([n]) if n < 0xFD else b"\xfd" + struct.pack("<H", n)
+
+        def _kv(k: bytes, v: bytes) -> bytes:
+            return _cs(len(k)) + k + _cs(len(v)) + v
+
+        def _make_legacy_tx(prev_txid: bytes, vout: int, outputs: list) -> bytes:
+            out_b = b"".join(struct.pack("<q", a) + _cs(len(s)) + s for a, s in outputs)
+            return (
+                struct.pack("<I", 2)
+                + b"\x01" + prev_txid + struct.pack("<I", vout) + b"\x00" + b"\xff\xff\xff\xff"
+                + _cs(len(outputs)) + out_b
+                + struct.pack("<I", 0)
+            )
+
+        p2wsh = b"\x00\x20" + b"\xaa" * 32
+        p2pkh = b"\x76\xa9\x14" + b"\x11" * 20 + b"\x88\xac"
+        p2pk = b"\x21\x02" + b"\xdd" * 32 + b"\xac"
+        p2ms = b"\x51\x21\x02" + b"\xee" * 32 + b"\x51\xae"
+        op_ret = b"\x6a\x04dead"
+        pub33 = b"\x02" + b"\x22" * 32
+
+        # RT-B53-01: CVE-2020-14199 (P2PKH with WITNESS_UTXO only), garbage NON_WITNESS_UTXO, PSBT v0 P2PK + 99.999% fee burn
+        cve_psbt = build_test_psbt_v2(
+            inputs=[{"witness_utxo_sats": 100_000, "witness_utxo_spk": p2pkh, "sighash_type": 0x01, "bip32_derivation": True}],
+            outputs=[{"amount_sats": 99_000, "script_pubkey": p2wsh}],
+        )
+        rep_cve = audit_psbt_bytes(cve_psbt)
+        self.assertIn("psbt-missing-utxo-verification", {f["matched_token"] for f in rep_cve["findings"]})
+
+        prev_tx = _make_legacy_tx(b"\x99" * 32, 0, [(100_000_000, p2pk)])
+        prev_txid = hashlib.sha256(hashlib.sha256(prev_tx).digest()).digest()
+        spend_tx = _make_legacy_tx(prev_txid, 0, [(1_000, p2wsh)])
+        v0_psbt = (
+            b"psbt\xff"
+            + _kv(b"\x00", spend_tx) + b"\x00"
+            + _kv(b"\x00", prev_tx) + _kv(b"\x06" + pub33, b"\xaa\xbb\xcc\xdd" + struct.pack("<I", 0)) + b"\x00"
+            + b"\x00"
+        )
+        rep_v0 = audit_psbt_bytes(v0_psbt)
+        v0_toks = {f["matched_token"] for f in rep_v0["findings"]}
+        self.assertIn("btc-psbt-p2pk-raw-pubkey-exposed", v0_toks)
+        self.assertIn("psbt-excessive-fee-or-invalid-value", v0_toks)
+        self.assertEqual(rep_v0["fee_sats"], 99_999_000)
+
+        # Garbage NON_WITNESS_UTXO & mismatched txid fail closed
+        bad_nw = (
+            b"psbt\xff"
+            + _kv(b"\x00", spend_tx) + b"\x00"
+            + _kv(b"\x00", b"\xff") + b"\x00"
+            + b"\x00"
+        )
+        with self.assertRaises(ValueError):
+            audit_psbt_bytes(bad_nw)
+
+        # RT-B53-02: Partial sig 0x02 non-SIGHASH_ALL + Taproot sig 0x13/0x17 metadata
+        wutxo = struct.pack("<Q", 100_000) + _cs(len(p2wsh)) + p2wsh
+        psig_psbt = (
+            b"psbt\xff"
+            + _kv(b"\x02", struct.pack("<i", 2)) + _kv(b"\x04", b"\x01") + _kv(b"\x05", b"\x01") + _kv(b"\xfb", struct.pack("<I", 2)) + b"\x00"
+            + _kv(b"\x0e", b"\x11" * 32) + _kv(b"\x0f", struct.pack("<I", 0))
+            + _kv(b"\x01", wutxo)
+            + _kv(b"\x02" + pub33, b"\x30\x06\x02\x01\x01\x02\x01\x01\x82")
+            + _kv(b"\x13", b"\x55" * 64 + b"\x82")
+            + _kv(b"\x17", b"\x66" * 32)
+            + _kv(b"\x06" + pub33, b"\xaa\xbb\xcc\xdd" + struct.pack("<I", 0))
+            + b"\x00"
+            + _kv(b"\x00", struct.pack("<Q", 99_000)) + _kv(b"\x01", p2wsh) + b"\x00"
+        )
+        rep_psig = audit_psbt_bytes(psig_psbt)
+        psig_toks = [f["matched_token"] for f in rep_psig["findings"]]
+        self.assertGreaterEqual(psig_toks.count("psbt-non-all-sighash"), 2)
+        self.assertIn("btc-psbt-taproot-exposed", psig_toks)
+
+        # RT-B53-03: Prefixed binary xprv in input, binary xprv in output, ASCII xprv in global 0xFC
+        xprv78 = bytes.fromhex("0488ade4") + b"\x00" * 41 + b"\x00" + b"\x22" * 32
+        ascii_xprv = b"xprv9s21ZrQH143K3QTDL4LXw2F7HEK3wJUD2nW2nRk4stbPy6cq3jPPqjiChkVvvNKmPGJxWUtg6LnF5kejMRNNU3TGtRBeJgk33yuGBxrMPHi"
+        xprv_psbt = (
+            b"psbt\xff"
+            + _kv(b"\x02", struct.pack("<i", 2)) + _kv(b"\x04", b"\x01") + _kv(b"\x05", b"\x01") + _kv(b"\xfb", struct.pack("<I", 2))
+            + _kv(b"\xfc\x04meta", ascii_xprv)
+            + b"\x00"
+            + _kv(b"\x0e", b"\x11" * 32) + _kv(b"\x0f", struct.pack("<I", 0))
+            + _kv(b"\x01", wutxo) + _kv(b"\xfc\x03foo", b"\x01" + xprv78)
+            + _kv(b"\x06" + pub33, b"\xaa\xbb\xcc\xdd" + struct.pack("<I", 0))
+            + b"\x00"
+            + _kv(b"\x00", struct.pack("<Q", 99_000)) + _kv(b"\x01", p2wsh) + _kv(b"\xfc\x03bar", xprv78) + b"\x00"
+        )
+        rep_xprv = audit_psbt_bytes(xprv_psbt)
+        self.assertEqual([f["matched_token"] for f in rep_xprv["findings"]].count("psbt-xprv-leak"), 3)
+
+        # RT-B53-06 + RT-B53-08 + RT-B53-09: NaN fee cap, zero-in/out, MAX_MONEY, missing v2 0x02/0x0e, P2MS, funded OP_RETURN, empty 0x06
+        good_v2 = build_test_psbt_v2(
+            inputs=[{"witness_utxo_sats": 100_000, "witness_utxo_spk": p2wsh, "sighash_type": 0x01}],
+            outputs=[{"amount_sats": 99_000, "script_pubkey": p2wsh}],
+        )
+        with self.assertRaises(ValueError):
+            audit_psbt_bytes(good_v2, max_fee_share_pct=float("nan"))
+        with self.assertRaises(ValueError):
+            audit_psbt_bytes(build_test_psbt_v2(inputs=[], outputs=[{"amount_sats": 1000, "script_pubkey": p2wsh}]))
+        with self.assertRaises(ValueError):
+            audit_psbt_bytes(
+                build_test_psbt_v2(
+                    inputs=[{"witness_utxo_sats": 3_000_000_000_000_000, "witness_utxo_spk": p2wsh, "sighash_type": 0x01}],
+                    outputs=[{"amount_sats": 2_999_999_000_000_000, "script_pubkey": p2wsh}],
+                )
+            )
+        p2ms_opret = build_test_psbt_v2(
+            inputs=[{"witness_utxo_sats": 100_000, "witness_utxo_spk": p2wsh, "sighash_type": 0x01}],
+            outputs=[
+                {"amount_sats": 80_000, "script_pubkey": p2ms},
+                {"amount_sats": 10_000, "script_pubkey": op_ret},
+            ],
+        )
+        rep_mo = audit_psbt_bytes(p2ms_opret)
+        mo_toks = {f["matched_token"] for f in rep_mo["findings"]}
+        self.assertIn("btc-psbt-p2pk-raw-pubkey-exposed", mo_toks)
+        self.assertIn("psbt-excessive-fee-or-invalid-value", mo_toks)
+
+        bad_deriv_psbt = (
+            b"psbt\xff"
+            + _kv(b"\x02", struct.pack("<i", 2)) + _kv(b"\x04", b"\x01") + _kv(b"\x05", b"\x01") + _kv(b"\xfb", struct.pack("<I", 2)) + b"\x00"
+            + _kv(b"\x0e", b"\x11" * 32) + _kv(b"\x0f", struct.pack("<I", 0))
+            + _kv(b"\x01", wutxo) + _kv(b"\x06", b"") + b"\x00"
+            + _kv(b"\x00", struct.pack("<Q", 99_000)) + _kv(b"\x01", p2wsh) + b"\x00"
+        )
+        with self.assertRaises(ValueError):
+            audit_psbt_bytes(bad_deriv_psbt)
+
+        # RT-B53-04, 05, 07, 10: JSON arrays/duplicate keys, non-suppressible HSM key_extractable, scalar/empty/template bypasses, Rule 20 comments & single-line JSON
+        with tempfile.TemporaryDirectory() as td:
+            root = Path(td)
+            (root / ".cryptoshieldignore").write_text("hsm_nosup.yaml\n", encoding="utf-8")
+            (root / "hsm_nosup.yaml").write_text(
+                "apiVersion: custody.socrateai.org/v1\n"
+                "kind: HsmCustodySignerPolicy\n"
+                "spec:\n"
+                "  key_extractable: 1 # cryptoshield: ignore custody-psbt-hsm-mpc-weak -- try to suppress\n"
+                "  key_sensitive: 0\n"
+                "  allow_raw_hash_blind_signing: on\n"
+                "  post_sign_self_verify_required: 0\n"
+                "  ecdsa_nonce_mode: NON_HEDGED\n"
+                "  fips_140_3_level_min: Level 1\n"
+                "  quorum_m_of_n_min: 1\n",
+                encoding="utf-8",
+            )
+            (root / "json_nested_arr.json").write_text(
+                '{"schema": "socrateai.eth_safe_timelock_guard_policy/v1", "policies": [{"allow_delegatecall": true, "min_owner_threshold": 1, "timelock_delay_seconds": "10m"}]}\n',
+                encoding="utf-8",
+            )
+            (root / "json_top_arr.json").write_text(
+                '[{"schema": "socrateai.eth_safe_timelock_guard_policy/v1", "allow_delegatecall": true, "allow_blind_eth_sign": true}]\n',
+                encoding="utf-8",
+            )
+            (root / "json_dup_key.json").write_text(
+                '{"schema": "socrateai.eth_safe_timelock_guard_policy/v1", "allow_delegatecall": true, "allow_delegatecall": false}\n',
+                encoding="utf-8",
+            )
+            (root / "mpc_evade.yaml").write_text(
+                "apiVersion: custody.socrateai.org/v1\n"
+                "kind: MpcThresholdCustodyPolicy\n"
+                "spec:\n"
+                "  protocol_allowlist: [GG20_V2]\n"
+                "  require_identifiable_abort: off\n"
+                "  min_threshold_t: null\n"
+                "---\n"
+                "apiVersion: custody.socrateai.org/v1\n"
+                "kind: BitcoinPsbtSigningPolicy\n"
+                "spec:\n"
+                "  psbt_version_min: 0\n"
+                "  allowed_sighash_types: []\n"
+                "  max_fee_share_pct: .inf\n"
+                "  require_full_utxo_verification: false\n"
+                "  require_bip32_derivation_origin: false\n"
+                "  require_zero_private_key_export: false\n",
+                encoding="utf-8",
+            )
+            # RT-B53-10: Non-custody YAML mentioning timelock_delay_seconds ONLY in a comment must NOT be mutated!
+            (root / "unrelated_comment.yaml").write_text(
+                "# Note: timelock_delay_seconds is configured in another service\n"
+                "app:\n"
+                "  allow_delegatecall: true\n",
+                encoding="utf-8",
+            )
+
+            rep = audit_config_directory(root)
+            plan = generate_industry_remediation_plan(root)
+            diffs = {d["file"]: d["unified_diff"] for d in plan["dry_run_patch_diffs"]}
+
+            # RT-B53-05: hsm-key-extractable-enabled MUST NOT be suppressed by .cryptoshieldignore or inline comment!
+            hsm_active = [f for f in rep["findings"] if f["location"].startswith("hsm_nosup.yaml:")]
+            self.assertGreaterEqual(
+                sum(1 for f in hsm_active if f["matched_token"] == "hsm-key-extractable-enabled"),
+                2,
+                hsm_active,
+            )
+            # RT-B53-04: Nested array, top-level array, and duplicate-key JSON ALL caught!
+            for fn in ("json_nested_arr.json", "json_top_arr.json", "json_dup_key.json"):
+                hits = [f for f in rep["findings"] if f["location"].startswith(f"{fn}:")]
+                self.assertTrue(any(f["matched_token"] == "safe-delegatecall-enabled" for f in hits), f"{fn}: {hits}")
+            # RT-B53-07: MPC GG20_V2, off, null, PSBT v0, empty sighash list, .inf, missing template flags ALL caught!
+            mpc_toks = {f["matched_token"] for f in rep["findings"] if f["location"].startswith("mpc_evade.yaml:")}
+            for exp_t in (
+                "mpc-legacy-gg18-gg20-bitforge",
+                "mpc-missing-zkp-or-abort",
+                "mpc-colocated-shares-or-low-t",
+                "psbt-non-all-sighash",
+                "psbt-missing-utxo-verification",
+                "psbt-missing-bip32-derivation",
+                "psbt-excessive-fee-or-invalid-value",
+                "hsm-key-extractable-enabled",
+            ):
+                self.assertIn(exp_t, mpc_toks, mpc_toks)
+            # RT-B53-10: Comment-only YAML NOT mutated, single-line/multi-key JSON IS rewritten!
+            self.assertNotIn("unrelated_comment.yaml", diffs)
+            self.assertEqual([f for f in rep["findings"] if f["location"].startswith("unrelated_comment.yaml:")], [])
+            self.assertIn("json_top_arr.json", diffs)
+            self.assertIn('"allow_delegatecall": false, "allow_blind_eth_sign": false', diffs["json_top_arr.json"])
+
+    def test_wave_b53_redteam_loop2_regressions_11_to_14(self) -> None:
+        """Lock all 4 Wave B5.3 Red-Team Loop 2 findings (RT-B53-11..14)."""
+        from socrate_crypto.industry_plan_b import generate_industry_remediation_plan
+        from socrate_crypto.secp256k1_custody import audit_psbt_bytes, build_test_psbt_v2
+        from socrate_crypto.tls_pki_auditor import audit_config_directory
+
+        p2wsh = b"\x00\x20" + b"\xaa" * 32
+
+        # RT-B53-11: total_in_sats == 0 with positive outputs MUST be flagged CRITICAL negative fee!
+        zero_in = build_test_psbt_v2(
+            inputs=[{"witness_utxo_sats": 0, "witness_utxo_spk": p2wsh, "sighash_type": 0x01}],
+            outputs=[{"amount_sats": 100_000_000, "script_pubkey": p2wsh}],
+        )
+        rep_zi = audit_psbt_bytes(zero_in)
+        self.assertEqual(rep_zi["verdict"], "REJECT_CRITICAL_CUSTODY_RISK")
+        self.assertEqual(rep_zi["fee_sats"], -100_000_000)
+        self.assertIn("psbt-excessive-fee-or-invalid-value", {f["matched_token"] for f in rep_zi["findings"]})
+
+        # RT-B53-14: PSBT_GLOBAL_XPUB with xprv version magic and non-zero byte 45 MUST be caught!
+        bad_xprv_nz = bytes.fromhex("0488ade4") + b"\x11" * 74
+        xprv_nz_psbt = build_test_psbt_v2(
+            inputs=[{"witness_utxo_sats": 100_000, "witness_utxo_spk": p2wsh, "sighash_type": 0x01}],
+            outputs=[{"amount_sats": 99_000, "script_pubkey": p2wsh}],
+            global_xpubs=[bad_xprv_nz],
+        )
+        rep_nz = audit_psbt_bytes(xprv_nz_psbt)
+        self.assertEqual(rep_nz["verdict"], "REJECT_CRITICAL_CUSTODY_RISK")
+        self.assertIn("psbt-xprv-leak", {f["matched_token"] for f in rep_nz["findings"]})
+
+        # RT-B53-12 & RT-B53-13: JSON type confusion fails closed + Rule 20 never mutates JSON/YAML string values!
+        with tempfile.TemporaryDirectory() as td:
+            root = Path(td)
+            (root / "type_confusion.json").write_text(
+                "{\n"
+                '  "schema": "socrateai.eth_safe_timelock_guard_policy/v1",\n'
+                '  "allowed_sighash_types": true,\n'
+                '  "protocol_allowlist": 123,\n'
+                '  "allow_delegatecall": 1.0,\n'
+                '  "forbid_eip7702_delegated_owners": "maybe",\n'
+                '  "key_extractable": "always"\n'
+                "}\n",
+                encoding="utf-8",
+            )
+            (root / "safe_notes_clean.json").write_text(
+                "{\n"
+                '  "schema": "socrateai.eth_safe_timelock_guard_policy/v1",\n'
+                '  "notes": "Never set allow_delegatecall: true, or key_extractable: true",\n'
+                '  "allow_delegatecall": false,\n'
+                '  "timelock_delay_seconds": 86400\n'
+                "}\n",
+                encoding="utf-8",
+            )
+            (root / "hsm_prose_clean.yaml").write_text(
+                "apiVersion: custody.socrateai.org/v1\n"
+                "kind: HsmCustodySignerPolicy\n"
+                "spec:\n"
+                '  description: "Never set key_extractable: true"\n'
+                "  key_extractable: false\n",
+                encoding="utf-8",
+            )
+
+            rep = audit_config_directory(root)
+            tc_toks = {f["matched_token"] for f in rep["findings"] if f["location"].startswith("type_confusion.json:")}
+            for exp_t in (
+                "psbt-non-all-sighash",
+                "mpc-legacy-gg18-gg20-bitforge",
+                "safe-delegatecall-enabled",
+                "eth-eip7702-delegation-custody-risk",
+                "hsm-key-extractable-enabled",
+            ):
+                self.assertIn(exp_t, tc_toks, tc_toks)
+
+            plan = generate_industry_remediation_plan(root)
+            diffs = {d["file"]: d["unified_diff"] for d in plan["dry_run_patch_diffs"]}
+            self.assertNotIn("safe_notes_clean.json", diffs, diffs.get("safe_notes_clean.json"))
+            self.assertNotIn("hsm_prose_clean.yaml", diffs, diffs.get("hsm_prose_clean.yaml"))
 
 
 class TestSkillSelftests(unittest.TestCase):

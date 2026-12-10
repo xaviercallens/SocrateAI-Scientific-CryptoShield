@@ -6021,6 +6021,102 @@ spec:
 """
 
 # ---------------------------------------------------------------------------
+# Plan B Round 3 — Wave B5.3: Institutional BIP-174/370 PSBT v2, FIPS 140-3
+# HSM Hedged ECDSA, Safe Timelock Guard & CGGMP21/DKLs23 MPC Custody Policies
+# ---------------------------------------------------------------------------
+
+BTC_PSBT_AIRGAP_SIGNING_POLICY_YAML = """# Plan B [P1.3 / Wave B5.3] — Institutional Bitcoin BIP-174 / BIP-370 (PSBT v2) Air-Gapped Signing Policy
+# Epistemic basis:
+#   - PEER_REVIEWED: Google QAI / Stanford / EF arXiv:2603.28846 (<500k physical qubits for exposed secp256k1 pubkeys)
+#   - OFFICIAL_POLICY: BIP-174 / BIP-370 PSBT v2, BIP-360 P2MR tracking, FIPS 186-5 Hedged ECDSA
+apiVersion: custody.socrateai.org/v1
+kind: BitcoinPsbtSigningPolicy
+metadata:
+  name: institutional-btc-psbt-v2-airgap-policy
+spec:
+  psbt_version_min: 2
+  require_full_utxo_verification: true
+  require_bip32_derivation_origin: true
+  require_change_output_verification: true
+  allowed_sighash_types:
+    - SIGHASH_ALL
+  max_fee_rate_sat_vb: 250
+  max_fee_share_pct: 5.0
+  max_fee_sats: 1000000
+  forbid_p2tr_and_p2pk_outputs: true
+  allowed_cold_output_scripts:
+    - P2WSH
+    - P2WPKH
+    - P2MR
+  forbid_address_reuse: true
+  require_zero_private_key_export: true
+  mandatory_hedged_rfc6979_and_post_sign_verify: true
+"""
+
+HSM_PKCS11_HEDGED_ECDSA_POLICY_YAML = """# Plan B [P1.3 / Wave B5.3] — FIPS 140-3 Level 3 HSM / PKCS#11 Custody Signer Policy
+# Epistemic basis: OFFICIAL_POLICY (FIPS 140-3 Level 3, FIPS 186-5 Hedged ECDSA, NSA PP-26-4956).
+# Defeats partial-nonce HNP lattice recovery AND single-fault glitch attacks on pure deterministic RFC 6979.
+apiVersion: custody.socrateai.org/v1
+kind: HsmCustodySignerPolicy
+metadata:
+  name: institutional-fips140-3-hedged-ecdsa-hsm
+spec:
+  fips_140_3_level_min: 3
+  ecdsa_nonce_mode: FIPS_186_5_HEDGED_RFC6979_CSPRNG
+  post_sign_self_verify_required: true
+  key_extractable: false
+  key_sensitive: true
+  allow_raw_hash_blind_signing: false
+  quorum_m_of_n_min: 2
+  hardware_attestation_required: true
+  audit_log_tamper_evident: true
+  allowed_curves_interim:
+    - secp384r1
+    - secp256k1_hash_hidden_only
+"""
+
+ETH_SAFE_TIMELOCK_GUARD_POLICY_JSON = """{
+  "schema": "socrateai.eth_safe_timelock_guard_policy/v1",
+  "epistemic_basis": {
+    "quantum_margin": "PEER_REVIEWED (arXiv:2603.28846)",
+    "operational_controls": "OFFICIAL_POLICY (Safe v1.4.1+, Zodiac Delay Modifier, EIP-712)"
+  },
+  "require_contract_only_safe": true,
+  "forbid_eip7702_delegated_owners": true,
+  "min_owner_threshold": 3,
+  "min_owner_count": 5,
+  "timelock_delay_seconds": 86400,
+  "timelock_expiration_seconds": 604800,
+  "allow_delegatecall": false,
+  "allow_blind_eth_sign": false,
+  "require_eip712_domain_chain_id_binding": true,
+  "allow_unlimited_erc20_approvals": false,
+  "require_simulation_and_commit_reveal": true
+}
+"""
+
+MPC_THRESHOLD_ECDSA_CUSTODY_POLICY_YAML = """# Plan B [P1.3 / Wave B5.3] — Institutional Threshold ECDSA / MPC Custody Policy (CGGMP21 / DKLs23)
+# Epistemic basis:
+#   - PEER_REVIEWED: CVE-2023-33241 (BitForge) proves unverified Paillier/factoring proofs in GG18/GG20 leak key shares.
+#   - OFFICIAL_POLICY: Enforces identifiable abort, full ZKP verification, proactive share refresh & multi-region isolation.
+apiVersion: custody.socrateai.org/v1
+kind: MpcThresholdCustodyPolicy
+metadata:
+  name: institutional-mpc-cggmp21-dkls23-policy
+spec:
+  protocol_allowlist:
+    - CGGMP21
+    - DKLS23
+  require_identifiable_abort: true
+  require_paillier_blum_and_no_small_factors_zkp: true
+  min_threshold_t: 2
+  min_parties_n: 3
+  require_proactive_key_refresh_days: 30
+  forbid_single_vendor_colocated_shares: true
+  require_tee_or_hsm_backed_shares: true
+"""
+
+# ---------------------------------------------------------------------------
 # Industry Patch Kit Generator (`patches/industry_plan_b/`)
 # ---------------------------------------------------------------------------
 
@@ -6096,6 +6192,10 @@ def generate_industry_plan_b_kit(out_dir: Path) -> Dict[str, Any]:
         "b5_secp256k1_custody/btc_wsh_multisig_descriptor_policy.yaml": BTC_WSH_MULTISIG_DESCRIPTOR_POLICY_YAML,
         "b5_secp256k1_custody/eth_erc4337_commit_reveal_guard.sol": ETH_ERC4337_COMMIT_REVEAL_GUARD_SOL,
         "b5_secp256k1_custody/eip7702_delegation_blocklist_policy.yaml": EIP7702_DELEGATION_BLOCKLIST_POLICY_YAML,
+        "b5_secp256k1_custody/btc_psbt_airgap_signing_policy.yaml": BTC_PSBT_AIRGAP_SIGNING_POLICY_YAML,
+        "b5_secp256k1_custody/hsm_pkcs11_hedged_ecdsa_policy.yaml": HSM_PKCS11_HEDGED_ECDSA_POLICY_YAML,
+        "b5_secp256k1_custody/eth_safe_timelock_guard_policy.json": ETH_SAFE_TIMELOCK_GUARD_POLICY_JSON,
+        "b5_secp256k1_custody/mpc_threshold_ecdsa_custody_policy.yaml": MPC_THRESHOLD_ECDSA_CUSTODY_POLICY_YAML,
         "b6_cbom_siem_governance/prometheus_cryptoshield_alerts.yaml": PROMETHEUS_CRYPTOSHIELD_ALERTS_YAML,
         "b6_cbom_siem_governance/splunk_sentinel_cryptoshield_cef_rules.yaml": SPLUNK_SENTINEL_CRYPTOSHIELD_CEF_RULES_YAML,
         "b6_cbom_siem_governance/cbom_governance_policy.json": CBOM_GOVERNANCE_POLICY_JSON,
@@ -6115,7 +6215,7 @@ def generate_industry_plan_b_kit(out_dir: Path) -> Dict[str, Any]:
         written.append(rel)
 
     manifest = {
-        "kit_version": "2.18.0-planb-wave-b4-ci-oidc-supplychain-signing",
+        "kit_version": "2.19.0-planb-wave-b5-multisig-psbt-hsm-custody",
         "scope": "Plan B General Industry Quick-Win Non-PQC & Hybrid Protection Suite (Workstreams B1-B6)",
         "epistemic_basis": "OFFICIAL_POLICY (Chrome 164 Mar 15 2027, NSA PP-26-4956, NIST IR 8547, RFC 8784, RFC 8725, RFC 10024, EIP-2537, BIP-360 P2MR)",
         "workstreams": {
@@ -6193,6 +6293,10 @@ def generate_industry_plan_b_kit(out_dir: Path) -> Dict[str, Any]:
                 "Institutional Bitcoin BIP-380 SegWit wsh(sortedmulti) Descriptor Policy YAML",
                 "Standalone ERC-4337 / Safe Commit-Reveal & EIP-7702 Reject Guard (Solidity)",
                 "Institutional EVM EIP-7702 Delegation Blocklist & Mempool Sweep Policy YAML",
+                "Institutional Bitcoin BIP-174 / BIP-370 (PSBT v2) Air-Gapped Signing Policy YAML",
+                "FIPS 140-3 Level 3 HSM / PKCS#11 Hedged ECDSA & Post-Sign Verify Policy YAML",
+                "Institutional Gnosis Safe v1.4.1+ Timelock & EIP-712 Guard Policy JSON",
+                "Institutional Threshold ECDSA / MPC Custody Policy (CGGMP21 / DKLs23) YAML",
             ],
             "B6_P1_CBOM_SIEM_Governance": [
                 "Prometheus / Alertmanager CBOM Governance Alert Rules YAML",
@@ -6526,6 +6630,7 @@ _RULE_TO_WORKSTREAM: Dict[str, Tuple[str, str, str]] = {
     "ecc-secp256k1-standalone": ("B5", "P1", "Audit on-chain key exposure & adopt hash-hidden P2WPKH/unspent EOAs + CommitRevealCustodyVault"),
     "sec-btc-extended-privkey": ("B5", "P0", "Purge Bitcoin xprv/yprv/zprv/tprv immediately, rotate compromised seed, and store strictly xpub watch-only descriptors"),
     "custody-eip7702-or-descriptor-weak": ("B5", "P1", "Migrate Taproot/P2PK descriptors to wsh(sortedmulti(2,...)) and reject EIP-7702 delegated EOAs using standalone CommitRevealCustodyGuard"),
+    "custody-psbt-hsm-mpc-weak": ("B5", "P0", "Enforce PSBT v2 SIGHASH_ALL + hash-hidden outputs (`btc_psbt_airgap_signing_policy.yaml`), FIPS 140-3 L3 non-extractable Hedged ECDSA HSM (`hsm_pkcs11_hedged_ecdsa_policy.yaml`), Safe Timelock Guard (`eth_safe_timelock_guard_policy.json`), and CGGMP21/DKLs23 MPC with ZKP & identifiable abort (`mpc_threshold_ecdsa_custody_policy.yaml`)"),
     # B6 [P1] CBOM / OPA / K8s Fleet Governance (mapped into B4 supply-chain/governance bucket)
     "governance-cbom-policy-weak": ("B4", "P1", "Enforce fail-closed CBOM governance (max_forbidden=0, max_deprecated_deadline=0, allow_unknown=false), OPA default allow := false (`opa_cbom_pqc_gate.rego`), and K8s Restricted PSS (`k8s_cronjob_cbom_fleet_audit.yaml`)"),
 }
@@ -6720,6 +6825,8 @@ def _rewrite_config_line_safely(
     is_spire_conf: bool = False,
     vault_pki_res_type: str = "",
     vault_pki_key_mode: str = "",
+    is_custody_policy_file: bool = False,
+    is_json_file: bool = False,
 ) -> Tuple[str, List[str]]:
     """Apply conservative, directive-anchored Plan B rewrites preserving comments, CRLF, and unrelated flags."""
     if is_go_file or is_rust_file:
@@ -7870,6 +7977,104 @@ def _rewrite_config_line_safely(
             updated = f"{vp_lead}{vp_body}"
             notes.append("Disable HashiCorp Vault PKI role allow_glob_domains (Wave B4.3)")
 
+    # Rule 20 (Wave B5.3 / RT-B53-10 / RT-B53-13): Custody Policy safe dry-run boolean guardrails
+    # Strictly string-aware for JSON (never mutates JSON string values!) and line-anchored for YAML!
+    if is_custody_policy_file:
+        _CUSTODY_SET_FALSE_KEYS = frozenset({
+            "key_extractable",
+            "allow_raw_hash_blind_signing",
+            "allow_delegatecall",
+            "allow_blind_eth_sign",
+            "allow_unlimited_erc20_approvals",
+        })
+        _CUSTODY_SET_TRUE_KEYS = frozenset({
+            "post_sign_self_verify_required",
+            "forbid_p2tr_and_p2pk_outputs",
+            "require_change_output_verification",
+            "mandatory_hedged_rfc6979_and_post_sign_verify",
+            "require_identifiable_abort",
+            "require_paillier_blum_and_no_small_factors_zkp",
+            "forbid_single_vendor_colocated_shares",
+            "forbid_eip7702_delegated_owners",
+            "require_full_utxo_verification",
+            "require_bip32_derivation_origin",
+            "require_zero_private_key_export",
+            "key_sensitive",
+            "require_contract_only_safe",
+            "require_eip712_domain_chain_id_binding",
+        })
+        if is_json_file:
+            # Walk JSON tokens on the line so string VALUES like `"notes": "Never set allow_delegatecall: true"` are NEVER mutated!
+            out_chunks: List[str] = []
+            pos_j = 0
+            n_j = len(updated)
+            changed_f = False
+            changed_t = False
+            while pos_j < n_j:
+                ch = updated[pos_j]
+                if ch == '"':
+                    # Parse full double-quoted JSON string literal
+                    s_start = pos_j
+                    pos_j += 1
+                    while pos_j < n_j:
+                        if updated[pos_j] == "\\" and pos_j + 1 < n_j:
+                            pos_j += 2
+                            continue
+                        if updated[pos_j] == '"':
+                            pos_j += 1
+                            break
+                        pos_j += 1
+                    str_tok = updated[s_start:pos_j]
+                    key_raw = str_tok[1:-1] if len(str_tok) >= 2 and str_tok.endswith('"') else ""
+                    key_low = key_raw.lower()
+                    # Check if this quoted string is a JSON object property key (followed by optional whitespace + `:`)
+                    m_colon = re.match(r"\s*:\s*", updated[pos_j:])
+                    if m_colon and (key_low in _CUSTODY_SET_FALSE_KEYS or key_low in _CUSTODY_SET_TRUE_KEYS):
+                        val_start = pos_j + m_colon.end()
+                        if key_low in _CUSTODY_SET_FALSE_KEYS:
+                            m_bool = re.match(r"true(?=\s*(?:[,}\]]|$))", updated[val_start:])
+                            if m_bool:
+                                out_chunks.append(str_tok + updated[pos_j:val_start] + "false")
+                                pos_j = val_start + m_bool.end()
+                                changed_f = True
+                                continue
+                        else:
+                            m_bool = re.match(r"false(?=\s*(?:[,}\]]|$))", updated[val_start:])
+                            if m_bool:
+                                out_chunks.append(str_tok + updated[pos_j:val_start] + "true")
+                                pos_j = val_start + m_bool.end()
+                                changed_t = True
+                                continue
+                    out_chunks.append(str_tok)
+                else:
+                    out_chunks.append(ch)
+                    pos_j += 1
+            if changed_f or changed_t:
+                updated = "".join(out_chunks)
+                if changed_f:
+                    notes.append("Harden custody policy guardrail to fail-closed false (Wave B5.3)")
+                if changed_t:
+                    notes.append("Harden custody policy guardrail to fail-closed true (Wave B5.3)")
+        else:
+            # YAML: strictly line-start anchored so prose values like `description: "Never set key_extractable: true"` are NEVER mutated!
+            _cf_yaml = re.compile(
+                r'^(\s*(?:-\s+)?(?:"(?:' + "|".join(_CUSTODY_SET_FALSE_KEYS) + r')"|\'(?:' + "|".join(_CUSTODY_SET_FALSE_KEYS) + r')\'|(?:' + "|".join(_CUSTODY_SET_FALSE_KEYS) + r'))\s*:\s*)(?:true|yes|on)(\s*)$',
+                re.IGNORECASE,
+            )
+            _ct_yaml = re.compile(
+                r'^(\s*(?:-\s+)?(?:"(?:' + "|".join(_CUSTODY_SET_TRUE_KEYS) + r')"|\'(?:' + "|".join(_CUSTODY_SET_TRUE_KEYS) + r')\'|(?:' + "|".join(_CUSTODY_SET_TRUE_KEYS) + r'))\s*:\s*)(?:false|no|off)(\s*)$',
+                re.IGNORECASE,
+            )
+            m_cfy = _cf_yaml.match(updated)
+            if m_cfy:
+                updated = f"{m_cfy.group(1)}false{m_cfy.group(2)}"
+                notes.append("Harden custody policy guardrail to fail-closed false (Wave B5.3)")
+            else:
+                m_cty = _ct_yaml.match(updated)
+                if m_cty:
+                    updated = f"{m_cty.group(1)}true{m_cty.group(2)}"
+                    notes.append("Harden custody policy guardrail to fail-closed true (Wave B5.3)")
+
     return f"{updated}{trail_ws}{comment}{eol}", notes
 
 
@@ -7916,6 +8121,7 @@ _RULE_TO_STANDARD_FALLBACK: Dict[str, str] = {
     "ecc-secp256k1-standalone": "secp256k1",
     "sec-btc-extended-privkey": "compromised-private-key",
     "custody-eip7702-or-descriptor-weak": "secp256k1",
+    "custody-psbt-hsm-mpc-weak": "secp256k1",
     "governance-cbom-policy-weak": "cbom-policy-fail-open",
 }
 
@@ -8071,8 +8277,10 @@ def generate_industry_remediation_plan(
         if not path.is_file():
             continue
         pname_l = path.name.lower()
+        is_json_file = path.suffix.lower() == ".json"
         if (
             path.suffix.lower() not in config_exts
+            and not is_json_file
             and pname_l not in config_names
             and not pname_l.startswith((".env.", "dockerfile."))
             and not (pname_l == "config" and path.parent.name.lower() in {".ssh", "ssh"})
@@ -8084,6 +8292,20 @@ def generate_industry_remediation_plan(
             continue
 
         full_orig = "".join(orig_lines)
+        # RT-B53-10: Strip YAML comments before checking custody policy markers so `# timelock_delay_seconds` comments never trigger Rule 20!
+        custody_probe_text = full_orig if is_json_file else "\n".join(_split_line_and_comment(ln, is_properties=False)[0] for ln in orig_lines)
+        is_custody_policy_file = (
+            path.suffix.lower() in {".yaml", ".yml", ".json"}
+            and bool(
+                re.search(
+                    r"\b(?:BitcoinPsbtSigningPolicy|HsmCustodySignerPolicy|MpcThresholdCustodyPolicy|eth_safe_timelock_guard_policy|psbt_version_min|allowed_sighash_types|ecdsa_nonce_mode|post_sign_self_verify_required|require_paillier_blum_and_no_small_factors_zkp|forbid_eip7702_delegated_owners|allow_blind_eth_sign|timelock_delay_seconds|require_full_utxo_verification|require_zero_private_key_export)\b",
+                    custody_probe_text,
+                )
+            )
+        )
+        # Keep `.json` scoped strictly to Wave B5.3 custody policies so zero unrelated JSON files are ever mutated!
+        if is_json_file and not is_custody_policy_file:
+            continue
         is_swanctl = path.name.lower() == "swanctl.conf" or (
             bool(re.search(r"\bconnections\s*\{", full_orig, re.IGNORECASE))
             and bool(re.search(r"\b(?:proposals|esp_proposals|ike_proposals|ppk_required|ppk_id)\s*=", full_orig, re.IGNORECASE))
@@ -8523,6 +8745,8 @@ def generate_industry_remediation_plan(
                 is_spire_conf=is_spire_conf,
                 vault_pki_res_type=line_hcl_res,
                 vault_pki_key_mode=vault_pki_key_mode_by_lineno.get(idx + 1, ""),
+                is_custody_policy_file=is_custody_policy_file,
+                is_json_file=is_json_file,
             )
             new_lines.append(rewritten)
             for n in line_notes:

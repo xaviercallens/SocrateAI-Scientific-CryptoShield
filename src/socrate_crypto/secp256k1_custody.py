@@ -11,11 +11,14 @@ Strict Defensive Boundary:
 
 from __future__ import annotations
 
+import base64
+import hashlib
 import json
 import math
 import re
+import struct
 from pathlib import Path
-from typing import Any, Dict, List, Optional, Tuple
+from typing import Any, Dict, List, Optional, Sequence, Tuple
 
 from .threat_feed import read_regular_file_bounded, strict_json_loads
 from .user_rex import reject_symlink_components
@@ -2100,3 +2103,782 @@ def write_secp256k1_wave2_templates(out_dir: Path) -> List[str]:
         "p1_secp256k1_custody/CommitRevealCustodyVault.sol",
         "p1_secp256k1_custody/secp256k1_custody_policy.json",
     ]
+
+
+# ---------------------------------------------------------------------------
+# Plan B Wave B5.3 — BIP-174 / BIP-370 (PSBT v0/v2) Binary Custody Auditor
+# ---------------------------------------------------------------------------
+
+_PSBT_MAGIC = b"psbt\xff"
+_MAX_PSBT_BYTES = 2 * 1024 * 1024  # 2 MiB hard cap
+_MAX_PSBT_MAPS = 2000
+_MAX_PSBT_KV_PER_MAP = 4096
+_MAX_BTC_SATS = 21_000_000 * 100_000_000  # Bitcoin consensus MAX_MONEY (2.1e15 sats)
+# BIP-32 mainnet/testnet/SLIP-132 extended private key version prefixes (NEVER allowed in PSBT!)
+_BIP32_XPRV_VERSION_MAGICS = frozenset({
+    bytes.fromhex("0488ade4"),  # xprv
+    bytes.fromhex("04358394"),  # tprv
+    bytes.fromhex("049d7878"),  # yprv
+    bytes.fromhex("04b2430c"),  # zprv
+    bytes.fromhex("0295b005"),  # Yprv
+    bytes.fromhex("02aa7a99"),  # Zprv
+    bytes.fromhex("044a4e28"),  # uprv
+    bytes.fromhex("045f18bc"),  # vprv
+})
+_ASCII_XPRV_BYTES_RE = re.compile(
+    rb"(?:xprv|tprv|yprv|zprv|Yprv|Zprv|uprv|vprv)[1-9A-HJ-NP-Za-km-z]{90,115}"
+)
+_NATIVE_SEGWIT_SCRIPTS = frozenset({"P2WPKH", "P2WSH", "P2TR", "P2MR"})
+
+
+def _scan_bytes_for_xprv(buf: bytes) -> bool:
+    """Detect embedded 78-byte binary BIP-32/SLIP-132 xprv payloads OR ASCII Base58 xprv strings (RT-B53-03)."""
+    if not buf:
+        return False
+    if _ASCII_XPRV_BYTES_RE.search(buf):
+        return True
+    n = len(buf)
+    if n >= 78:
+        for magic in _BIP32_XPRV_VERSION_MAGICS:
+            pos = 0
+            while True:
+                idx = buf.find(magic, pos)
+                if idx == -1 or idx + 78 > n:
+                    break
+                # BIP-32 serialized private key always has 0x00 prefix byte at offset 45
+                if buf[idx + 45] == 0x00:
+                    return True
+                pos = idx + 1
+    return False
+
+
+def _encode_compact_size(n: int) -> bytes:
+    if isinstance(n, bool) or not isinstance(n, int) or n < 0 or n > 0xFFFFFFFFFFFFFFFF:
+        raise ValueError(f"Invalid CompactSize integer: {n!r}")
+    if n < 0xFD:
+        return bytes([n])
+    if n <= 0xFFFF:
+        return b"\xfd" + struct.pack("<H", n)
+    if n <= 0xFFFFFFFF:
+        return b"\xfe" + struct.pack("<I", n)
+    return b"\xff" + struct.pack("<Q", n)
+
+
+def _read_compact_size(buf: bytes, offset: int) -> Tuple[int, int]:
+    """Decode a canonical minimal Bitcoin CompactSize varint (fail-closed on non-minimal or truncated)."""
+    if offset >= len(buf):
+        raise ValueError("Truncated PSBT CompactSize varint")
+    first = buf[offset]
+    offset += 1
+    if first < 0xFD:
+        return first, offset
+    if first == 0xFD:
+        if offset + 2 > len(buf):
+            raise ValueError("Truncated 2-byte CompactSize varint")
+        val = struct.unpack_from("<H", buf, offset)[0]
+        if val < 0xFD:
+            raise ValueError("Non-canonical CompactSize varint (0xfd for < 253)")
+        return val, offset + 2
+    if first == 0xFE:
+        if offset + 4 > len(buf):
+            raise ValueError("Truncated 4-byte CompactSize varint")
+        val = struct.unpack_from("<I", buf, offset)[0]
+        if val <= 0xFFFF:
+            raise ValueError("Non-canonical CompactSize varint (0xfe for <= 65535)")
+        return val, offset + 4
+    if offset + 8 > len(buf):
+        raise ValueError("Truncated 8-byte CompactSize varint")
+    val = struct.unpack_from("<Q", buf, offset)[0]
+    if val <= 0xFFFFFFFF:
+        raise ValueError("Non-canonical CompactSize varint (0xff for <= 0xFFFFFFFF)")
+    return val, offset + 8
+
+
+def _read_psbt_map(buf: bytes, offset: int) -> Tuple[List[Tuple[bytes, bytes]], int]:
+    """Read one BIP-174 key-value map up to the 0x00 separator, rejecting duplicate keys."""
+    entries: List[Tuple[bytes, bytes]] = []
+    seen_keys: set = set()
+    kv_count = 0
+    while True:
+        if offset >= len(buf):
+            raise ValueError("Unexpected EOF while reading PSBT map (missing 0x00 separator)")
+        key_len, offset = _read_compact_size(buf, offset)
+        if key_len == 0:
+            return entries, offset
+        kv_count += 1
+        if kv_count > _MAX_PSBT_KV_PER_MAP:
+            raise ValueError("PSBT map exceeded maximum allowed key-value entries")
+        if offset + key_len > len(buf):
+            raise ValueError("Truncated PSBT key bytes")
+        key = buf[offset : offset + key_len]
+        offset += key_len
+        if key in seen_keys:
+            raise ValueError(f"Duplicate PSBT map key detected: {key.hex()}")
+        seen_keys.add(key)
+        val_len, offset = _read_compact_size(buf, offset)
+        if offset + val_len > len(buf):
+            raise ValueError("Truncated PSBT value bytes")
+        val = buf[offset : offset + val_len]
+        offset += val_len
+        entries.append((key, val))
+
+
+def _validate_bip32_derivation(kt: int, key: bytes, val: bytes, idx: int) -> None:
+    """Strictly validate BIP-174 0x06 and BIP-371 0x16 derivation key/value lengths (RT-B53-09)."""
+    if kt == 0x06:
+        if len(key) not in (34, 66):
+            raise ValueError(f"Malformed PSBT_IN_BIP32_DERIVATION key length ({len(key)}) on input[{idx}]")
+        if len(val) < 4 or (len(val) - 4) % 4 != 0:
+            raise ValueError(f"Malformed PSBT_IN_BIP32_DERIVATION value length ({len(val)}) on input[{idx}]")
+    elif kt == 0x16:
+        if len(key) != 33:
+            raise ValueError(f"Malformed PSBT_IN_TAP_BIP32_DERIVATION key length ({len(key)}) on input[{idx}]")
+        n_hashes, off = _read_compact_size(val, 0)
+        rem_off = off + n_hashes * 32
+        if rem_off + 4 > len(val) or (len(val) - rem_off - 4) % 4 != 0:
+            raise ValueError(f"Malformed PSBT_IN_TAP_BIP32_DERIVATION value on input[{idx}]")
+
+
+def _classify_script_pubkey(spk: bytes) -> str:
+    """Classify standard Bitcoin scriptPubKey bytes into script family (incl. bare P2MS, RT-B53-08)."""
+    n = len(spk)
+    if n == 22 and spk[0] == 0x00 and spk[1] == 0x14:
+        return "P2WPKH"
+    if n == 34 and spk[0] == 0x00 and spk[1] == 0x20:
+        return "P2WSH"
+    if n == 34 and spk[0] == 0x51 and spk[1] == 0x20:
+        return "P2TR"
+    if n == 34 and spk[0] == 0x52 and spk[1] == 0x20:
+        return "P2MR"
+    if n == 25 and spk[0:3] == b"\x76\xa9\x14" and spk[23:25] == b"\x88\xac":
+        return "P2PKH"
+    if n == 23 and spk[0:2] == b"\xa9\x14" and spk[22] == 0x87:
+        return "P2SH"
+    if (n == 35 and spk[0] == 0x21 and spk[1] in (0x02, 0x03) and spk[34] == 0xAC) or (
+        n == 67 and spk[0] == 0x41 and spk[1] == 0x04 and spk[66] == 0xAC
+    ):
+        return "P2PK"
+    # Bare multisig P2MS: OP_m (<33B|65B pubkey>){n} OP_n OP_CHECKMULTISIG (0xae)
+    if n >= 37 and 0x51 <= spk[0] <= 0x60 and spk[-1] == 0xAE and 0x51 <= spk[-2] <= 0x60:
+        m_req = spk[0] - 0x50
+        n_decl = spk[-2] - 0x50
+        if 1 <= m_req <= n_decl <= 16:
+            pos = 1
+            k_cnt = 0
+            valid_p2ms = True
+            while pos < n - 2:
+                plen = spk[pos]
+                if plen == 33 and pos + 1 + 33 <= n - 2 and spk[pos + 1] in (0x02, 0x03):
+                    pos += 34
+                    k_cnt += 1
+                elif plen == 65 and pos + 1 + 65 <= n - 2 and spk[pos + 1] == 0x04:
+                    pos += 66
+                    k_cnt += 1
+                else:
+                    valid_p2ms = False
+                    break
+            if valid_p2ms and pos == n - 2 and k_cnt == n_decl:
+                return "P2MS"
+    if n >= 1 and spk[0] == 0x6A:
+        return "OP_RETURN"
+    return "UNKNOWN"
+
+
+def _parse_bitcoin_tx(
+    tx_bytes: bytes,
+    *,
+    allow_witness: bool,
+    require_empty_scriptsig: bool = False,
+) -> Tuple[bytes, List[Tuple[bytes, int]], List[Tuple[int, bytes]]]:
+    """Parse a Bitcoin transaction (legacy or BIP-144 SegWit) returning `(txid_le_32b, [(prev_txid, vout)], [(amt, spk)])`."""
+    if len(tx_bytes) < 10:
+        raise ValueError("Truncated Bitcoin transaction")
+    off = 0
+    version_bytes = tx_bytes[0:4]
+    off += 4
+    has_witness = False
+    if off + 2 <= len(tx_bytes) and tx_bytes[off] == 0x00 and tx_bytes[off + 1] != 0x00:
+        if not allow_witness:
+            raise ValueError("BIP-174 violation: PSBT_GLOBAL_UNSIGNED_TX must use non-witness serialization")
+        if tx_bytes[off + 1] != 0x01:
+            raise ValueError("Invalid BIP-144 SegWit flag byte")
+        has_witness = True
+        off += 2
+
+    nonwit_body_start = off
+    in_cnt, off = _read_compact_size(tx_bytes, off)
+    if in_cnt == 0 or in_cnt > _MAX_PSBT_MAPS:
+        raise ValueError(f"Invalid Bitcoin transaction input count: {in_cnt}")
+    outpoints: List[Tuple[bytes, int]] = []
+    for _ in range(in_cnt):
+        if off + 36 > len(tx_bytes):
+            raise ValueError("Truncated Bitcoin tx input outpoint")
+        prev_txid = tx_bytes[off : off + 32]
+        vout = struct.unpack_from("<I", tx_bytes, off + 32)[0]
+        off += 36
+        script_len, off = _read_compact_size(tx_bytes, off)
+        if require_empty_scriptsig and script_len != 0:
+            raise ValueError("BIP-174 violation: unsigned tx input scriptSig must be empty")
+        if off + script_len + 4 > len(tx_bytes):
+            raise ValueError("Truncated Bitcoin tx input scriptSig or sequence")
+        off += script_len + 4
+        outpoints.append((prev_txid, vout))
+
+    out_cnt, off = _read_compact_size(tx_bytes, off)
+    if out_cnt == 0 or out_cnt > _MAX_PSBT_MAPS:
+        raise ValueError(f"Invalid Bitcoin transaction output count: {out_cnt}")
+    outputs: List[Tuple[int, bytes]] = []
+    out_sum = 0
+    for _ in range(out_cnt):
+        if off + 8 > len(tx_bytes):
+            raise ValueError("Truncated Bitcoin tx output amount")
+        amt = struct.unpack_from("<q", tx_bytes, off)[0]
+        if amt < 0 or amt > _MAX_BTC_SATS:
+            raise ValueError(f"Out-of-range Bitcoin tx output amount: {amt}")
+        out_sum += amt
+        if out_sum > _MAX_BTC_SATS:
+            raise ValueError("Bitcoin tx output sum exceeds MAX_MONEY")
+        off += 8
+        spk_len, off = _read_compact_size(tx_bytes, off)
+        if off + spk_len > len(tx_bytes):
+            raise ValueError("Truncated Bitcoin tx output scriptPubKey")
+        spk = tx_bytes[off : off + spk_len]
+        off += spk_len
+        outputs.append((amt, spk))
+    nonwit_body_end = off
+
+    if has_witness:
+        for _ in range(in_cnt):
+            n_stack, off = _read_compact_size(tx_bytes, off)
+            if n_stack > _MAX_PSBT_KV_PER_MAP:
+                raise ValueError("Excessive witness stack items in Bitcoin transaction")
+            for _ in range(n_stack):
+                item_len, off = _read_compact_size(tx_bytes, off)
+                if off + item_len > len(tx_bytes):
+                    raise ValueError("Truncated witness stack item in Bitcoin transaction")
+                off += item_len
+
+    if off + 4 != len(tx_bytes):
+        raise ValueError("Trailing or missing locktime bytes in Bitcoin transaction")
+    locktime_bytes = tx_bytes[off : off + 4]
+    nonwit_raw = version_bytes + tx_bytes[nonwit_body_start:nonwit_body_end] + locktime_bytes
+    txid_le = hashlib.sha256(hashlib.sha256(nonwit_raw).digest()).digest()
+    return txid_le, outpoints, outputs
+
+
+def _parse_unsigned_tx_v0(tx_bytes: bytes) -> Tuple[List[Tuple[bytes, int]], List[Tuple[int, bytes]]]:
+    """Parse a BIP-174 PSBT v0 non-witness unsigned transaction returning `(outpoints, outputs)`."""
+    _txid, outpoints, outputs = _parse_bitcoin_tx(tx_bytes, allow_witness=False, require_empty_scriptsig=True)
+    return outpoints, outputs
+
+
+def _sighash_name(val: int) -> str:
+    base = val & 0x1F
+    acp = bool(val & 0x80)
+    if val == 0x00:
+        return "SIGHASH_DEFAULT(0x00)"
+    names = {0x01: "SIGHASH_ALL", 0x02: "SIGHASH_NONE", 0x03: "SIGHASH_SINGLE"}
+    lbl = names.get(base, f"SIGHASH_UNKNOWN(0x{val:02x})")
+    return f"{lbl}|ANYONECANPAY(0x{val:02x})" if acp else f"{lbl}(0x{val:02x})"
+
+
+def build_test_psbt_v2(
+    *,
+    inputs: Sequence[Dict[str, Any]],
+    outputs: Sequence[Dict[str, Any]],
+    tx_version: int = 2,
+    global_xpubs: Sequence[bytes] = (),
+) -> bytes:
+    """Build a spec-compliant binary BIP-370 (PSBT v2) payload for deterministic offline testing."""
+    def _kv(k: bytes, v: bytes) -> bytes:
+        return _encode_compact_size(len(k)) + k + _encode_compact_size(len(v)) + v
+
+    parts: List[bytes] = [_PSBT_MAGIC]
+    # Global map: PSBT_GLOBAL_TX_VERSION (0x02), INPUT_COUNT (0x04), OUTPUT_COUNT (0x05), PSBT_VERSION (0xFB)
+    parts.append(_kv(b"\x02", struct.pack("<i", tx_version)))
+    parts.append(_kv(b"\x04", _encode_compact_size(len(inputs))))
+    parts.append(_kv(b"\x05", _encode_compact_size(len(outputs))))
+    parts.append(_kv(b"\xfb", struct.pack("<I", 2)))
+    for xpub in global_xpubs:
+        parts.append(_kv(b"\x01" + xpub, b"\x01\x02\x03\x04" + struct.pack("<III", 0x80000030, 0x80000000, 0x80000002)))
+    parts.append(b"\x00")
+
+    for inp in inputs:
+        txid = bytes(inp.get("prev_txid", b"\x11" * 32))
+        vout = int(inp.get("out_index", 0))
+        parts.append(_kv(b"\x0e", txid))
+        parts.append(_kv(b"\x0f", struct.pack("<I", vout)))
+        if "witness_utxo_sats" in inp and "witness_utxo_spk" in inp:
+            spk = bytes(inp["witness_utxo_spk"])
+            wutxo = struct.pack("<Q", int(inp["witness_utxo_sats"])) + _encode_compact_size(len(spk)) + spk
+            parts.append(_kv(b"\x01", wutxo))
+        if "sighash_type" in inp:
+            parts.append(_kv(b"\x03", struct.pack("<I", int(inp["sighash_type"]))))
+        if inp.get("bip32_derivation", True):
+            pub33 = bytes(inp.get("pubkey33", b"\x02" + b"\x22" * 32))
+            parts.append(_kv(b"\x06" + pub33, b"\xaa\xbb\xcc\xdd" + struct.pack("<III", 0x80000030, 0x80000000, 0x80000002)))
+        parts.append(b"\x00")
+
+    for out in outputs:
+        amt = int(out["amount_sats"])
+        spk = bytes(out["script_pubkey"])
+        parts.append(_kv(b"\x00", struct.pack("<Q", amt)))
+        parts.append(_kv(b"\x01", spk))
+        parts.append(b"\x00")
+
+    return b"".join(parts)
+
+
+def audit_psbt_bytes(
+    raw_bytes: bytes,
+    *,
+    max_fee_share_pct: float = 5.0,
+    max_fee_sats: int = 1_000_000,
+) -> Dict[str, Any]:
+    """Offline BIP-174 / BIP-370 binary PSBT v0/v2 cryptographic custody auditor (hardened).
+
+    Checks:
+      - Fail-closed parameter bounds (rejects NaN/Inf/<=0/>100 fee_share_pct & bool/negative/overflow max_fee_sats).
+      - Canonical magic (`psbt\\xff`), minimal CompactSize varints, no duplicate keys, no trailing garbage,
+        mandatory BIP-370 v2 fields (`0x02`, `0x04`, `0x05`, `0x0e`, `0x0f`), non-zero inputs/outputs, `MAX_MONEY`.
+      - Universal `xprv` scan (binary 78-byte BIP-32/SLIP-132 + ASCII Base58) across global, input & output keys/values.
+      - Strict `SIGHASH_ALL` (0x01) on `0x03`, `PSBT_IN_PARTIAL_SIG` (`0x02`), and Taproot sigs (`0x13`/`0x14`).
+      - Real `PSBT_IN_NON_WITNESS_UTXO` tx parsing, `sha256d == prev_txid`, `WITNESS_UTXO` cross-check, and
+        CVE-2020-14199 enforcement (non-native-SegWit inputs require `NON_WITNESS_UTXO`).
+      - Strict BIP-174/371 derivation validation (`0x06`/`0x16`), P2PK/P2MS/P2TR/Taproot-field detection, and funded `OP_RETURN` burn detection.
+    """
+    if isinstance(max_fee_share_pct, bool) or not isinstance(max_fee_share_pct, (int, float)):
+        raise ValueError(f"max_fee_share_pct must be a finite number in (0, 100], got {max_fee_share_pct!r}")
+    if not math.isfinite(float(max_fee_share_pct)) or float(max_fee_share_pct) <= 0.0 or float(max_fee_share_pct) > 100.0:
+        raise ValueError(f"max_fee_share_pct must be in (0, 100], got {max_fee_share_pct!r}")
+    if isinstance(max_fee_sats, bool) or not isinstance(max_fee_sats, int) or max_fee_sats < 0 or max_fee_sats > _MAX_BTC_SATS:
+        raise ValueError(f"max_fee_sats must be an integer in [0, {_MAX_BTC_SATS}], got {max_fee_sats!r}")
+    if not isinstance(raw_bytes, (bytes, bytearray)):
+        raise ValueError("PSBT input must be raw bytes")
+    data = bytes(raw_bytes)
+    if len(data) > _MAX_PSBT_BYTES:
+        raise ValueError(f"PSBT exceeds maximum size cap ({_MAX_PSBT_BYTES} bytes)")
+    if len(data) < 6 or not data.startswith(_PSBT_MAGIC):
+        raise ValueError("Invalid PSBT magic header (expected BIP-174 0x70736274ff)")
+
+    offset = len(_PSBT_MAGIC)
+    global_map, offset = _read_psbt_map(data, offset)
+    findings: List[Dict[str, Any]] = []
+
+    psbt_version = 0
+    v0_unsigned_tx: Optional[bytes] = None
+    v2_tx_version: Optional[int] = None
+    v2_in_cnt: Optional[int] = None
+    v2_out_cnt: Optional[int] = None
+
+    for k, v in global_map:
+        kt = k[0]
+        if (kt == 0x01 and len(k) >= 5 and k[1:5] in _BIP32_XPRV_VERSION_MAGICS) or _scan_bytes_for_xprv(k) or _scan_bytes_for_xprv(v):
+            findings.append({
+                "rule_id": "psbt-xprv-or-private-key-leak",
+                "severity": "CRITICAL",
+                "location": f"psbt:global:0x{kt:02x}",
+                "summary": "PSBT global map embeds a BIP-32/SLIP-132 extended PRIVATE key (binary or Base58 xprv/tprv/yprv/zprv).",
+                "remediation": "Purge PSBT immediately, rotate compromised seed, and export strictly watch-only xpub descriptors.",
+                "matched_token": "psbt-xprv-leak",
+            })
+        if kt == 0xFB:
+            if len(k) != 1 or len(v) != 4:
+                raise ValueError("Malformed PSBT_GLOBAL_VERSION entry")
+            psbt_version = struct.unpack("<I", v)[0]
+        elif kt == 0x00 and len(k) == 1:
+            v0_unsigned_tx = v
+        elif kt == 0x02 and len(k) == 1:
+            if len(v) != 4:
+                raise ValueError("Malformed PSBT_GLOBAL_TX_VERSION (0x02) entry")
+            v2_tx_version = struct.unpack("<i", v)[0]
+        elif kt == 0x04 and len(k) == 1:
+            v2_in_cnt, end_c = _read_compact_size(v, 0)
+            if end_c != len(v):
+                raise ValueError("Malformed PSBT_GLOBAL_INPUT_COUNT")
+        elif kt == 0x05 and len(k) == 1:
+            v2_out_cnt, end_c = _read_compact_size(v, 0)
+            if end_c != len(v):
+                raise ValueError("Malformed PSBT_GLOBAL_OUTPUT_COUNT")
+
+    if psbt_version == 0:
+        if v0_unsigned_tx is None:
+            raise ValueError("PSBT v0 missing required PSBT_GLOBAL_UNSIGNED_TX (0x00)")
+        v0_outpoints, v0_outputs = _parse_unsigned_tx_v0(v0_unsigned_tx)
+        in_cnt = len(v0_outpoints)
+        out_cnt = len(v0_outputs)
+    elif psbt_version == 2:
+        if v0_unsigned_tx is not None:
+            raise ValueError("BIP-370 violation: PSBT v2 must not include PSBT_GLOBAL_UNSIGNED_TX (0x00)")
+        if v2_tx_version is None or v2_tx_version < 2:
+            raise ValueError(f"BIP-370 violation: PSBT v2 missing or invalid PSBT_GLOBAL_TX_VERSION (>=2), got {v2_tx_version!r}")
+        if v2_in_cnt is None or v2_out_cnt is None:
+            raise ValueError("PSBT v2 missing required INPUT_COUNT (0x04) or OUTPUT_COUNT (0x05)")
+        if v2_in_cnt == 0 or v2_out_cnt == 0:
+            raise ValueError("PSBT v2 must contain at least 1 input and 1 output")
+        if v2_in_cnt > _MAX_PSBT_MAPS or v2_out_cnt > _MAX_PSBT_MAPS:
+            raise ValueError("PSBT v2 input/output count exceeds safety cap")
+        in_cnt, out_cnt = v2_in_cnt, v2_out_cnt
+        v0_outpoints = []
+        v0_outputs = []
+    else:
+        raise ValueError(f"Unsupported PSBT version: {psbt_version}")
+
+    input_maps: List[List[Tuple[bytes, bytes]]] = []
+    for _ in range(in_cnt):
+        im, offset = _read_psbt_map(data, offset)
+        input_maps.append(im)
+    output_maps: List[List[Tuple[bytes, bytes]]] = []
+    for _ in range(out_cnt):
+        om, offset = _read_psbt_map(data, offset)
+        output_maps.append(om)
+    if offset != len(data):
+        raise ValueError(f"Trailing {len(data) - offset} unexpected bytes after PSBT maps")
+
+    total_in_sats = 0
+    all_inputs_have_amount = True
+    input_scripts: List[str] = []
+
+    for idx, im in enumerate(input_maps):
+        nw_raw: Optional[bytes] = None
+        w_utxo_parsed: Optional[Tuple[int, bytes]] = None
+        prev_txid_v2: Optional[bytes] = None
+        prev_vout_v2: Optional[int] = None
+        has_deriv = False
+        tap_field_present = False
+        input_tap_emitted = False
+
+        for k, v in im:
+            kt = k[0]
+            if _scan_bytes_for_xprv(k) or _scan_bytes_for_xprv(v):
+                findings.append({
+                    "rule_id": "psbt-xprv-or-private-key-leak",
+                    "severity": "CRITICAL",
+                    "location": f"psbt:input[{idx}]:0x{kt:02x}",
+                    "summary": f"PSBT input[{idx}] embeds a BIP-32/SLIP-132 extended PRIVATE key (binary or Base58).",
+                    "remediation": "Purge PSBT and rotate compromised seed immediately.",
+                    "matched_token": "psbt-xprv-leak",
+                })
+            if kt == 0x00 and len(k) == 1:
+                nw_raw = v
+            elif kt == 0x01 and len(k) == 1:
+                if len(v) < 9:
+                    raise ValueError(f"Truncated PSBT_IN_WITNESS_UTXO on input[{idx}]")
+                amt = struct.unpack_from("<q", v, 0)[0]
+                if amt < 0 or amt > _MAX_BTC_SATS:
+                    raise ValueError(f"Out-of-range WITNESS_UTXO amount on input[{idx}]: {amt}")
+                spk_len, spk_off = _read_compact_size(v, 8)
+                if spk_off + spk_len != len(v):
+                    raise ValueError(f"Malformed WITNESS_UTXO scriptPubKey length on input[{idx}]")
+                w_utxo_parsed = (amt, v[spk_off : spk_off + spk_len])
+            elif kt == 0x02:
+                # RT-B53-02: Inspect trailing sighash byte of PSBT_IN_PARTIAL_SIG
+                if len(k) not in (34, 66) or len(v) < 8:
+                    raise ValueError(f"Malformed PSBT_IN_PARTIAL_SIG on input[{idx}]")
+                sig_sh = v[-1]
+                if sig_sh != 0x01:
+                    findings.append({
+                        "rule_id": "psbt-non-all-sighash",
+                        "severity": "CRITICAL",
+                        "location": f"psbt:input[{idx}]",
+                        "summary": f"PSBT input[{idx}] partial ECDSA signature uses non-SIGHASH_ALL flag {_sighash_name(sig_sh)}.",
+                        "remediation": "Re-sign strictly with `SIGHASH_ALL` (0x01) (`btc_psbt_airgap_signing_policy.yaml`).",
+                        "matched_token": "psbt-non-all-sighash",
+                    })
+            elif kt == 0x03 and len(k) == 1:
+                if len(v) != 4:
+                    raise ValueError(f"Malformed PSBT_IN_SIGHASH_TYPE on input[{idx}]")
+                sh_val = struct.unpack("<I", v)[0]
+                if sh_val != 0x01:
+                    findings.append({
+                        "rule_id": "psbt-non-all-sighash",
+                        "severity": "CRITICAL",
+                        "location": f"psbt:input[{idx}]",
+                        "summary": f"PSBT input[{idx}] requests non-SIGHASH_ALL flag {_sighash_name(sh_val)}, enabling output/fee manipulation.",
+                        "remediation": "Enforce strict `SIGHASH_ALL` (0x01) on all institutional signing policies (`btc_psbt_airgap_signing_policy.yaml`).",
+                        "matched_token": "psbt-non-all-sighash",
+                    })
+            elif kt == 0x06:
+                _validate_bip32_derivation(0x06, k, v, idx)
+                has_deriv = True
+            elif kt == 0x0E and len(k) == 1:
+                if len(v) != 32:
+                    raise ValueError(f"Malformed PSBT_IN_PREVIOUS_TXID (0x0e) on input[{idx}]")
+                prev_txid_v2 = v
+            elif kt == 0x0F and len(k) == 1:
+                if len(v) != 4:
+                    raise ValueError(f"Malformed PSBT_IN_OUTPUT_INDEX (0x0f) on input[{idx}]")
+                prev_vout_v2 = struct.unpack("<I", v)[0]
+            elif kt == 0x13 and len(k) == 1:
+                tap_field_present = True
+                if len(v) not in (64, 65):
+                    raise ValueError(f"Malformed PSBT_IN_TAP_KEY_SIG (0x13) length ({len(v)}) on input[{idx}]")
+                if len(v) == 65 and v[-1] != 0x01:
+                    findings.append({
+                        "rule_id": "psbt-non-all-sighash",
+                        "severity": "CRITICAL",
+                        "location": f"psbt:input[{idx}]",
+                        "summary": f"PSBT input[{idx}] Taproot key-path signature uses non-SIGHASH_ALL flag {_sighash_name(v[-1])}.",
+                        "remediation": "Enforce strict `SIGHASH_ALL` (0x01) and migrate off Taproot (`btc_psbt_airgap_signing_policy.yaml`).",
+                        "matched_token": "psbt-non-all-sighash",
+                    })
+            elif kt == 0x14:
+                tap_field_present = True
+                if len(k) != 65 or len(v) not in (64, 65):
+                    raise ValueError(f"Malformed PSBT_IN_TAP_SCRIPT_SIG (0x14) on input[{idx}]")
+                if len(v) == 65 and v[-1] != 0x01:
+                    findings.append({
+                        "rule_id": "psbt-non-all-sighash",
+                        "severity": "CRITICAL",
+                        "location": f"psbt:input[{idx}]",
+                        "summary": f"PSBT input[{idx}] Taproot script-path signature uses non-SIGHASH_ALL flag {_sighash_name(v[-1])}.",
+                        "remediation": "Enforce strict `SIGHASH_ALL` (0x01) and migrate off Taproot (`btc_psbt_airgap_signing_policy.yaml`).",
+                        "matched_token": "psbt-non-all-sighash",
+                    })
+            elif kt == 0x16:
+                _validate_bip32_derivation(0x16, k, v, idx)
+                has_deriv = True
+                tap_field_present = True
+            elif kt == 0x17 and len(k) == 1:
+                if len(v) != 32:
+                    raise ValueError(f"Malformed PSBT_IN_TAP_INTERNAL_KEY (0x17) on input[{idx}]")
+                tap_field_present = True
+
+        # Resolve expected outpoint (prev_txid, vout)
+        if psbt_version == 2:
+            if prev_txid_v2 is None or prev_vout_v2 is None:
+                raise ValueError(f"BIP-370 violation: PSBT v2 input[{idx}] missing PREVIOUS_TXID (0x0e) or OUTPUT_INDEX (0x0f)")
+            exp_prev_txid, exp_vout = prev_txid_v2, prev_vout_v2
+        else:
+            exp_prev_txid, exp_vout = v0_outpoints[idx]
+
+        nw_parsed: Optional[Tuple[int, bytes]] = None
+        if nw_raw is not None:
+            # RT-B53-01: Parse full previous transaction & verify sha256d(prev_tx) == prev_txid and vout bounds!
+            prev_txid_calc, _prev_ins, prev_outs = _parse_bitcoin_tx(nw_raw, allow_witness=True, require_empty_scriptsig=False)
+            if prev_txid_calc != exp_prev_txid:
+                raise ValueError(f"PSBT input[{idx}] NON_WITNESS_UTXO txid mismatch (fail-closed against UTXO spoofing)")
+            if exp_vout >= len(prev_outs):
+                raise ValueError(f"PSBT input[{idx}] vout={exp_vout} out of range for NON_WITNESS_UTXO ({len(prev_outs)} outputs)")
+            nw_parsed = prev_outs[exp_vout]
+
+        if nw_parsed is not None and w_utxo_parsed is not None:
+            if nw_parsed != w_utxo_parsed:
+                raise ValueError(f"PSBT input[{idx}] WITNESS_UTXO conflicts with NON_WITNESS_UTXO (fail-closed)")
+
+        resolved_utxo = nw_parsed if nw_parsed is not None else w_utxo_parsed
+        if resolved_utxo is None:
+            all_inputs_have_amount = False
+            findings.append({
+                "rule_id": "psbt-missing-utxo-verification",
+                "severity": "HIGH",
+                "location": f"psbt:input[{idx}]",
+                "summary": f"PSBT input[{idx}] omits both WITNESS_UTXO and NON_WITNESS_UTXO, preventing hardware-wallet fee verification.",
+                "remediation": "Attach verified UTXO proofs to every input before air-gapped signing (`btc_psbt_airgap_signing_policy.yaml`).",
+                "matched_token": "psbt-missing-utxo-verification",
+            })
+        else:
+            in_amt, in_spk = resolved_utxo
+            total_in_sats += in_amt
+            if total_in_sats > _MAX_BTC_SATS:
+                raise ValueError("PSBT total input amount exceeds Bitcoin MAX_MONEY")
+            stype = _classify_script_pubkey(in_spk)
+            input_scripts.append(stype)
+            # RT-B53-01 (CVE-2020-14199): Non-native-SegWit inputs MUST supply NON_WITNESS_UTXO!
+            if nw_parsed is None and stype not in _NATIVE_SEGWIT_SCRIPTS:
+                findings.append({
+                    "rule_id": "psbt-missing-utxo-verification",
+                    "severity": "HIGH",
+                    "location": f"psbt:input[{idx}]",
+                    "summary": f"PSBT input[{idx}] ({stype}) provides WITNESS_UTXO without NON_WITNESS_UTXO (CVE-2020-14199 fee-spoofing risk on non-native SegWit/legacy inputs).",
+                    "remediation": "Attach full verified `PSBT_IN_NON_WITNESS_UTXO` for all legacy and P2SH-wrapped inputs (`btc_psbt_airgap_signing_policy.yaml`).",
+                    "matched_token": "psbt-missing-utxo-verification",
+                })
+            if stype in ("P2PK", "P2MS"):
+                findings.append({
+                    "rule_id": "btc-psbt-p2pk-raw-pubkey-exposed",
+                    "severity": "CRITICAL",
+                    "location": f"psbt:input[{idx}]",
+                    "summary": f"PSBT input[{idx}] spends legacy {stype} UTXO with raw exposed secp256k1 public key(s).",
+                    "remediation": "Sweep immediately into fresh hash-hidden P2WSH / P2WPKH or BIP-360 P2MR output.",
+                    "matched_token": "btc-psbt-p2pk-raw-pubkey-exposed",
+                })
+            elif stype == "P2TR":
+                input_tap_emitted = True
+                findings.append({
+                    "rule_id": "btc-psbt-taproot-exposed",
+                    "severity": "HIGH",
+                    "location": f"psbt:input[{idx}]",
+                    "summary": f"PSBT input[{idx}] spends P2TR (Taproot) UTXO exposing x-only secp256k1 pubkey on-chain.",
+                    "remediation": "Migrate cold UTXOs off Taproot onto hash-hidden P2WSH/P2WPKH or BIP-360 P2MR (`btc_psbt_airgap_signing_policy.yaml`).",
+                    "matched_token": "btc-psbt-taproot-exposed",
+                })
+        if tap_field_present and not input_tap_emitted:
+            findings.append({
+                "rule_id": "btc-psbt-taproot-exposed",
+                "severity": "HIGH",
+                "location": f"psbt:input[{idx}]",
+                "summary": f"PSBT input[{idx}] carries Taproot signing/key metadata (`0x13`/`0x14`/`0x16`/`0x17`) exposing x-only secp256k1 pubkeys.",
+                "remediation": "Migrate cold custody flows off Taproot onto hash-hidden P2WSH/P2WPKH or BIP-360 P2MR (`btc_psbt_airgap_signing_policy.yaml`).",
+                "matched_token": "btc-psbt-taproot-exposed",
+            })
+        if not has_deriv:
+            findings.append({
+                "rule_id": "psbt-missing-bip32-derivation",
+                "severity": "MEDIUM",
+                "location": f"psbt:input[{idx}]",
+                "summary": f"PSBT input[{idx}] lacks BIP-32 master-fingerprint derivation path (`PSBT_IN_BIP32_DERIVATION`).",
+                "remediation": "Include full BIP-32 key origin metadata for hardware-wallet verification (`btc_psbt_airgap_signing_policy.yaml`).",
+                "matched_token": "psbt-missing-bip32-derivation",
+            })
+
+    total_out_sats = 0
+    output_scripts: List[str] = []
+    for idx, om in enumerate(output_maps):
+        out_amt: Optional[int] = v0_outputs[idx][0] if psbt_version == 0 else None
+        out_spk: Optional[bytes] = v0_outputs[idx][1] if psbt_version == 0 else None
+        out_tap_field = False
+        out_tap_emitted = False
+        for k, v in om:
+            kt = k[0]
+            if _scan_bytes_for_xprv(k) or _scan_bytes_for_xprv(v):
+                findings.append({
+                    "rule_id": "psbt-xprv-or-private-key-leak",
+                    "severity": "CRITICAL",
+                    "location": f"psbt:output[{idx}]:0x{kt:02x}",
+                    "summary": f"PSBT output[{idx}] embeds a BIP-32/SLIP-132 extended PRIVATE key (binary or Base58).",
+                    "remediation": "Purge PSBT and rotate compromised seed immediately.",
+                    "matched_token": "psbt-xprv-leak",
+                })
+            if kt == 0x00 and len(k) == 1 and psbt_version == 2:
+                if len(v) != 8:
+                    raise ValueError(f"Malformed PSBT_OUT_AMOUNT on output[{idx}]")
+                amt = struct.unpack("<q", v)[0]
+                if amt < 0 or amt > _MAX_BTC_SATS:
+                    raise ValueError(f"Out-of-range PSBT_OUT_AMOUNT on output[{idx}]: {amt}")
+                out_amt = amt
+            elif kt == 0x01 and len(k) == 1 and psbt_version == 2:
+                out_spk = v
+            elif kt in (0x05, 0x07):
+                out_tap_field = True
+        if out_amt is None or out_spk is None:
+            raise ValueError(f"PSBT output[{idx}] missing required amount or scriptPubKey")
+        total_out_sats += out_amt
+        if total_out_sats > _MAX_BTC_SATS:
+            raise ValueError("PSBT total output amount exceeds Bitcoin MAX_MONEY")
+        stype = _classify_script_pubkey(out_spk)
+        output_scripts.append(stype)
+        if stype in ("P2PK", "P2MS"):
+            findings.append({
+                "rule_id": "btc-psbt-p2pk-raw-pubkey-exposed",
+                "severity": "CRITICAL",
+                "location": f"psbt:output[{idx}]",
+                "summary": f"PSBT output[{idx}] sends funds to legacy {stype} script exposing raw secp256k1 pubkey(s) on-chain.",
+                "remediation": "Send strictly to fresh hash-hidden P2WSH / P2WPKH or BIP-360 P2MR outputs (`btc_psbt_airgap_signing_policy.yaml`).",
+                "matched_token": "btc-psbt-p2pk-raw-pubkey-exposed",
+            })
+        elif stype == "P2TR":
+            out_tap_emitted = True
+            findings.append({
+                "rule_id": "btc-psbt-taproot-exposed",
+                "severity": "HIGH",
+                "location": f"psbt:output[{idx}]",
+                "summary": f"PSBT output[{idx}] sends funds to Taproot (P2TR) script exposing x-only secp256k1 pubkey on-chain.",
+                "remediation": "Route custody outputs to hash-hidden P2WSH/P2WPKH or BIP-360 P2MR (`btc_psbt_airgap_signing_policy.yaml`).",
+                "matched_token": "btc-psbt-taproot-exposed",
+            })
+        elif stype == "OP_RETURN" and out_amt > 0:
+            findings.append({
+                "rule_id": "psbt-excessive-fee-or-invalid-value",
+                "severity": "HIGH",
+                "location": f"psbt:output[{idx}]",
+                "summary": f"PSBT output[{idx}] funds an unspendable OP_RETURN output with {out_amt} sats (permanent coin burn).",
+                "remediation": "Set OP_RETURN output amount strictly to 0 sats (`btc_psbt_airgap_signing_policy.yaml`).",
+                "matched_token": "psbt-excessive-fee-or-invalid-value",
+            })
+        if out_tap_field and not out_tap_emitted:
+            findings.append({
+                "rule_id": "btc-psbt-taproot-exposed",
+                "severity": "HIGH",
+                "location": f"psbt:output[{idx}]",
+                "summary": f"PSBT output[{idx}] carries Taproot metadata (`0x05`/`0x07`).",
+                "remediation": "Route custody outputs to hash-hidden P2WSH/P2WPKH or BIP-360 P2MR (`btc_psbt_airgap_signing_policy.yaml`).",
+                "matched_token": "btc-psbt-taproot-exposed",
+            })
+
+    fee_sats: Optional[int] = None
+    fee_share_pct: Optional[float] = None
+    if all_inputs_have_amount:
+        fee_sats = total_in_sats - total_out_sats
+        if fee_sats < 0:
+            findings.append({
+                "rule_id": "psbt-excessive-fee-or-invalid-value",
+                "severity": "CRITICAL",
+                "location": "psbt:fee",
+                "summary": f"PSBT outputs ({total_out_sats} sats) exceed inputs ({total_in_sats} sats) — invalid transaction balance.",
+                "remediation": "Rebuild PSBT with valid UTXO inputs exceeding outputs plus bounded fee.",
+                "matched_token": "psbt-excessive-fee-or-invalid-value",
+            })
+        else:
+            fee_share_pct = round((fee_sats / total_in_sats) * 100.0, 4) if total_in_sats > 0 else 0.0
+            if fee_share_pct > float(max_fee_share_pct) or fee_sats > max_fee_sats:
+                findings.append({
+                    "rule_id": "psbt-excessive-fee-or-invalid-value",
+                    "severity": "HIGH",
+                    "location": "psbt:fee",
+                    "summary": f"PSBT fee ({fee_sats} sats, {fee_share_pct:.2f}% of inputs) exceeds safety ceiling ({max_fee_share_pct}% / {max_fee_sats} sats).",
+                    "remediation": "Verify change output & fee rate before hardware-wallet signing (`btc_psbt_airgap_signing_policy.yaml`).",
+                    "matched_token": "psbt-excessive-fee-or-invalid-value",
+                })
+
+    sev_counts = {"CRITICAL": 0, "HIGH": 0, "MEDIUM": 0, "LOW": 0}
+    for f in findings:
+        sev_counts[f["severity"]] = sev_counts.get(f["severity"], 0) + 1
+
+    if sev_counts["CRITICAL"] > 0:
+        verdict = "REJECT_CRITICAL_CUSTODY_RISK"
+    elif sev_counts["HIGH"] > 0:
+        verdict = "HOLD_HIGH_RISK_REVIEW"
+    elif sev_counts["MEDIUM"] > 0:
+        verdict = "WARN_HARDEN_METADATA"
+    else:
+        verdict = "PASS_SIGNING_POLICY"
+
+    return {
+        "epistemic_basis": {
+            "quantum_threshold": "PEER_REVIEWED (Google QAI / Stanford / EF arXiv:2603.28846: <500k phys. Q in minutes)",
+            "policy_standard": "OFFICIAL_POLICY (BIP-174 / BIP-370 PSBT v0/v2, BIP-360 P2MR, FIPS 186-5 Hedged ECDSA)",
+        },
+        "psbt_version": psbt_version,
+        "input_count": in_cnt,
+        "output_count": out_cnt,
+        "input_scripts": input_scripts,
+        "output_scripts": output_scripts,
+        "total_in_sats": total_in_sats if all_inputs_have_amount else None,
+        "total_out_sats": total_out_sats,
+        "fee_sats": fee_sats,
+        "fee_share_pct": fee_share_pct,
+        "verdict": verdict,
+        "finding_count": len(findings),
+        "severity_counts": sev_counts,
+        "findings": findings,
+    }
+
+
+def audit_psbt_base64(
+    b64_text: str,
+    *,
+    max_fee_share_pct: float = 5.0,
+    max_fee_sats: int = 1_000_000,
+) -> Dict[str, Any]:
+    """Decode strict Base64 BIP-174/370 PSBT string and run `audit_psbt_bytes()`."""
+    if not isinstance(b64_text, str) or not b64_text.strip():
+        raise ValueError("PSBT base64 string must be non-empty")
+    cleaned = "".join(b64_text.split())
+    if len(cleaned) > int(_MAX_PSBT_BYTES * 1.4):
+        raise ValueError("PSBT base64 payload exceeds size cap")
+    try:
+        raw = base64.b64decode(cleaned, validate=True)
+    except Exception as exc:
+        raise ValueError(f"Invalid Base64 PSBT encoding: {exc}") from exc
+    return audit_psbt_bytes(raw, max_fee_share_pct=max_fee_share_pct, max_fee_sats=max_fee_sats)

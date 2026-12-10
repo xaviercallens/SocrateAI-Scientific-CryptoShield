@@ -1079,6 +1079,72 @@ def run_local_benchmarks(iterations: int = 200) -> Dict[str, Any]:
         **_summarize_ms(b43_times_ms),
     }
 
+    # 3T. Plan B Wave B5.3 Binary PSBT v2, HSM Hedged ECDSA, Safe Timelock & MPC Custody Benchmark
+    from socrate_crypto.secp256k1_custody import audit_psbt_bytes, build_test_psbt_v2
+
+    b53_times_ms: List[float] = []
+    last_b53_summary: Dict[str, Any] = {}
+    _p2tr_spk = b"\x51\x20" + b"\xcc" * 32
+    _p2pk_spk = b"\x21\x02" + b"\xdd" * 32 + b"\xac"
+    _hostile_psbt = build_test_psbt_v2(
+        inputs=[{"witness_utxo_sats": 100_000, "witness_utxo_spk": _p2tr_spk, "sighash_type": 0x82, "bip32_derivation": False}],
+        outputs=[
+            {"amount_sats": 40_000, "script_pubkey": _p2tr_spk},
+            {"amount_sats": 40_000, "script_pubkey": _p2pk_spk},
+        ],
+    )
+    with tempfile.TemporaryDirectory() as td_b53:
+        root_b53 = Path(td_b53)
+        (root_b53 / "hsm_bad.yaml").write_text(
+            "apiVersion: custody.socrateai.org/v1\n"
+            "kind: HsmCustodySignerPolicy\n"
+            "spec:\n"
+            "  fips_140_3_level_min: 2\n"
+            "  ecdsa_nonce_mode: RAW_UNHEDGED_DETERMINISTIC\n"
+            "  post_sign_self_verify_required: false\n"
+            "  key_extractable: true\n"
+            "  allow_raw_hash_blind_signing: true\n",
+            encoding="utf-8",
+        )
+        (root_b53 / "safe_bad.json").write_text(
+            '{\n'
+            '  "schema": "socrateai.eth_safe_timelock_guard_policy/v1",\n'
+            '  "forbid_eip7702_delegated_owners": false,\n'
+            '  "min_owner_threshold": 1,\n'
+            '  "timelock_delay_seconds": 60,\n'
+            '  "allow_delegatecall": true,\n'
+            '  "allow_blind_eth_sign": true,\n'
+            '  "allow_unlimited_erc20_approvals": true\n'
+            '}\n',
+            encoding="utf-8",
+        )
+        (root_b53 / "mpc_bad.yaml").write_text(
+            "apiVersion: custody.socrateai.org/v1\n"
+            "kind: MpcThresholdCustodyPolicy\n"
+            "spec:\n"
+            "  protocol_allowlist: [GG20]\n"
+            "  require_identifiable_abort: false\n"
+            "  require_paillier_blum_and_no_small_factors_zkp: false\n"
+            "  forbid_single_vendor_colocated_shares: false\n"
+            "  min_threshold_t: 1\n",
+            encoding="utf-8",
+        )
+        for _ in range(15):
+            t0 = time.perf_counter_ns()
+            psbt_rep = audit_psbt_bytes(_hostile_psbt)
+            b53_plan = generate_industry_remediation_plan(root_b53)
+            b53_times_ms.append((time.perf_counter_ns() - t0) / 1_000_000.0)
+            last_b53_summary = {
+                "psbt_verdict": psbt_rep["verdict"],
+                "psbt_findings": psbt_rep["finding_count"],
+                "policy_findings": b53_plan["total_findings"],
+                "dry_run_patch_diffs_count": b53_plan["dry_run_patch_diffs_count"],
+            }
+    results["plan_b_wave_b5_3_psbt_hsm_mpc_custody_audit"] = {
+        **last_b53_summary,
+        **_summarize_ms(b53_times_ms),
+    }
+
     # 4. Rust `#![no_std]` `runux-crypto-fw` cargo test timing & exact count
     cargo_toml = ROOT / "patches" / "wave3" / "runux_kernel" / "Cargo.toml"
     cargo_bin = shutil.which("cargo") or (
@@ -1597,6 +1663,16 @@ def main(argv: Optional[List[str]] = None) -> int:
     b43_res = lb.get("plan_b_wave_b4_3_ci_oidc_supplychain_audit")
     if not isinstance(b43_res, dict) or int(b43_res.get("total_findings", 0)) < 12 or int(b43_res.get("dry_run_patch_diffs_count", 0)) < 4:
         print("ERROR: Wave B4.3 CI/OIDC, SPIRE, Vault PKI & Sigstore local benchmark gate failed!", file=sys.stderr)
+        return 1
+    b53_res = lb.get("plan_b_wave_b5_3_psbt_hsm_mpc_custody_audit")
+    if (
+        not isinstance(b53_res, dict)
+        or b53_res.get("psbt_verdict") != "REJECT_CRITICAL_CUSTODY_RISK"
+        or int(b53_res.get("psbt_findings", 0)) < 5
+        or int(b53_res.get("policy_findings", 0)) < 14
+        or int(b53_res.get("dry_run_patch_diffs_count", 0)) < 3
+    ):
+        print("ERROR: Wave B5.3 PSBT/HSM/Safe/MPC Custody local benchmark gate failed!", file=sys.stderr)
         return 1
     rust_res = lb.get("rust_runux_crypto_fw_tests")
     if rust_res is not None and rust_res.get("passed") is False:

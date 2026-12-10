@@ -1116,6 +1116,7 @@ NON_SUPPRESSIBLE_RULES = frozenset({
     "sec-headerless-base64-key",
     "sec-bip39-mnemonic-seed",
     "sec-binary-private-key-container",
+    "psbt-xprv-or-private-key-leak",
     "sec-btc-extended-privkey",
     "crypto-post-restore-rotation-required",
 })
@@ -7182,8 +7183,484 @@ def audit_config_directory(target_dir: Path, ignore_dirs: Optional[Sequence[str]
                     if cur_vr_type:
                         _flush_vault_res()
 
-    # REX-002 & RT-B33-08: Apply audited `.cryptoshieldignore` & inline suppressions (NEVER suppressing secret/key-leak rules or hardcoded VPN PSKs!)
-    _NON_SUPPRESSIBLE_TOKENS = frozenset({"azure-vpn-hardcoded-shared-key", "gcp-vpn-hardcoded-shared-secret"})
+            # ------------------------------------------------------------------
+            # Plan B Wave B5.3: Institutional Custody Policy Auditor (RT-B53-04, 05, 07)
+            # (PSBT v2 Signing, FIPS 140-3 HSM Hedged ECDSA, Safe Timelock JSON, MPC CGGMP21/DKLs23)
+            # ------------------------------------------------------------------
+            if path.suffix.lower() in {".yml", ".yaml", ".json"}:
+                _CUSTODY_B53_MARKERS = re.compile(
+                    r"\b(?:BitcoinPsbtSigningPolicy|HsmCustodySignerPolicy|MpcThresholdCustodyPolicy|eth_safe_timelock_guard_policy|psbt_version_min|allowed_sighash_types|ecdsa_nonce_mode|post_sign_self_verify_required|require_paillier_blum_and_no_small_factors_zkp|forbid_eip7702_delegated_owners|allow_blind_eth_sign|timelock_delay_seconds|require_full_utxo_verification|require_zero_private_key_export)\b"
+                )
+                if _CUSTODY_B53_MARKERS.search(full_active):
+                    b53_seen: set = set()
+                    _MPC_SAFE_PROTOCOLS = frozenset({"CGGMP21", "DKLS23", "FROST", "CGGMP21_SECP256K1", "DKLS23_SECP256K1"})
+
+                    def _emit_b53(ln_i: int, sev: str, std: str, summary: str, rem: str, tok: str) -> None:
+                        k_b = (tok, ln_i)
+                        if k_b in b53_seen:
+                            return
+                        b53_seen.add(k_b)
+                        findings.append(
+                            AuditFinding(
+                                rule_id="custody-psbt-hsm-mpc-weak",
+                                severity=sev,
+                                standard=std,
+                                location=f"{rel}:{ln_i}",
+                                summary=summary,
+                                remediation=rem,
+                                matched_token=tok,
+                            )
+                        )
+
+                    def _parse_b53_duration_or_num(raw_v: Any, allow_duration: bool = False) -> Tuple[Optional[float], bool]:
+                        """Parse finite number (or duration like '10m' when enabled). Returns `(val, is_invalid_or_null)`."""
+                        if raw_v is None or isinstance(raw_v, bool):
+                            return None, True
+                        if isinstance(raw_v, (int, float)):
+                            fv = float(raw_v)
+                            return (fv, False) if math.isfinite(fv) else (None, True)
+                        s = str(raw_v).strip().strip("\"'").strip().lower()
+                        if not s or s in ("null", "none", "~", "nan", ".nan", "inf", ".inf", "+.inf", "-.inf", "-inf", "+inf"):
+                            return None, True
+                        try:
+                            fv = float(s)
+                            return (fv, False) if math.isfinite(fv) else (None, True)
+                        except ValueError:
+                            pass
+                        if allow_duration:
+                            m_d = re.fullmatch(r"\+?(\d+(?:\.\d+)?)\s*(s|m|h|d|w)", s)
+                            if m_d:
+                                mult = {"s": 1.0, "m": 60.0, "h": 3600.0, "d": 86400.0, "w": 604800.0}[m_d.group(2)]
+                                fv = float(m_d.group(1)) * mult
+                                return (fv, False) if math.isfinite(fv) else (None, True)
+                        return None, True
+
+                    def _parse_b53_bool(raw_v: Any) -> Optional[bool]:
+                        if isinstance(raw_v, bool):
+                            return raw_v
+                        if isinstance(raw_v, int) and raw_v in (0, 1):
+                            return bool(raw_v)
+                        if isinstance(raw_v, str):
+                            sl = raw_v.strip().strip("\"'").strip().lower()
+                            if sl in ("true", "yes", "on", "1"):
+                                return True
+                            if sl in ("false", "no", "off", "0"):
+                                return False
+                        return None
+
+                    def _eval_b53_kv(key_low: str, raw_val: Any, ln_i: int) -> None:
+                        val_bool = _parse_b53_bool(raw_val)
+                        val_str_list: Optional[List[str]] = None
+                        val_str = ""
+                        is_null = raw_val is None
+                        if isinstance(raw_val, list):
+                            val_str_list = [str(x).strip().strip("\"'").strip() for x in raw_val if str(x).strip().strip("\"'").strip()]
+                        elif isinstance(raw_val, str):
+                            s_clean = raw_val.strip().strip("\"'").strip()
+                            s_low = s_clean.lower()
+                            val_str = s_clean
+                            if s_low in ("", "null", "none", "~"):
+                                is_null = True
+                                val_str_list = []
+                            elif s_clean.startswith("[") and s_clean.endswith("]"):
+                                inner = s_clean[1:-1]
+                                val_str_list = [
+                                    x.strip().strip("\"'").strip()
+                                    for x in inner.split(",")
+                                    if x.strip().strip("\"'").strip()
+                                ]
+                            else:
+                                val_str_list = [s_clean]
+                        elif raw_val is None:
+                            val_str_list = []
+
+                        # 1. PSBT Signing Policy checks (RT-B53-12: strict fail-closed on non-list/non-bool type confusion!)
+                        if key_low == "allowed_sighash_types":
+                            if val_str_list is None or len(val_str_list) == 0:
+                                _emit_b53(
+                                    ln_i,
+                                    "CRITICAL",
+                                    "BIP-174 / BIP-370 PSBT Signing / Plan B Wave B5.3",
+                                    f"Bitcoin PSBT signing policy defines an empty or non-list `allowed_sighash_types` ({raw_val!r}).",
+                                    "Restrict `allowed_sighash_types` strictly to `[\"SIGHASH_ALL\"]` (`btc_psbt_airgap_signing_policy.yaml`).",
+                                    "psbt-non-all-sighash",
+                                )
+                            else:
+                                for sh_item in val_str_list:
+                                    sh_up = sh_item.upper()
+                                    if sh_up != "SIGHASH_ALL":
+                                        _emit_b53(
+                                            ln_i,
+                                            "CRITICAL",
+                                            "BIP-174 / BIP-370 PSBT Signing / Plan B Wave B5.3",
+                                            f"Bitcoin PSBT signing policy allows non-SIGHASH_ALL flag `{sh_item}`, exposing outputs/fees to malleation.",
+                                            "Restrict `allowed_sighash_types` strictly to `[\"SIGHASH_ALL\"]` (`btc_psbt_airgap_signing_policy.yaml`).",
+                                            "psbt-non-all-sighash",
+                                        )
+                        elif key_low == "psbt_version_min":
+                            v_num, v_bad = _parse_b53_duration_or_num(raw_val)
+                            if v_bad or v_num is None or v_num < 2:
+                                _emit_b53(
+                                    ln_i,
+                                    "HIGH",
+                                    "BIP-370 PSBT v2 / Plan B Wave B5.3",
+                                    f"Bitcoin PSBT policy sets `psbt_version_min: {raw_val}` (< 2 or invalid).",
+                                    "Enforce `psbt_version_min: 2` (`btc_psbt_airgap_signing_policy.yaml`).",
+                                    "psbt-missing-utxo-verification",
+                                )
+                        elif key_low == "require_full_utxo_verification" and val_bool is not True:
+                            _emit_b53(
+                                ln_i,
+                                "HIGH",
+                                "BIP-174 / CVE-2020-14199 / Plan B Wave B5.3",
+                                f"Bitcoin PSBT policy fails to enforce `require_full_utxo_verification: true` (got `{raw_val}`).",
+                                "Set `require_full_utxo_verification: true` (`btc_psbt_airgap_signing_policy.yaml`).",
+                                "psbt-missing-utxo-verification",
+                            )
+                        elif key_low == "require_bip32_derivation_origin" and val_bool is not True:
+                            _emit_b53(
+                                ln_i,
+                                "MEDIUM",
+                                "BIP-174 / BIP-370 Air-Gap Signing / Plan B Wave B5.3",
+                                f"Bitcoin PSBT policy fails to enforce `require_bip32_derivation_origin: true` (got `{raw_val}`).",
+                                "Set `require_bip32_derivation_origin: true` (`btc_psbt_airgap_signing_policy.yaml`).",
+                                "psbt-missing-bip32-derivation",
+                            )
+                        elif key_low == "require_zero_private_key_export" and val_bool is not True:
+                            _emit_b53(
+                                ln_i,
+                                "CRITICAL",
+                                "BIP-174 Air-Gap Custody / Plan B Wave B5.3",
+                                f"Bitcoin PSBT policy fails to enforce `require_zero_private_key_export: true` (got `{raw_val}`).",
+                                "Set `require_zero_private_key_export: true` (`btc_psbt_airgap_signing_policy.yaml`).",
+                                "hsm-key-extractable-enabled",
+                            )
+                        elif key_low == "forbid_p2tr_and_p2pk_outputs" and val_bool is not True:
+                            _emit_b53(
+                                ln_i,
+                                "HIGH",
+                                "Google QAI arXiv:2603.28846 / Plan B Wave B5.3 (Bitcoin PSBT)",
+                                f"Bitcoin PSBT signing policy fails to enforce `forbid_p2tr_and_p2pk_outputs: true` (got `{raw_val}`), permitting exposed pubkey outputs.",
+                                "Set `forbid_p2tr_and_p2pk_outputs: true` and route cold outputs to P2WSH/P2WPKH or BIP-360 P2MR (`btc_psbt_airgap_signing_policy.yaml`).",
+                                "btc-psbt-taproot-exposed",
+                            )
+                        elif key_low == "require_change_output_verification" and val_bool is not True:
+                            _emit_b53(
+                                ln_i,
+                                "HIGH",
+                                "BIP-174 / BIP-370 Air-Gap Signing / Plan B Wave B5.3",
+                                f"Bitcoin PSBT policy fails to enforce `require_change_output_verification: true` (got `{raw_val}`).",
+                                "Set `require_change_output_verification: true` (`btc_psbt_airgap_signing_policy.yaml`).",
+                                "psbt-missing-bip32-derivation",
+                            )
+                        elif key_low == "mandatory_hedged_rfc6979_and_post_sign_verify" and val_bool is not True:
+                            _emit_b53(
+                                ln_i,
+                                "CRITICAL",
+                                "FIPS 186-5 Hedged ECDSA / Plan B Wave B5.3",
+                                f"PSBT signer policy fails to enforce `mandatory_hedged_rfc6979_and_post_sign_verify: true` (got `{raw_val}`).",
+                                "Set `mandatory_hedged_rfc6979_and_post_sign_verify: true` (`btc_psbt_airgap_signing_policy.yaml`).",
+                                "hsm-unhedged-ecdsa-nonce",
+                            )
+                        elif key_low == "max_fee_share_pct":
+                            v_num, v_bad = _parse_b53_duration_or_num(raw_val)
+                            if v_bad or v_num is None or v_num <= 0.0 or v_num > 10.0:
+                                _emit_b53(
+                                    ln_i,
+                                    "HIGH",
+                                    "BIP-174 / BIP-370 Fee Safety / Plan B Wave B5.3",
+                                    f"PSBT policy sets invalid or excessive `max_fee_share_pct: {raw_val}` (must be finite in (0, 10]).",
+                                    "Cap `max_fee_share_pct` at `<= 5.0` (`btc_psbt_airgap_signing_policy.yaml`).",
+                                    "psbt-excessive-fee-or-invalid-value",
+                                )
+
+                        # 2. HSM / PKCS#11 Hedged ECDSA Policy checks
+                        elif key_low == "key_extractable" and val_bool is not False:
+                            _emit_b53(
+                                ln_i,
+                                "CRITICAL",
+                                "FIPS 140-3 Level 3 HSM / Plan B Wave B5.3",
+                                f"HSM PKCS#11 custody policy fails to enforce `key_extractable: false` (got `{raw_val}`), allowing private signing key export.",
+                                "Set `key_extractable: false` and `key_sensitive: true` (`hsm_pkcs11_hedged_ecdsa_policy.yaml`).",
+                                "hsm-key-extractable-enabled",
+                            )
+                        elif key_low == "key_sensitive" and val_bool is not True:
+                            _emit_b53(
+                                ln_i,
+                                "CRITICAL",
+                                "FIPS 140-3 Level 3 HSM / Plan B Wave B5.3",
+                                f"HSM PKCS#11 custody policy fails to enforce `key_sensitive: true` (got `{raw_val}`), exposing private key attributes.",
+                                "Set `key_sensitive: true` and `key_extractable: false` (`hsm_pkcs11_hedged_ecdsa_policy.yaml`).",
+                                "hsm-key-extractable-enabled",
+                            )
+                        elif key_low == "allow_raw_hash_blind_signing" and val_bool is not False:
+                            _emit_b53(
+                                ln_i,
+                                "HIGH",
+                                "FIPS 140-3 HSM Policy / Plan B Wave B5.3",
+                                f"HSM custody policy fails to enforce `allow_raw_hash_blind_signing: false` (got `{raw_val}`).",
+                                "Set `allow_raw_hash_blind_signing: false` and require structured PSBT/EIP-712 verification (`hsm_pkcs11_hedged_ecdsa_policy.yaml`).",
+                                "hsm-blind-signing-enabled",
+                            )
+                        elif key_low == "post_sign_self_verify_required" and val_bool is not True:
+                            _emit_b53(
+                                ln_i,
+                                "HIGH",
+                                "FIPS 186-5 Fault-Attack Defense / Plan B Wave B5.3",
+                                f"HSM signer policy fails to enforce `post_sign_self_verify_required: true` (got `{raw_val}`), exposing deterministic ECDSA to single-fault key recovery.",
+                                "Set `post_sign_self_verify_required: true` (`hsm_pkcs11_hedged_ecdsa_policy.yaml`).",
+                                "hsm-missing-post-sign-verify",
+                            )
+                        elif key_low == "ecdsa_nonce_mode":
+                            nm_up = val_str.upper()
+                            has_bad_tok = any(
+                                bad in nm_up
+                                for bad in ("EXTERNAL", "WEAK", "UNHEDGED", "NON_HEDGED", "NO_HEDGED", "NO_CSPRNG", "NON_CSPRNG", "PURE_DETERMINISTIC", "STATIC", "FIXED", "DISABLE", "OFF")
+                            )
+                            has_both_safe = ("HEDGED" in nm_up and "CSPRNG" in nm_up and "RFC6979" in nm_up)
+                            if is_null or not nm_up or has_bad_tok or not has_both_safe:
+                                _emit_b53(
+                                    ln_i,
+                                    "CRITICAL",
+                                    "FIPS 186-5 Hedged ECDSA / Plan B Wave B5.3",
+                                    f"HSM custody policy uses non-hedged or invalid ECDSA nonce mode `{raw_val}` (must combine hedged RFC 6979 + CSPRNG).",
+                                    "Set `ecdsa_nonce_mode: FIPS_186_5_HEDGED_RFC6979_CSPRNG` (`hsm_pkcs11_hedged_ecdsa_policy.yaml`).",
+                                    "hsm-unhedged-ecdsa-nonce",
+                                )
+                        elif key_low == "fips_140_3_level_min":
+                            v_num, v_bad = _parse_b53_duration_or_num(raw_val)
+                            if v_bad or v_num is None or v_num < 3:
+                                _emit_b53(
+                                    ln_i,
+                                    "HIGH",
+                                    "FIPS 140-3 Level 3 / Plan B Wave B5.3",
+                                    f"HSM custody policy allows `fips_140_3_level_min: {raw_val}` (< Level 3 physical tamper protection or invalid).",
+                                    "Require `fips_140_3_level_min: 3` (`hsm_pkcs11_hedged_ecdsa_policy.yaml`).",
+                                    "hsm-fips-level-weak",
+                                )
+                        elif key_low == "quorum_m_of_n_min":
+                            v_num, v_bad = _parse_b53_duration_or_num(raw_val)
+                            if v_bad or v_num is None or v_num < 2:
+                                _emit_b53(
+                                    ln_i,
+                                    "CRITICAL",
+                                    "FIPS 140-3 HSM Quorum / Plan B Wave B5.3",
+                                    f"HSM custody policy sets `quorum_m_of_n_min: {raw_val}` (< 2 single-operator signing quorum).",
+                                    "Set `quorum_m_of_n_min: 2` or higher (`hsm_pkcs11_hedged_ecdsa_policy.yaml`).",
+                                    "safe-threshold-too-low",
+                                )
+
+                        # 3. Safe / Timelock Guard Policy checks
+                        elif key_low == "allow_delegatecall" and val_bool is not False:
+                            _emit_b53(
+                                ln_i,
+                                "CRITICAL",
+                                "Safe v1.4.1+ / Zodiac Guard / Plan B Wave B5.3",
+                                f"Safe custody policy fails to enforce `allow_delegatecall: false` (got `{raw_val}`), permitting arbitrary storage takeover.",
+                                "Set `allow_delegatecall: false` (`eth_safe_timelock_guard_policy.json`).",
+                                "safe-delegatecall-enabled",
+                            )
+                        elif key_low == "allow_blind_eth_sign" and val_bool is not False:
+                            _emit_b53(
+                                ln_i,
+                                "HIGH",
+                                "EIP-712 Structured Signing / Plan B Wave B5.3",
+                                f"Safe custody policy fails to enforce `allow_blind_eth_sign: false` (got `{raw_val}`).",
+                                "Set `allow_blind_eth_sign: false` and require EIP-712 chainId-bound typed data (`eth_safe_timelock_guard_policy.json`).",
+                                "safe-blind-eth-sign-enabled",
+                            )
+                        elif key_low == "require_eip712_domain_chain_id_binding" and val_bool is not True:
+                            _emit_b53(
+                                ln_i,
+                                "HIGH",
+                                "EIP-712 Cross-Chain Replay Defense / Plan B Wave B5.3",
+                                f"Safe custody policy fails to enforce `require_eip712_domain_chain_id_binding: true` (got `{raw_val}`).",
+                                "Set `require_eip712_domain_chain_id_binding: true` (`eth_safe_timelock_guard_policy.json`).",
+                                "safe-blind-eth-sign-enabled",
+                            )
+                        elif key_low == "allow_unlimited_erc20_approvals" and val_bool is not False:
+                            _emit_b53(
+                                ln_i,
+                                "HIGH",
+                                "Safe Treasury Guardrails / Plan B Wave B5.3",
+                                f"Safe custody policy fails to enforce `allow_unlimited_erc20_approvals: false` (got `{raw_val}`).",
+                                "Set `allow_unlimited_erc20_approvals: false` (`eth_safe_timelock_guard_policy.json`).",
+                                "safe-unlimited-erc20-approval",
+                            )
+                        elif key_low == "forbid_eip7702_delegated_owners" and val_bool is not True:
+                            _emit_b53(
+                                ln_i,
+                                "HIGH",
+                                "EIP-7702 / Google QAI arXiv:2603.28846 / Plan B Wave B5.3",
+                                f"Safe custody policy fails to enforce `forbid_eip7702_delegated_owners: true` (got `{raw_val}`).",
+                                "Set `forbid_eip7702_delegated_owners: true` (`eth_safe_timelock_guard_policy.json`).",
+                                "eth-eip7702-delegation-custody-risk",
+                            )
+                        elif key_low == "require_contract_only_safe" and val_bool is not True:
+                            _emit_b53(
+                                ln_i,
+                                "HIGH",
+                                "Safe v1.4.1+ / EIP-7702 Defense / Plan B Wave B5.3",
+                                f"Safe custody policy fails to enforce `require_contract_only_safe: true` (got `{raw_val}`).",
+                                "Set `require_contract_only_safe: true` (`eth_safe_timelock_guard_policy.json`).",
+                                "eth-eip7702-delegation-custody-risk",
+                            )
+                        elif key_low == "timelock_delay_seconds":
+                            v_num, v_bad = _parse_b53_duration_or_num(raw_val, allow_duration=True)
+                            if v_bad or v_num is None or v_num < 3600:
+                                _emit_b53(
+                                    ln_i,
+                                    "HIGH",
+                                    "Safe Delay Modifier / Commit-Reveal / Plan B Wave B5.3",
+                                    f"Safe timelock policy sets `timelock_delay_seconds: {raw_val}` (< 3600s minimum incident-response window or invalid).",
+                                    "Set `timelock_delay_seconds` to at least `3600` (recommended `86400`; `eth_safe_timelock_guard_policy.json`).",
+                                    "safe-timelock-too-short",
+                                )
+                        elif key_low == "min_owner_threshold":
+                            v_num, v_bad = _parse_b53_duration_or_num(raw_val)
+                            if v_bad or v_num is None or v_num < 2:
+                                _emit_b53(
+                                    ln_i,
+                                    "CRITICAL",
+                                    "Institutional Multisig Quorum / Plan B Wave B5.3",
+                                    f"Safe custody policy sets `min_owner_threshold: {raw_val}` (< 2 single-key quorum or invalid).",
+                                    "Set `min_owner_threshold` >= 2 (recommended 3-of-5; `eth_safe_timelock_guard_policy.json`).",
+                                    "safe-threshold-too-low",
+                                )
+
+                        # 4. MPC / Threshold ECDSA Policy checks
+                        elif key_low == "protocol_allowlist":
+                            if val_str_list is None or len(val_str_list) == 0:
+                                _emit_b53(
+                                    ln_i,
+                                    "CRITICAL",
+                                    "CVE-2023-33241 (BitForge) / Plan B Wave B5.3 (MPC Custody)",
+                                    f"MPC custody policy defines an empty or non-list `protocol_allowlist` ({raw_val!r}).",
+                                    "Restrict `protocol_allowlist` to `[\"CGGMP21\", \"DKLS23\"]` (`mpc_threshold_ecdsa_custody_policy.yaml`).",
+                                    "mpc-legacy-gg18-gg20-bitforge",
+                                )
+                            else:
+                                for proto_item in val_str_list:
+                                    p_up = proto_item.upper()
+                                    if p_up not in _MPC_SAFE_PROTOCOLS:
+                                        _emit_b53(
+                                            ln_i,
+                                            "CRITICAL",
+                                            "CVE-2023-33241 (BitForge) / Plan B Wave B5.3 (MPC Custody)",
+                                            f"MPC custody policy allows unapproved/legacy threshold protocol `{proto_item}` (BitForge CVE-2023-33241 / unverified protocol surface).",
+                                            "Restrict `protocol_allowlist` strictly to `[\"CGGMP21\", \"DKLS23\"]` (`mpc_threshold_ecdsa_custody_policy.yaml`).",
+                                            "mpc-legacy-gg18-gg20-bitforge",
+                                        )
+                        elif key_low == "require_paillier_blum_and_no_small_factors_zkp" and val_bool is not True:
+                            _emit_b53(
+                                ln_i,
+                                "CRITICAL",
+                                "CVE-2023-33241 (BitForge) / Plan B Wave B5.3 (MPC Custody)",
+                                f"MPC custody policy fails to enforce `require_paillier_blum_and_no_small_factors_zkp: true` (got `{raw_val}`).",
+                                "Set `require_paillier_blum_and_no_small_factors_zkp: true` (`mpc_threshold_ecdsa_custody_policy.yaml`).",
+                                "mpc-missing-zkp-or-abort",
+                            )
+                        elif key_low == "require_identifiable_abort" and val_bool is not True:
+                            _emit_b53(
+                                ln_i,
+                                "HIGH",
+                                "CGGMP21 / Plan B Wave B5.3 (MPC Custody)",
+                                f"MPC custody policy fails to enforce `require_identifiable_abort: true` (got `{raw_val}`).",
+                                "Set `require_identifiable_abort: true` (`mpc_threshold_ecdsa_custody_policy.yaml`).",
+                                "mpc-missing-zkp-or-abort",
+                            )
+                        elif key_low == "forbid_single_vendor_colocated_shares" and val_bool is not True:
+                            _emit_b53(
+                                ln_i,
+                                "HIGH",
+                                "Institutional MPC Key Isolation / Plan B Wave B5.3",
+                                f"MPC custody policy fails to enforce `forbid_single_vendor_colocated_shares: true` (got `{raw_val}`).",
+                                "Set `forbid_single_vendor_colocated_shares: true` (`mpc_threshold_ecdsa_custody_policy.yaml`).",
+                                "mpc-colocated-shares-or-low-t",
+                            )
+                        elif key_low == "min_threshold_t":
+                            v_num, v_bad = _parse_b53_duration_or_num(raw_val)
+                            if v_bad or v_num is None or v_num < 2:
+                                _emit_b53(
+                                    ln_i,
+                                    "CRITICAL",
+                                    "Threshold ECDSA Quorum / Plan B Wave B5.3 (MPC Custody)",
+                                    f"MPC custody policy allows `min_threshold_t: {raw_val}` (< 2 non-threshold single point of compromise or invalid).",
+                                    "Set `min_threshold_t` >= 2 (`mpc_threshold_ecdsa_custody_policy.yaml`).",
+                                    "mpc-colocated-shares-or-low-t",
+                                )
+
+                    if path.suffix.lower() in {".yml", ".yaml"}:
+                        b53_docs: List[List[Tuple[int, str]]] = []
+                        cur_bd: List[Tuple[int, str]] = []
+                        for bln, bact in active_lines:
+                            if bact.strip() in ("---", "..."):
+                                if cur_bd:
+                                    b53_docs.append(cur_bd)
+                                    cur_bd = []
+                                continue
+                            cur_bd.append((bln, bact))
+                        if cur_bd:
+                            b53_docs.append(cur_bd)
+                        for bdoc in b53_docs:
+                            if not _CUSTODY_B53_MARKERS.search("\n".join(a for _, a in bdoc)):
+                                continue
+                            for bln, bpath, bval, _bitem in iter_yaml_key_path_events(bdoc):
+                                if bpath:
+                                    _eval_b53_kv(bpath[-1], bval, bln)
+                    else:
+                        # RT-B53-04: Preserve duplicate JSON keys (`object_pairs_hook=list`), walk arrays & nested objects,
+                        # and assign sequential per-occurrence line numbers!
+                        try:
+                            j_root = json.loads(text, object_pairs_hook=list)
+                        except json.JSONDecodeError:
+                            j_root = None
+                        if j_root is not None:
+                            key_occ_lines: Dict[str, List[int]] = {}
+                            for j_idx, j_ln in enumerate(all_lines, start=1):
+                                for mk in re.finditer(r'"((?:[^"\\]|\\.)*)"\s*:', j_ln):
+                                    key_occ_lines.setdefault(mk.group(1), []).append(j_idx)
+                            key_occ_cursor: Dict[str, int] = {}
+
+                            def _next_json_key_line(k_name: str) -> int:
+                                lns = key_occ_lines.get(k_name)
+                                if not lns:
+                                    return 1
+                                c_idx = key_occ_cursor.get(k_name, 0)
+                                key_occ_cursor[k_name] = c_idx + 1
+                                return lns[c_idx] if c_idx < len(lns) else lns[-1]
+
+                            def _is_pair_list(obj: Any) -> bool:
+                                return isinstance(obj, list) and all(
+                                    isinstance(el, tuple) and len(el) == 2 and isinstance(el[0], str)
+                                    for el in obj
+                                )
+
+                            def _walk_json_b53(node: Any) -> None:
+                                if _is_pair_list(node):
+                                    for jk, jv in node:
+                                        ln_k = _next_json_key_line(jk)
+                                        # Only pass scalar/list-of-scalars to _eval_b53_kv; recurse into nested objects/arrays!
+                                        if isinstance(jv, list) and any(isinstance(x, list) for x in jv):
+                                            _walk_json_b53(jv)
+                                        elif _is_pair_list(jv) and len(jv) > 0:
+                                            _walk_json_b53(jv)
+                                        else:
+                                            _eval_b53_kv(jk.strip().lower(), jv, ln_k)
+                                elif isinstance(node, list):
+                                    for elem in node:
+                                        if isinstance(elem, list):
+                                            _walk_json_b53(elem)
+
+                            _walk_json_b53(j_root)
+
+    # REX-002, RT-B33-08 & RT-B53-05: Apply audited `.cryptoshieldignore` & inline suppressions (NEVER suppressing secret/key-leak, VPN PSK, or HSM key-extractable rules!)
+    _NON_SUPPRESSIBLE_TOKENS = frozenset({
+        "azure-vpn-hardcoded-shared-key",
+        "gcp-vpn-hardcoded-shared-secret",
+        "hsm-key-extractable-enabled",
+        "psbt-xprv-leak",
+    })
     active_findings: List[AuditFinding] = []
     suppressed_findings: List[Dict[str, str]] = []
     for f in findings:

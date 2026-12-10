@@ -1,0 +1,18 @@
+{
+  "schema": "socrateai.eth_safe_timelock_guard_policy/v1",
+  "epistemic_basis": {
+    "quantum_margin": "PEER_REVIEWED (arXiv:2603.28846)",
+    "operational_controls": "OFFICIAL_POLICY (Safe v1.4.1+, Zodiac Delay Modifier, EIP-712)"
+  },
+  "require_contract_only_safe": true,
+  "forbid_eip7702_delegated_owners": true,
+  "min_owner_threshold": 3,
+  "min_owner_count": 5,
+  "timelock_delay_seconds": 86400,
+  "timelock_expiration_seconds": 604800,
+  "allow_delegatecall": false,
+  "allow_blind_eth_sign": false,
+  "require_eip712_domain_chain_id_binding": true,
+  "allow_unlimited_erc20_approvals": false,
+  "require_simulation_and_commit_reveal": true
+}
