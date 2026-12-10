@@ -1,0 +1,20 @@
+# Plan B [P1.3 / Wave B5.3] — FIPS 140-3 Level 3 HSM / PKCS#11 Custody Signer Policy
+# Epistemic basis: OFFICIAL_POLICY (FIPS 140-3 Level 3, FIPS 186-5 Hedged ECDSA, NSA PP-26-4956).
+# Defeats partial-nonce HNP lattice recovery AND single-fault glitch attacks on pure deterministic RFC 6979.
+apiVersion: custody.socrateai.org/v1
+kind: HsmCustodySignerPolicy
+metadata:
+  name: institutional-fips140-3-hedged-ecdsa-hsm
+spec:
+  fips_140_3_level_min: 3
+  ecdsa_nonce_mode: FIPS_186_5_HEDGED_RFC6979_CSPRNG
+  post_sign_self_verify_required: true
+  key_extractable: false
+  key_sensitive: true
+  allow_raw_hash_blind_signing: false
+  quorum_m_of_n_min: 2
+  hardware_attestation_required: true
+  audit_log_tamper_evident: true
+  allowed_curves_interim:
+    - secp384r1
+    - secp256k1_hash_hidden_only

@@ -1,5 +1,5 @@
 {
-  "kit_version": "2.18.0-planb-wave-b4-ci-oidc-supplychain-signing",
+  "kit_version": "2.19.0-planb-wave-b5-multisig-psbt-hsm-custody",
   "scope": "Plan B General Industry Quick-Win Non-PQC & Hybrid Protection Suite (Workstreams B1-B6)",
   "epistemic_basis": "OFFICIAL_POLICY (Chrome 164 Mar 15 2027, NSA PP-26-4956, NIST IR 8547, RFC 8784, RFC 8725, RFC 10024, EIP-2537, BIP-360 P2MR)",
   "workstreams": {
@@ -80,7 +80,11 @@
       "Offline Read-Only Custody Sweep Dry-Run Planner Shell Helper",
       "Institutional Bitcoin BIP-380 SegWit wsh(sortedmulti) Descriptor Policy YAML",
       "Standalone ERC-4337 / Safe Commit-Reveal & EIP-7702 Reject Guard (Solidity)",
-      "Institutional EVM EIP-7702 Delegation Blocklist & Mempool Sweep Policy YAML"
+      "Institutional EVM EIP-7702 Delegation Blocklist & Mempool Sweep Policy YAML",
+      "Institutional Bitcoin BIP-174 / BIP-370 (PSBT v2) Air-Gapped Signing Policy YAML",
+      "FIPS 140-3 Level 3 HSM / PKCS#11 Hedged ECDSA & Post-Sign Verify Policy YAML",
+      "Institutional Gnosis Safe v1.4.1+ Timelock & EIP-712 Guard Policy JSON",
+      "Institutional Threshold ECDSA / MPC Custody Policy (CGGMP21 / DKLs23) YAML"
     ],
     "B6_P1_CBOM_SIEM_Governance": [
       "Prometheus / Alertmanager CBOM Governance Alert Rules YAML",
@@ -92,7 +96,7 @@
       "Kubernetes Restricted-PSS Scheduled CBOM Fleet Audit CronJob YAML"
     ]
   },
-  "file_count": 76,
+  "file_count": 80,
   "files": [
     "b1_webpki_proxies/Caddyfile.p384_tls13",
     "b1_webpki_proxies/apache_p384_tls13.conf",
@@ -158,9 +162,13 @@
     "b4_ssh_jwt_supplychain/sshd_pqc_hybrid_p384.conf",
     "b4_ssh_jwt_supplychain/step_ssh_p384_ca.sh",
     "b5_secp256k1_custody/btc_bip360_p2mr_readiness_checklist.yaml",
+    "b5_secp256k1_custody/btc_psbt_airgap_signing_policy.yaml",
     "b5_secp256k1_custody/btc_wsh_multisig_descriptor_policy.yaml",
     "b5_secp256k1_custody/eip7702_delegation_blocklist_policy.yaml",
     "b5_secp256k1_custody/eth_erc4337_commit_reveal_guard.sol",
+    "b5_secp256k1_custody/eth_safe_timelock_guard_policy.json",
+    "b5_secp256k1_custody/hsm_pkcs11_hedged_ecdsa_policy.yaml",
+    "b5_secp256k1_custody/mpc_threshold_ecdsa_custody_policy.yaml",
     "b5_secp256k1_custody/safe_multisig_commit_reveal_policy.json",
     "b5_secp256k1_custody/secp256k1_custody_sweep_dryrun.sh",
     "b6_cbom_siem_governance/cbom_governance_policy.json",
