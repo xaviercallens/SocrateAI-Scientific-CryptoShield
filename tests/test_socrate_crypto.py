@@ -1503,13 +1503,18 @@ class TestIndustryPlanBSolution(unittest.TestCase):
             "zkvm-dev-mode-or-weak-fri",
             "zkvm-stark-wrapper-or-devmode",
             "ztna-or-linkerd-policy-weak",
+            "edge-certmgr-gateway-etcd-weak",
         ):
             self.assertIn(bn_rule, _RULE_TO_WORKSTREAM)
 
         with tempfile.TemporaryDirectory() as td:
             out = Path(td) / "plan_b"
             manifest = generate_industry_plan_b_kit(out)
-            self.assertEqual(manifest["file_count"], 84)
+            self.assertEqual(manifest["file_count"], 88)
+            self.assertTrue((out / "b1_webpki_proxies/cloudflare_edge_tls13_policy.tf").is_file())
+            self.assertTrue((out / "b1_webpki_proxies/k8s_cert_manager_p384_issuer.yaml").is_file())
+            self.assertTrue((out / "b1_webpki_proxies/k8s_gateway_api_tls13_policy.yaml").is_file())
+            self.assertTrue((out / "b1_webpki_proxies/etcd_tls13_p384_cluster.yaml").is_file())
             self.assertTrue((out / "b3_vpn_ipsec/gcp_ha_vpn_ikev2_p384.tf").is_file())
             self.assertTrue((out / "b3_vpn_ipsec/azure_vpn_gateway_ikev2_p384.tf").is_file())
             self.assertTrue((out / "b3_vpn_ipsec/linkerd_mtls_p384_policy.yaml").is_file())
@@ -12077,6 +12082,523 @@ class TestPlanBWaveB63AttestationAdmissionCompliance(unittest.TestCase):
         self.assertFalse(ver_exc["signature_verified"])
         self.assertTrue(any("signature_verifier raised error" in e for e in ver_exc["errors"]), ver_exc["errors"])
         self.assertFalse(any("base64" in e.lower() for e in ver_exc["errors"]), ver_exc["errors"])
+
+
+class TestPlanBWaveB14EdgeCertmgrGatewayEtcd(unittest.TestCase):
+    """Plan B Round 4 Wave B1.4: Cloudflare Edge TLS, cert-manager P-384, K8s Gateway API & etcd TLS 1.3."""
+
+    def test_wave_b14_templates_self_audit_and_standard_matcher(self) -> None:
+        from socrate_crypto.industry_plan_b import generate_industry_plan_b_kit
+        from socrate_crypto.standard_matcher import match_standard_algorithm
+        from socrate_crypto.tls_pki_auditor import audit_config_directory
+
+        new_files = (
+            "cloudflare_edge_tls13_policy.tf",
+            "k8s_cert_manager_p384_issuer.yaml",
+            "k8s_gateway_api_tls13_policy.yaml",
+            "etcd_tls13_p384_cluster.yaml",
+        )
+        with tempfile.TemporaryDirectory() as td:
+            kit_dir = Path(td)
+            manifest = generate_industry_plan_b_kit(kit_dir)
+            self.assertGreaterEqual(manifest["file_count"], 88)
+            self.assertIn("planb", manifest["kit_version"])
+
+            b1_dir = kit_dir / "b1_webpki_proxies"
+            repo_b1_dir = ROOT / "patches" / "industry_plan_b" / "b1_webpki_proxies"
+            for fn in new_files:
+                self.assertTrue((b1_dir / fn).is_file(), fn)
+                self.assertEqual(
+                    (b1_dir / fn).read_text(encoding="utf-8"),
+                    (repo_b1_dir / fn).read_text(encoding="utf-8"),
+                    f"Disk parity mismatch on {fn}",
+                )
+
+            # 0 self-audit findings across all 31 B1 templates!
+            b1_rep = audit_config_directory(b1_dir)
+            self.assertEqual(b1_rep["finding_count"], 0, b1_rep["findings"])
+
+        for alias in (
+            "edge-certmgr-gateway-etcd-weak",
+            "cloudflare-ssl-not-strict",
+            "cloudflare-tls-legacy-version",
+            "cloudflare-tls13-or-https-disabled",
+            "gateway-api-tls-legacy-version",
+            "gateway-api-insecure-skip-verify",
+            "etcd-client-cert-auth-disabled",
+            "etcd-auto-tls-enabled",
+            "etcd-tls-legacy-min-version",
+            "etcd-cleartext-http-listener",
+            "certmgr-issuer-skip-tls-verify",
+            "certmgr-issuer-cleartext-http",
+            "certmgr-no-key-rotation",
+        ):
+            m = match_standard_algorithm(alias)
+            self.assertIsNotNone(m, alias)
+            self.assertEqual(m["canonical_name"], "TLS-LEGACY-1.0-1.2", alias)
+            for fn in new_files:
+                self.assertIn(f"patches/industry_plan_b/b1_webpki_proxies/{fn}", m["patch_kit_artifacts"])
+
+        cm_m = match_standard_algorithm("certmgr-weak-key-params")
+        self.assertIsNotNone(cm_m)
+        self.assertEqual(cm_m["canonical_name"], "NIST-P256")
+        self.assertIn("patches/industry_plan_b/b1_webpki_proxies/k8s_cert_manager_p384_issuer.yaml", cm_m["patch_kit_artifacts"])
+
+    def test_wave_b14_auditor_and_rule22_dry_run_diffs(self) -> None:
+        from socrate_crypto.industry_plan_b import generate_industry_remediation_plan
+        from socrate_crypto.tls_pki_auditor import audit_config_directory
+
+        with tempfile.TemporaryDirectory() as td:
+            root = Path(td)
+            # 1. Cloudflare v4 + v5 (order-independent) + comments/heredoc negative control
+            (root / "cloudflare_bad.tf").write_text(
+                '/* ssl = "flexible" min_tls_version = "1.0" */\n'
+                'resource "cloudflare_zone_settings_override" "bad" {\n'
+                '  zone_id = var.zone_id\n'
+                '  settings {\n'
+                '    ssl              = "flexible"\n'
+                '    min_tls_version  = "1.2"\n'
+                '    tls_1_3          = "off"\n'
+                '    always_use_https = "off"\n'
+                '  }\n'
+                '}\n'
+                'resource "cloudflare_zone_setting" "v5_ssl" {\n'
+                '  zone_id    = var.zone_id\n'
+                '  value      = "full"\n'
+                '  setting_id = "ssl"\n'
+                '}\n'
+                'resource "aws_s3_bucket" "unrelated" {\n'
+                '  bucket = "demo"\n'
+                '  tags = {\n'
+                '    ssl = "flexible"\n'
+                '  }\n'
+                '}\n',
+                encoding="utf-8",
+            )
+            # 2. cert-manager v1: Issuer skipTLSVerify, ECDSA-256 + Never, RSA-2048, omitted privateKey
+            (root / "certmgr_bad.yaml").write_text(
+                "apiVersion: cert-manager.io/v1\n"
+                "kind: ClusterIssuer\n"
+                "metadata:\n"
+                "  name: bad-issuer\n"
+                "spec:\n"
+                "  acme:\n"
+                "    skipTLSVerify: true\n"
+                "---\n"
+                "apiVersion: cert-manager.io/v1\n"
+                "kind: Certificate\n"
+                "metadata:\n"
+                "  name: bad-ecdsa\n"
+                "spec:\n"
+                "  privateKey:\n"
+                "    algorithm: ECDSA\n"
+                "    size: 256\n"
+                "    rotationPolicy: Never\n"
+                "---\n"
+                "apiVersion: cert-manager.io/v1\n"
+                "kind: Certificate\n"
+                "metadata:\n"
+                "  name: bad-rsa\n"
+                "spec:\n"
+                "  privateKey:\n"
+                "    algorithm: RSA\n"
+                "    size: 2048\n"
+                "---\n"
+                "apiVersion: cert-manager.io/v1\n"
+                "kind: Certificate\n"
+                "metadata:\n"
+                "  name: omitted-pk\n"
+                "spec:\n"
+                "  secretName: omitted-secret\n",
+                encoding="utf-8",
+            )
+            # 3. Kubernetes Gateway API + unrelated ConfigMap multi-doc negative control
+            (root / "gateway_bad.yaml").write_text(
+                "apiVersion: gateway.envoyproxy.io/v1alpha1\n"
+                "kind: ClientTrafficPolicy\n"
+                "metadata:\n"
+                "  name: bad-gw\n"
+                "spec:\n"
+                "  tls:\n"
+                "    minVersion: 1.2\n"
+                "    maxVersion: 1.2\n"
+                "---\n"
+                "apiVersion: gateway.networking.k8s.io/v1alpha3\n"
+                "kind: BackendTLSPolicy\n"
+                "metadata:\n"
+                "  name: bad-backend\n"
+                "spec:\n"
+                "  validation:\n"
+                "    insecureSkipVerify: true\n"
+                "---\n"
+                "apiVersion: v1\n"
+                "kind: ConfigMap\n"
+                "metadata:\n"
+                "  name: unrelated-cm\n"
+                "data:\n"
+                "  tls:\n"
+                "    minVersion: 1.2\n",
+                encoding="utf-8",
+            )
+            # 4. etcd config + non-suppressible `etcd-client-cert-auth-disabled` test!
+            (root / "etcd_bad.yaml").write_text(
+                "name: etcd-bad\n"
+                "listen-client-urls: http://10.0.1.11:2379\n"
+                "tls-min-version: TLS1.2\n"
+                "client-transport-security:\n"
+                "  client-cert-auth: false\n"
+                "  auto-tls: true\n",
+                encoding="utf-8",
+            )
+            (root / "etcd_suppressed.yaml").write_text(
+                "name: etcd-sup\n"
+                "client-transport-security:\n"
+                "  client-cert-auth: false\n",
+                encoding="utf-8",
+            )
+            (root / "etcd_null.yaml").write_text(
+                "name: etcd-null\n"
+                "tls-min-version:\n"
+                "client-transport-security:\n"
+                "  client-cert-auth:\n",
+                encoding="utf-8",
+            )
+            (root / ".cryptoshieldignore").write_text("etcd_suppressed.yaml\n", encoding="utf-8")
+
+            rep = audit_config_directory(root)
+            toks = {f["matched_token"] for f in rep["findings"]}
+            for expected in (
+                "cloudflare-ssl-not-strict",
+                "cloudflare-tls-legacy-version",
+                "cloudflare-tls13-or-https-disabled",
+                "certmgr-issuer-skip-tls-verify",
+                "certmgr-weak-key-params",
+                "certmgr-no-key-rotation",
+                "gateway-api-tls-legacy-version",
+                "gateway-api-insecure-skip-verify",
+                "etcd-client-cert-auth-disabled",
+                "etcd-auto-tls-enabled",
+                "etcd-tls-legacy-min-version",
+                "etcd-cleartext-http-listener",
+            ):
+                self.assertIn(expected, toks, f"Missing {expected} in {toks}")
+
+            # Non-suppressible etcd-client-cert-auth-disabled survives .cryptoshieldignore!
+            sup_hits = [f for f in rep["findings"] if f["location"].startswith("etcd_suppressed.yaml:")]
+            self.assertTrue(any(f["matched_token"] == "etcd-client-cert-auth-disabled" for f in sup_hits), sup_hits)
+
+            # Implicit-null etcd YAML caught fail-closed
+            null_hits = [f for f in rep["findings"] if f["location"].startswith("etcd_null.yaml:")]
+            self.assertGreaterEqual(len(null_hits), 2, null_hits)
+
+            # Rule 22 safe dry-run diffs
+            plan = generate_industry_remediation_plan(root)
+            diffs = {d["file"]: d["unified_diff"] for d in plan["dry_run_patch_diffs"]}
+            self.assertIn("cloudflare_bad.tf", diffs)
+            cf_d = diffs["cloudflare_bad.tf"]
+            self.assertIn('+    ssl              = "strict"', cf_d)
+            self.assertIn('+    min_tls_version  = "1.3"', cf_d)
+            self.assertIn('+    tls_1_3          = "on"', cf_d)
+            self.assertIn('+    always_use_https = "on"', cf_d)
+            self.assertIn('+  value      = "strict"', cf_d)
+            # Unrelated aws_s3_bucket tag `ssl = "flexible"` MUST NOT be mutated!
+            self.assertNotIn('+    ssl = "strict"', cf_d)
+
+            self.assertIn("certmgr_bad.yaml", diffs)
+            cm_d = diffs["certmgr_bad.yaml"]
+            self.assertIn("+    skipTLSVerify: false", cm_d)
+            self.assertIn("+    size: 384", cm_d)
+            self.assertIn("+    rotationPolicy: Always", cm_d)
+            self.assertIn("+    size: 3072", cm_d)
+
+            self.assertIn("gateway_bad.yaml", diffs)
+            gw_d = diffs["gateway_bad.yaml"]
+            self.assertIn('+    minVersion: "1.3"', gw_d)
+            self.assertIn('+    maxVersion: "1.3"', gw_d)
+            self.assertIn("+    insecureSkipVerify: false", gw_d)
+            # Unrelated Doc 3 ConfigMap MUST NOT be mutated!
+            self.assertEqual(gw_d.count('minVersion: "1.3"'), 1, gw_d)
+
+            self.assertIn("etcd_bad.yaml", diffs)
+            et_d = diffs["etcd_bad.yaml"]
+            self.assertIn('+tls-min-version: "TLS1.3"', et_d)
+            self.assertIn("+  client-cert-auth: true", et_d)
+            self.assertIn("+  auto-tls: false", et_d)
+
+    def test_wave_b14_redteam_loop1_regressions(self) -> None:
+        """Lock all 7 Red-Team Loop 1 findings (RT-B14-C1, H1..H4, M1..M2)."""
+        from socrate_crypto.industry_plan_b import generate_industry_remediation_plan
+        from socrate_crypto.tls_pki_auditor import audit_config_directory
+
+        with tempfile.TemporaryDirectory() as td:
+            root = Path(td)
+            # RT-B14-C1: etcd omitted client-cert-auth on client & peer transport (and empty client-transport-security)
+            (root / "etcd_omit_auth.yaml").write_text(
+                "name: etcd-omit\n"
+                "listen-client-urls: https://10.0.1.11:2379\n"
+                "listen-peer-urls: https://10.0.1.11:2380\n"
+                'tls-min-version: "TLS1.3"\n'
+                "client-transport-security:\n"
+                "  cert-file: /etc/etcd/server.crt\n"
+                "peer-transport-security:\n"
+                "  cert-file: /etc/etcd/peer.crt\n",
+                encoding="utf-8",
+            )
+            (root / "etcd_omit_peer_only.yaml").write_text(
+                "name: etcd-peer-omit\n"
+                'tls-min-version: "TLS1.3"\n'
+                "client-transport-security:\n"
+                "  client-cert-auth: true\n"
+                "peer-transport-security:\n"
+                "  cert-file: /etc/etcd/peer.crt\n",
+                encoding="utf-8",
+            )
+            # RT-B14-H3: etcd omitted tls-min-version, null/bare tls-max-version, initial-cluster-only trigger
+            (root / "etcd_minimal_cluster.yaml").write_text(
+                "data-dir: /var/lib/etcd\n"
+                "initial-cluster: node1=http://10.0.1.11:2380\n"
+                "client-cert-auth: false\n"
+                "auto-tls: true\n"
+                "tls-max-version:\n",
+                encoding="utf-8",
+            )
+            # RT-B14-H1: Cloudflare unquoted primitives, single-line v4, v5 nested-block shadowing & non-mutation, tls_1_3="zrt", min_tls_version="", tls_client_auth="off"
+            (root / "cf_edge_cases.tf").write_text(
+                'resource "cloudflare_zone_settings_override" "oneline" { settings { ssl = "flexible" min_tls_version = 1.2 tls_1_3 = "zrt" } }\n'
+                'resource "cloudflare_zone_settings_override" "unq" {\n'
+                '  zone_id = var.zone_id\n'
+                '  settings {\n'
+                '    min_tls_version = ""\n'
+                '    tls_1_3         = false\n'
+                '    tls_client_auth = "off"\n'
+                '  }\n'
+                '}\n'
+                'resource "cloudflare_zone_setting" "v5_shadow_bad" {\n'
+                '  zone_id    = var.zone_id\n'
+                '  setting_id = "ssl"\n'
+                '  value      = "flexible"\n'
+                '  meta { value = "strict" }\n'
+                '}\n'
+                'resource "cloudflare_zone_setting" "v5_shadow_clean" {\n'
+                '  zone_id    = var.zone_id\n'
+                '  setting_id = "ssl"\n'
+                '  value      = "strict"\n'
+                '  meta {\n'
+                '    value = "flexible"\n'
+                '  }\n'
+                '}\n',
+                encoding="utf-8",
+            )
+            # RT-B14-H2: Gateway API omitted minVersion, bare null minVersion, null keyword, tls.options.minVersion
+            (root / "gw_edge_cases.yaml").write_text(
+                "apiVersion: gateway.envoyproxy.io/v1alpha1\n"
+                "kind: ClientTrafficPolicy\n"
+                "metadata:\n"
+                "  name: omit-minver\n"
+                "spec:\n"
+                "  tls:\n"
+                "    alpnProtocols: [h2]\n"
+                "---\n"
+                "apiVersion: gateway.envoyproxy.io/v1alpha1\n"
+                "kind: ClientTrafficPolicy\n"
+                "metadata:\n"
+                "  name: null-minver\n"
+                "spec:\n"
+                "  tls:\n"
+                "    minVersion:\n"
+                "---\n"
+                "apiVersion: gateway.networking.k8s.io/v1\n"
+                "kind: Gateway\n"
+                "metadata:\n"
+                "  name: opts-gw\n"
+                "spec:\n"
+                "  listeners:\n"
+                "    - name: https\n"
+                "      tls:\n"
+                "        options:\n"
+                '          minVersion: "1.2"\n',
+                encoding="utf-8",
+            )
+            # RT-B14-H4 & RT-B14-M2: cert-manager omitted rotationPolicy, invalid ECDSA size 2048, http:// ACME/Vault issuer
+            (root / "cm_edge_cases.yaml").write_text(
+                "apiVersion: cert-manager.io/v1\n"
+                "kind: Certificate\n"
+                "metadata:\n"
+                "  name: ecdsa-bad-2048-omit-rot\n"
+                "spec:\n"
+                "  privateKey:\n"
+                "    algorithm: ECDSA\n"
+                "    size: 2048\n"
+                "---\n"
+                "apiVersion: cert-manager.io/v1\n"
+                "kind: ClusterIssuer\n"
+                "metadata:\n"
+                "  name: http-acme\n"
+                "spec:\n"
+                "  acme:\n"
+                "    server: http://acme.internal/directory\n",
+                encoding="utf-8",
+            )
+            # RT-B14-M1: Rule 22 quoted YAML keys
+            (root / "cm_quoted_keys.yaml").write_text(
+                "apiVersion: cert-manager.io/v1\n"
+                "kind: Certificate\n"
+                "metadata:\n"
+                "  name: quoted-cm\n"
+                "spec:\n"
+                "  privateKey:\n"
+                "    algorithm: ECDSA\n"
+                '    "size": 256\n'
+                '    "rotationPolicy": Never\n',
+                encoding="utf-8",
+            )
+            (root / "etcd_quoted_keys.yaml").write_text(
+                "name: etcd-q\n"
+                '"tls-min-version": "TLS1.2"\n'
+                "client-transport-security:\n"
+                '  "client-cert-auth": false\n'
+                '  "auto-tls": true\n',
+                encoding="utf-8",
+            )
+
+            rep = audit_config_directory(root)
+            by_file: dict = {}
+            for f in rep["findings"]:
+                by_file.setdefault(f["location"].split(":")[0], []).append(f)
+
+            # RT-B14-C1: both client & peer omitted mTLS flagged CRITICAL
+            self.assertEqual(
+                sum(1 for f in by_file.get("etcd_omit_auth.yaml", []) if f["matched_token"] == "etcd-client-cert-auth-disabled"),
+                2,
+                by_file.get("etcd_omit_auth.yaml"),
+            )
+            self.assertEqual(
+                sum(1 for f in by_file.get("etcd_omit_peer_only.yaml", []) if f["matched_token"] == "etcd-client-cert-auth-disabled"),
+                1,
+                by_file.get("etcd_omit_peer_only.yaml"),
+            )
+
+            # RT-B14-H3: initial-cluster-only etcd catches http://, client-cert-auth: false, auto-tls: true, omitted tls-min-version, bare tls-max-version
+            mc_toks = {f["matched_token"] for f in by_file.get("etcd_minimal_cluster.yaml", [])}
+            self.assertTrue(
+                {"etcd-cleartext-http-listener", "etcd-client-cert-auth-disabled", "etcd-auto-tls-enabled", "etcd-tls-legacy-min-version"}.issubset(mc_toks),
+                by_file.get("etcd_minimal_cluster.yaml"),
+            )
+
+            # RT-B14-H1: single-line v4 + unquoted + zrt + empty min_tls_version + tls_client_auth + v5 shadowed bad caught; v5_shadow_clean NOT flagged!
+            cf_f = by_file.get("cf_edge_cases.tf", [])
+            self.assertGreaterEqual(len(cf_f), 7, cf_f)
+            # v5_shadow_clean lines 18..24 MUST NOT have any finding!
+            for f in cf_f:
+                ln_no = int(f["location"].split(":")[1])
+                self.assertLess(ln_no, 18, f"False positive inside v5_shadow_clean: {f}")
+
+            # RT-B14-H2: all 3 Gateway API cases flagged
+            gw_f = by_file.get("gw_edge_cases.yaml", [])
+            self.assertEqual(
+                sum(1 for f in gw_f if f["matched_token"] == "gateway-api-tls-legacy-version"),
+                3,
+                gw_f,
+            )
+
+            # RT-B14-H4 & RT-B14-M2: ECDSA 2048 + omitted rotationPolicy + http:// ACME server all flagged
+            cm_toks = {f["matched_token"] for f in by_file.get("cm_edge_cases.yaml", [])}
+            self.assertTrue(
+                {"certmgr-weak-key-params", "certmgr-no-key-rotation", "certmgr-issuer-cleartext-http"}.issubset(cm_toks),
+                by_file.get("cm_edge_cases.yaml"),
+            )
+
+            # RT-B14-H1 & RT-B14-M1: Rule 22 diffs handle quoted YAML keys, unquoted CF primitives, zrt, and NEVER mutate nested v5_shadow_clean `meta { value = "flexible" }`!
+            plan = generate_industry_remediation_plan(root)
+            diffs = {d["file"]: d["unified_diff"] for d in plan["dry_run_patch_diffs"]}
+            self.assertIn("cm_quoted_keys.yaml", diffs)
+            self.assertIn('+    "size": 384', diffs["cm_quoted_keys.yaml"])
+            self.assertIn('+    "rotationPolicy": Always', diffs["cm_quoted_keys.yaml"])
+            self.assertIn("etcd_quoted_keys.yaml", diffs)
+            self.assertIn('+"tls-min-version": "TLS1.3"', diffs["etcd_quoted_keys.yaml"])
+            self.assertIn('+  "client-cert-auth": true', diffs["etcd_quoted_keys.yaml"])
+            self.assertIn('+  "auto-tls": false', diffs["etcd_quoted_keys.yaml"])
+            self.assertIn("cf_edge_cases.tf", diffs)
+            cfd = diffs["cf_edge_cases.tf"]
+            self.assertIn('+    min_tls_version = "1.3"', cfd)
+            self.assertIn('+    tls_1_3         = "on"', cfd)
+            self.assertIn('+    tls_client_auth = "on"', cfd)
+            # v5_shadow_bad top-level `  value      = "flexible"` -> `"strict"`, while v5_shadow_clean nested `    value = "flexible"` MUST stay untouched!
+            self.assertIn('+  value      = "strict"', cfd)
+            self.assertNotIn('+    value = "strict"', cfd)
+
+    def test_wave_b14_redteam_loop2_regressions(self) -> None:
+        """Lock both Red-Team Loop 2 findings (RT-B14-L2-H1, RT-B14-L2-M1)."""
+        from socrate_crypto.tls_pki_auditor import audit_config_directory
+
+        with tempfile.TemporaryDirectory() as td:
+            root = Path(td)
+            # RT-B14-L2-H1: Empty flow-map `{}` / explicit null on etcd transport & Envoy Gateway ClientTrafficPolicy
+            (root / "etcd_empty_cts.yaml").write_text(
+                "name: e-only-cts\n"
+                'tls-min-version: "TLS1.3"\n'
+                "client-transport-security: {}\n",
+                encoding="utf-8",
+            )
+            (root / "etcd_empty_pts.yaml").write_text(
+                "name: e-flow-empty\n"
+                "listen-client-urls: https://10.0.1.11:2379\n"
+                'tls-min-version: "TLS1.3"\n'
+                "client-transport-security:\n"
+                "  client-cert-auth: true\n"
+                "peer-transport-security: {}\n",
+                encoding="utf-8",
+            )
+            (root / "gw_empty_tls.yaml").write_text(
+                "apiVersion: gateway.envoyproxy.io/v1alpha1\n"
+                "kind: ClientTrafficPolicy\n"
+                "metadata:\n"
+                "  name: empty-tls\n"
+                "spec:\n"
+                "  tls: {}\n",
+                encoding="utf-8",
+            )
+            # RT-B14-L2-M1: Dynamic HCL function calls & interpolations MUST produce 0 false positives!
+            (root / "cf_dynamic_clean.tf").write_text(
+                'resource "cloudflare_zone_setting" "fn" {\n'
+                '  zone_id    = var.z\n'
+                '  setting_id = "ssl"\n'
+                '  value      = lower(var.ssl_mode)\n'
+                '}\n'
+                'resource "cloudflare_zone_setting" "interp" {\n'
+                '  zone_id    = var.z\n'
+                '  setting_id = "min_tls_version"\n'
+                '  value      = "${var.min_tls_version}"\n'
+                '}\n'
+                'resource "cloudflare_zone_settings_override" "varref" {\n'
+                '  zone_id = var.z\n'
+                '  settings {\n'
+                '    ssl             = var.ssl_mode\n'
+                '    min_tls_version = try(var.min_tls, "1.3")\n'
+                '    tls_1_3         = "${var.tls_1_3}"\n'
+                '  }\n'
+                '}\n',
+                encoding="utf-8",
+            )
+
+            rep = audit_config_directory(root)
+            by_file: dict = {}
+            for f in rep["findings"]:
+                by_file.setdefault(f["location"].split(":")[0], []).append(f)
+
+            self.assertTrue(
+                any(f["matched_token"] == "etcd-client-cert-auth-disabled" for f in by_file.get("etcd_empty_cts.yaml", [])),
+                by_file.get("etcd_empty_cts.yaml"),
+            )
+            self.assertTrue(
+                any(f["matched_token"] == "etcd-client-cert-auth-disabled" for f in by_file.get("etcd_empty_pts.yaml", [])),
+                by_file.get("etcd_empty_pts.yaml"),
+            )
+            self.assertTrue(
+                any(f["matched_token"] == "gateway-api-tls-legacy-version" for f in by_file.get("gw_empty_tls.yaml", [])),
+                by_file.get("gw_empty_tls.yaml"),
+            )
+            self.assertEqual(by_file.get("cf_dynamic_clean.tf", []), [], by_file.get("cf_dynamic_clean.tf"))
 
 
 class TestSkillSelftests(unittest.TestCase):
