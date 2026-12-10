@@ -780,8 +780,11 @@ STANDARD_ALGORITHM_CATALOG: Tuple[StandardAlgorithmMatch, ...] = (
         category="Custody",
         aliases=(
             "secp256k1", "1.3.132.0.10", "0x0016", "es256k",
-            "koblitz-256", "p2pk", "p2tr", "p2mr", "bip-360", "eip-7702",
+            "koblitz-256", "p2pk", "p2tr", "p2mr", "bip-360", "bip-380", "eip-7702", "erc-4337",
             "bitcoin-ecdsa", "ethereum-ecdsa",
+            "btc-descriptor-p2pk-or-combo", "btc-descriptor-taproot-exposed",
+            "eth-eip7702-delegation-custody-risk", "custody-policy-guardrail-weak",
+            "custody-eip7702-or-descriptor-weak", "sec-btc-extended-privkey",
         ),
         standard_ids={
             "oid": "1.3.132.0.10",
@@ -795,7 +798,7 @@ STANDARD_ALGORITHM_CATALOG: Tuple[StandardAlgorithmMatch, ...] = (
         current_status="AT_RISK_HNDL",
         classical_security_bits=127.0,
         quantum_resistant_or_hndl_safe=False,
-        plan_b_quick_match="Zero address reuse (hash-hidden P2WPKH/P2WSH/BIP-360 P2MR; avoid P2TR & EIP-7702 cold EOAs) + standalone CommitRevealCustodyVault.sol + FIPS 186-5 Hedged ECDSA",
+        plan_b_quick_match="Zero address reuse (hash-hidden P2WPKH/P2WSH/BIP-360 P2MR; avoid P2TR & EIP-7702 cold EOAs) + standalone CommitRevealCustodyVault.sol + ERC-4337 CommitRevealCustodyGuard + FIPS 186-5 Hedged ECDSA",
         long_term_pqc_target="Bitcoin BIP-360 (P2MR) + Post-Quantum L1/AA Signature Verification (ERC-4337 / Safe ML-DSA/SLH-DSA)",
         patch_kit_artifacts=(
             "patches/wave2/p1_secp256k1_custody/CommitRevealCustodyVault.sol",
@@ -803,6 +806,9 @@ STANDARD_ALGORITHM_CATALOG: Tuple[StandardAlgorithmMatch, ...] = (
             "patches/industry_plan_b/b5_secp256k1_custody/btc_bip360_p2mr_readiness_checklist.yaml",
             "patches/industry_plan_b/b5_secp256k1_custody/safe_multisig_commit_reveal_policy.json",
             "patches/industry_plan_b/b5_secp256k1_custody/secp256k1_custody_sweep_dryrun.sh",
+            "patches/industry_plan_b/b5_secp256k1_custody/btc_wsh_multisig_descriptor_policy.yaml",
+            "patches/industry_plan_b/b5_secp256k1_custody/eth_erc4337_commit_reveal_guard.sol",
+            "patches/industry_plan_b/b5_secp256k1_custody/eip7702_delegation_blocklist_policy.yaml",
         ),
         rationale="Exposed on-chain public keys face quantum recovery, while partial-nonce timing leaks (HNP lattice attacks) and single-fault glitches on pure deterministic RFC 6979 recover private keys; mandate FIPS 186-5 Hedged ECDSA + post-sign self-verify + hash-hidden keys.",
     ),

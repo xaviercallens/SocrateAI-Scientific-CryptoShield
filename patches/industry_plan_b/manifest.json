@@ -1,5 +1,5 @@
 {
-  "kit_version": "2.12.0-planb-wave-b4-supplychain-ssh-pq",
+  "kit_version": "2.13.0-planb-wave-b5-custody-descriptors-aa",
   "scope": "Plan B General Industry Quick-Win Non-PQC & Hybrid Protection Suite (Workstreams B1-B6)",
   "epistemic_basis": "OFFICIAL_POLICY (Chrome 164 Mar 15 2027, NSA PP-26-4956, NIST IR 8547, RFC 8784, RFC 8725, RFC 10024, EIP-2537, BIP-360 P2MR)",
   "workstreams": {
@@ -61,7 +61,10 @@
     "B5_P1_secp256k1_Custody": [
       "Bitcoin Zero-Hardfork & BIP-360 P2MR Readiness Checklist YAML",
       "Gnosis Safe / ERC-4337 Standalone Commit-Reveal Policy JSON",
-      "Offline Read-Only Custody Sweep Dry-Run Planner Shell Helper"
+      "Offline Read-Only Custody Sweep Dry-Run Planner Shell Helper",
+      "Institutional Bitcoin BIP-380 SegWit wsh(sortedmulti) Descriptor Policy YAML",
+      "Standalone ERC-4337 / Safe Commit-Reveal & EIP-7702 Reject Guard (Solidity)",
+      "Institutional EVM EIP-7702 Delegation Blocklist & Mempool Sweep Policy YAML"
     ],
     "B6_P1_CBOM_SIEM_Governance": [
       "Prometheus / Alertmanager CBOM Governance Alert Rules YAML",
@@ -70,7 +73,7 @@
       "Fail-Closed Fleet CBOM Governance & SIEM Export Shell Wrapper"
     ]
   },
-  "file_count": 54,
+  "file_count": 57,
   "files": [
     "b1_webpki_proxies/Caddyfile.p384_tls13",
     "b1_webpki_proxies/apache_p384_tls13.conf",
@@ -120,6 +123,9 @@
     "b4_ssh_jwt_supplychain/sshd_pqc_hybrid_p384.conf",
     "b4_ssh_jwt_supplychain/step_ssh_p384_ca.sh",
     "b5_secp256k1_custody/btc_bip360_p2mr_readiness_checklist.yaml",
+    "b5_secp256k1_custody/btc_wsh_multisig_descriptor_policy.yaml",
+    "b5_secp256k1_custody/eip7702_delegation_blocklist_policy.yaml",
+    "b5_secp256k1_custody/eth_erc4337_commit_reveal_guard.sol",
     "b5_secp256k1_custody/safe_multisig_commit_reveal_policy.json",
     "b5_secp256k1_custody/secp256k1_custody_sweep_dryrun.sh",
     "b6_cbom_siem_governance/cbom_governance_policy.json",

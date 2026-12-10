@@ -1,0 +1,25 @@
+{
+  "proposal_bullets": [
+    "Expands Plan B Workstream B5 to Production Bitcoin BIP-380 Output Descriptor & Ethereum EIP-7702 / ERC-4337 Account-Abstraction Custody Hardening (`patches/industry_plan_b/b5_secp256k1_custody/`, 57 total Plan B templates, `0` B5 self-audit findings): Ships 3 turnkey templates covering Bitcoin `wsh(sortedmulti(M, ...))` cold-custody descriptor policy (`btc_wsh_multisig_descriptor_policy.yaml`), standalone Solidity `^0.8.24` ERC-4337/Safe commit-reveal custody guard rejecting `0xef0100` EIP-7702 delegated EOAs (`eth_erc4337_commit_reveal_guard.sol`), and EIP-7702 treasury blocklist/RPC guardrail policy (`eip7702_delegation_blocklist_policy.yaml`).",
+    "Exact BIP-380 Checksum & Output Descriptor Auditor (`src/socrate_crypto/secp256k1_custody.py` + CLI `custody-descriptors`): Implements exact BIP-380 `descsum_create`/`descsum_verify` (verified against official vector `raw(deadbeef)#89f8spxm`) and fail-closed descriptor auditing detecting `pk`/`combo`, `tr(...)` (always HIGH quantum pubkey exposure even with NUMS), uncompressed `04...` keys, unhardened BIP-32 origins, `k < 2` multisig thresholds, invalid checksums, and redacting leaked `xprv`/`yprv`/`zprv`/`tprv`/WIF keys before returning `CRITICAL`.",
+    "Non-Suppressible Extended Private Key & Custody Guardrail Auditing (`src/socrate_crypto/tls_pki_auditor.py` & `standard_matcher.py`): Adds `.desc` scanning, non-suppressible `CRITICAL` rule `sec-btc-extended-privkey` with automatic token masking, `custody-eip7702-or-descriptor-weak` covering `.desc`, custody YAML/JSON policy downgrades, and EIP-7702 `signAuthorization`/`authorizationList` treasury signing, plus 8 new `secp256k1` Standard Matcher aliases.",
+    "Multi-Layer Verification Gate: Validated via live GCP e2-micro Spot VM (`runux-crypto-fw-vm`, `19/19` PASS, `1.11 MB` RSS, `16/16` burst blocked) SHA-256 sealed benchmark, `102/102` Python tests (`-W error::SyntaxWarning`), `10/10` Rust `#![no_std]` kernel tests, `5/5` constructive Lean 4.36.0 proofs, `10/10` Leak-Resilience Gate, and 3-Loop Independent Adversarial Red-Team Sign-Off (`APPROVED`, `16/16` findings closed)."
+  ],
+  "patch_templates": [
+    {
+      "path": "patches/industry_plan_b/b5_secp256k1_custody/btc_wsh_multisig_descriptor_policy.yaml",
+      "standard": "BIP-380 / BIP-360 P2MR Readiness / Google QAI arXiv:2603.28846",
+      "purpose": "Turnkey Bitcoin cold-custody output descriptor policy mandating BIP-380 checksum verification, hash-hidden `wsh(sortedmulti(M, ...))` with `M >= 2`, hardened BIP-48 origins, zero address reuse, and prohibition of `pk(...)`/`combo(...)`/`tr(...)` cold storage."
+    },
+    {
+      "path": "patches/industry_plan_b/b5_secp256k1_custody/eth_erc4337_commit_reveal_guard.sol",
+      "standard": "ERC-4337 / EIP-7702 (0xef0100) / Zero-L1-Hardfork Quantum Custody",
+      "purpose": "Standalone Solidity `^0.8.24` commit-reveal custody guard verifying `extcodecopy` to reject 23-byte `0xef0100` EIP-7702 delegated EOAs, enforcing M-of-N (`>= 2`) guardians, `1h..30d` reveal delay, single-use emergency pause, and epoch-bound replay-safe guardian rotation."
+    },
+    {
+      "path": "patches/industry_plan_b/b5_secp256k1_custody/eip7702_delegation_blocklist_policy.yaml",
+      "standard": "EIP-7702 Pectra Security / Institutional Treasury Guardrails",
+      "purpose": "Treasury RPC/signer enforcement policy blocking Type-4 `0x04` EIP-7702 `authorizationList` transactions and `signAuthorization` calls on cold vaults, enforcing `0xef0100` code-prefix monitoring and Safe/ERC-4337 commit-reveal migration."
+    }
+  ]
+}

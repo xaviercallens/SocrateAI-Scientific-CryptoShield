@@ -1,0 +1,35 @@
+# Plan B [P1.3 / Wave B5.2] — Institutional Bitcoin BIP-380 SegWit Multisig Descriptor & BIP-360 Policy
+# Epistemic basis: PEER_REVIEWED (arXiv:2603.28846 <500k qubits for secp256k1) & OFFICIAL_POLICY (BIP-380/383/386/360).
+# Enforces hash-hidden native SegWit `wsh(sortedmulti(k,...))` (32-byte SHA-256 script hash) for cold storage,
+# forbids Taproot `tr(...)` / raw `pk(...)` cold treasury & address reuse, and tracks BIP-360 P2MR upgrade.
+apiVersion: custody.socrateai.io/v1alpha1
+kind: BitcoinDescriptorPolicy
+metadata:
+  name: institutional-btc-wsh-multisig-zero-reuse
+spec:
+  epistemic_basis: "PEER_REVIEWED (arXiv:2603.28846) + OFFICIAL_POLICY (BIP-380 / BIP-360 P2MR)"
+  allowed_descriptor_wrappers:
+    - "wsh(sortedmulti(k, ...))"
+    - "wsh(thresh(k, ...))"
+  forbidden_cold_storage_wrappers:
+    - "pk(...)"
+    - "combo(...)"
+    - "tr(...)"
+  allow_p2tr_cold_storage: false
+  allow_address_reuse: false
+  require_bip380_checksum: true
+  require_hardened_bip48_origin: true
+  require_watch_only_xpub_exports: true
+  forbid_extended_private_keys_in_backups: true
+  quorum:
+    min_threshold: 2
+    recommended_profiles:
+      - "2-of-3 (3 distinct air-gapped hardware signer vendors)"
+      - "3-of-5 (geographically distributed institutional vault)"
+  signing_hygiene:
+    psbt_standard: "BIP-174 / BIP-370 air-gapped PSBT"
+    nonce_generation: "FIPS 186-5 Hedged ECDSA (RFC 6979 s3.6 auxiliary randomness) + post-sign self-verify"
+    sweep_policy: "Sweep entire UTXO to a fresh never-spent change output on every spend"
+  long_term_upgrade:
+    target_script: "BIP-360 P2MR (bc1z... witness v2 Pay-to-Merkle-Root, zero key-path pubkey)"
+    audit_command: "socrate-crypto custody-descriptors --file descriptors.json"
