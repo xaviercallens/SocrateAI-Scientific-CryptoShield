@@ -1,0 +1,26 @@
+{
+  "schema_version": "1.0.0",
+  "policy_id": "socrateai-planb-wave-b6-cbom-governance",
+  "epistemic_tag": "OFFICIAL_POLICY / OPERATIONAL_GOVERNANCE",
+  "standards_aligned": [
+    "CycloneDX 1.6 CBOM",
+    "NSA PP-26-4956 (Dec 2, 2026)",
+    "NSA CNSA 2.0",
+    "NIST IR 8547 (Oct 27, 2026)",
+    "Google Chrome 164 CA Policy (Mar 15, 2027)",
+    "IETF RFC 8446 / RFC 8784 / RFC 10024"
+  ],
+  "fail_closed_budgets": {
+    "max_forbidden": 0,
+    "max_deprecated_deadline": 0,
+    "min_pqc_or_interim_ratio": 0.9,
+    "allow_unknown": false,
+    "allow_empty": false
+  },
+  "siem_export_defaults": {
+    "formats": ["cef", "ocsf", "prometheus"],
+    "zero_pii_sanitization": true,
+    "refuse_symlinks": true,
+    "max_cbom_bytes": 4194304
+  }
+}

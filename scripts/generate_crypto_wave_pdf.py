@@ -277,6 +277,7 @@ def build_wave_report_html(
     rex4 = local_b.get("rex004_data_tier_tls13_audit")
     rex5 = local_b.get("rex005_doctor_preflight")
     rex6 = local_b.get("rex006_oss_stacks_tls13_audit")
+    planb6 = local_b.get("plan_b_wave_b6_cbom_siem_governance")
     rust_t = local_b.get("rust_runux_crypto_fw_tests", {})
 
     b2_bench_row = ""
@@ -355,6 +356,17 @@ def build_wave_report_html(
             f"      <td>{_esc(rex6.get('p95_ms', 0))} ms</td>\n"
             f"      <td>{_esc(rex6.get('p99_ms', 0))} ms</td>\n"
             f"      <td>{_esc(rex6.get('total_findings', 0))} findings, {_esc(rex6.get('dry_run_patch_diffs_count', 0))} diffs</td>\n"
+            "    </tr>\n"
+        )
+    if isinstance(planb6, dict):
+        b2_bench_row += (
+            "    <tr>\n"
+            "      <td><strong>Plan B B6 CBOM/SIEM Gate</strong></td>\n"
+            "      <td>CycloneDX 1.6 CBOM gate + CEF v0 + OCSF v1.1 + Prometheus export</td>\n"
+            f"      <td>{_esc(planb6.get('p50_ms', 0))} ms</td>\n"
+            f"      <td>{_esc(planb6.get('p95_ms', 0))} ms</td>\n"
+            f"      <td>{_esc(planb6.get('p99_ms', 0))} ms</td>\n"
+            f"      <td>clean={_esc(planb6.get('clean_cbom_verdict', 'N/A'))}, legacy={_esc(planb6.get('legacy_cbom_verdict', 'N/A'))}, {_esc(planb6.get('cef_lines', 0))} CEF / {_esc(planb6.get('ocsf_records', 0))} OCSF</td>\n"
             "    </tr>\n"
         )
 

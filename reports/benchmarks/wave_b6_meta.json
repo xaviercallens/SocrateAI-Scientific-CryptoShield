@@ -1,0 +1,30 @@
+{
+  "proposal_bullets": [
+    "Completes Full Plan B Workstream Coverage (B1–B6, `patches/industry_plan_b/b6_cbom_siem_governance/`, 38 Plan B templates total, 0 B6 self-audit findings): Ships turnkey Kubernetes PrometheusRule alerts (`prometheus_cryptoshield_alerts.yaml`), Splunk SPL & Microsoft Sentinel KQL correlation rules (`splunk_sentinel_cryptoshield_cef_rules.yaml`), declarative CycloneDX 1.6 CBOM release-gate policy (`cbom_governance_policy.json`), and hardened fail-closed CI/CD wrapper (`fleet_cbom_governance_gate.sh`).",
+    "Fail-Closed CBOM Governance Gate (`src/socrate_crypto/siem_governance.py` & `socrate-crypto siem-export --gate`): Evaluates CycloneDX 1.6 CBOMs via `match_cbom_to_plan_b()` enforcing configurable ceilings on `FORBIDDEN`, `DEPRECATED_DEADLINE` (Chrome 164 P-256), and optional `AT_RISK_HNDL` primitives, minimum PQC/Interim readiness ratios, fail-closed rejection of unknown algorithms/status values and empty CBOMs, ancestor-symlink refusal + non-blocking (`O_NONBLOCK`) 4 MiB strict-JSON loading (rejecting `NaN`/duplicate keys), atomic writes, and SHA-256 sealed governance attestations.",
+    "Injection-Proof, Zero-PII & Secret-Scrubbed SIEM & OpenMetrics 1.0 Exporter (`export_findings_to_cef`, `export_findings_to_ocsf`, `export_plan_to_prometheus`): Emits spec-compliant ArcSight/Splunk/Sentinel CEF v0, OCSF v1.1 Security Finding JSONL (`class_uid=2001`, `state_id`/`status_id`, `unmapped.epistemic_tag`, deterministic `finding.uid`), and OpenMetrics 1.0 gauge metrics (`socrate_cryptoshield_findings`, `socrate_cryptoshield_cbom_assets`, `socrate_cryptoshield_pqc_readiness_ratio`) with PEM/JWT/token/email/IP/host-path/C0/C1 redaction and `sec-*` token masking.",
+    "Multi-Layer Verification Gate: Validated via live GCP e2-micro Spot VM (`runux-crypto-fw-vm`) SHA-256 sealed benchmark, `bash -n` shell syntax verification, Python suite (`-W error::SyntaxWarning`), `10/10` Rust `#![no_std]` kernel tests, `5/5` constructive Lean 4.36.0 proofs, `10/10` Leak-Resilience Gate, and independent multi-loop Red-Team security audit."
+  ],
+  "patch_templates": [
+    {
+      "path": "patches/industry_plan_b/b6_cbom_siem_governance/prometheus_cryptoshield_alerts.yaml",
+      "standard": "Prometheus OpenMetrics / Kubernetes PrometheusRule / NSA PP-26-4956",
+      "purpose": "Production alerting rules firing on FORBIDDEN algorithm regressions, CBOM gate failures, Chrome 164 DEPRECATED_DEADLINE budgets, and PQC readiness drops (0 self-audit findings)."
+    },
+    {
+      "path": "patches/industry_plan_b/b6_cbom_siem_governance/splunk_sentinel_cryptoshield_cef_rules.yaml",
+      "standard": "CEF v0 / OCSF v1.1 (class_uid=2001) / Splunk SPL & Sentinel KQL",
+      "purpose": "Turnkey SOC correlation queries ingesting zero-PII SocrateAI CryptoShield findings across Splunk and Microsoft Sentinel (0 self-audit findings)."
+    },
+    {
+      "path": "patches/industry_plan_b/b6_cbom_siem_governance/cbom_governance_policy.json",
+      "standard": "CycloneDX 1.6 CBOM / Chrome 164 Mar 15 2027 / CNSA 2.0",
+      "purpose": "Declarative fail-closed release-gate policy enforcing zero forbidden/deprecated/unknown crypto assets and >= 90% PQC/Interim readiness."
+    },
+    {
+      "path": "patches/industry_plan_b/b6_cbom_siem_governance/fleet_cbom_governance_gate.sh",
+      "standard": "Fail-Closed CI/CD Shell Wrapper (Zero Private Keys, Symlink Refusal)",
+      "purpose": "Generates CycloneDX 1.6 CBOM, runs fail-closed governance gate, and exports CEF, OCSF JSONL, and Prometheus metrics in one pipeline step."
+    }
+  ]
+}

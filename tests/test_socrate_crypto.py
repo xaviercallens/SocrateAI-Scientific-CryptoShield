@@ -1500,7 +1500,7 @@ class TestIndustryPlanBSolution(unittest.TestCase):
         with tempfile.TemporaryDirectory() as td:
             out = Path(td) / "plan_b"
             manifest = generate_industry_plan_b_kit(out)
-            self.assertEqual(manifest["file_count"], 34)
+            self.assertEqual(manifest["file_count"], 38)
             self.assertTrue((out / "b1_webpki_proxies/traefik_p384_tls13.yaml").is_file())
             self.assertTrue((out / "b1_webpki_proxies/aws_alb_tls13_pq_policy.tf").is_file())
             self.assertTrue((out / "b1_webpki_proxies/aws_cloudfront_tls13_policy.tf").is_file())
@@ -1514,6 +1514,10 @@ class TestIndustryPlanBSolution(unittest.TestCase):
             self.assertTrue((out / "b1_webpki_proxies/rabbitmq_p384_tls13.conf").is_file())
             self.assertTrue((out / "b1_webpki_proxies/nodejs_tls13_p384_server.mjs").is_file())
             self.assertTrue((out / "b1_webpki_proxies/gunicorn_uvicorn_tls13_p384.py").is_file())
+            self.assertTrue((out / "b6_cbom_siem_governance/prometheus_cryptoshield_alerts.yaml").is_file())
+            self.assertTrue((out / "b6_cbom_siem_governance/splunk_sentinel_cryptoshield_cef_rules.yaml").is_file())
+            self.assertTrue((out / "b6_cbom_siem_governance/cbom_governance_policy.json").is_file())
+            self.assertTrue((out / "b6_cbom_siem_governance/fleet_cbom_governance_gate.sh").is_file())
             self.assertTrue((out / "b2_bn254_zk/circom_to_bls12_381_or_stark.sh").is_file())
             self.assertTrue((out / "b3_vpn_ipsec/strongswan_rfc8784_ppk_swanctl.conf").is_file())
             self.assertTrue((out / "b3_vpn_ipsec/rosenpass_wireguard_hybrid.toml").is_file())
@@ -5513,8 +5517,8 @@ class TestRex006OssStacksTls13(unittest.TestCase):
             root = Path(td)
             kit_out = root / "plan_b"
             manifest = generate_industry_plan_b_kit(kit_out)
-            self.assertEqual(manifest["kit_version"], "2.7.0-rex006-oss-stacks-tls13")
-            self.assertEqual(manifest["file_count"], 34)
+            self.assertTrue(manifest["kit_version"].startswith("2."))
+            self.assertGreaterEqual(manifest["file_count"], 34)
 
             # 2. All 17 B1 templates & 6 B4 templates self-audit with 0 findings + JS/PY syntax verified
             b1_dir = kit_out / "b1_webpki_proxies"
@@ -5807,6 +5811,526 @@ class TestRex006OssStacksTls13(unittest.TestCase):
             hit = match_standard_algorithm(new_alias)
             self.assertIsNotNone(hit, f"StandardMatcher missed {new_alias}")
             self.assertEqual(hit["plan_b_workstream"], "B1")
+
+
+class TestPlanBWaveB6CbomSiemGovernance(unittest.TestCase):
+    """Wave B6 (v2.8.0): CBOM Governance Gate, Injection-Proof CEF/OCSF/Prometheus Exporters & Fleet Gate Wrapper."""
+
+    def test_wave_b6_templates_cbom_gate_siem_exporters_cli_and_shell_wrapper(self) -> None:
+        import os
+        import re
+        from socrate_crypto.cli import main as cli_main
+        from socrate_crypto.industry_plan_b import generate_industry_plan_b_kit
+        from socrate_crypto.siem_governance import (
+            evaluate_cbom_governance_file,
+            evaluate_cbom_governance_gate,
+            export_findings_to_cef,
+            export_findings_to_ocsf,
+            export_plan_to_prometheus,
+        )
+        from socrate_crypto.tls_pki_auditor import audit_config_directory
+
+        with tempfile.TemporaryDirectory() as td:
+            root = Path(td)
+            kit_out = root / "plan_b"
+            manifest = generate_industry_plan_b_kit(kit_out)
+            self.assertEqual(manifest["kit_version"], "2.8.0-planb-wave-b6-cbom-siem-governance")
+            self.assertEqual(manifest["file_count"], 38)
+
+            # 1. Wave B6 templates self-audit cleanly (0 findings), valid JSON policy & valid bash syntax
+            b6_dir = kit_out / "b6_cbom_siem_governance"
+            b6_audit = audit_config_directory(b6_dir)
+            self.assertEqual(b6_audit["finding_count"], 0, f"Unexpected B6 findings: {b6_audit['findings']}")
+            pol = json.loads((b6_dir / "cbom_governance_policy.json").read_text(encoding="utf-8"))
+            self.assertEqual(pol["fail_closed_budgets"]["max_forbidden"], 0)
+            self.assertFalse(pol["fail_closed_budgets"]["allow_unknown"])
+            self.assertFalse(pol["fail_closed_budgets"]["allow_empty"])
+            gate_sh = b6_dir / "fleet_cbom_governance_gate.sh"
+            subprocess.run(["bash", "-n", str(gate_sh)], check=True, capture_output=True)
+
+            # 2. Fail-closed CBOM Governance Gate (PASS clean, FAIL legacy/unknown/empty, ValueError bad policy/symlink/NaN)
+            clean_cbom = {
+                "bomFormat": "CycloneDX",
+                "specVersion": "1.6",
+                "components": [
+                    {"type": "cryptographic-asset", "name": "TLS 1.3", "cryptoProperties": {"protocolProperties": {"type": "tls", "version": "1.3"}}},
+                    {"type": "cryptographic-asset", "name": "secp384r1"},
+                    {"type": "cryptographic-asset", "name": "X25519MLKEM768"},
+                    {"type": "cryptographic-asset", "name": "ML-KEM-1024"},
+                ],
+            }
+            legacy_cbom = {
+                "bomFormat": "CycloneDX",
+                "specVersion": "1.6",
+                "components": [
+                    {"type": "cryptographic-asset", "name": "TLSv1.2"},
+                    {"type": "cryptographic-asset", "name": "secp256r1"},
+                    {"type": "cryptographic-asset", "name": "AES-256-ECB"},
+                ],
+            }
+            unknown_cbom = {
+                "bomFormat": "CycloneDX",
+                "specVersion": "1.6",
+                "components": [{"type": "cryptographic-asset", "name": "MysteryVendorCipher999"}],
+            }
+            empty_cbom = {"bomFormat": "CycloneDX", "specVersion": "1.6", "components": []}
+
+            r_ok = evaluate_cbom_governance_gate(clean_cbom, min_pqc_or_interim_ratio=0.95)
+            self.assertEqual(r_ok["verdict"], "PASS")
+            self.assertEqual(r_ok["exit_code"], 0)
+            self.assertEqual(r_ok["pqc_or_interim_ratio"], 1.0)
+            self.assertTrue(r_ok["chrome_164_p256_freeze_compliant"])
+            self.assertEqual(len(r_ok["integrity_sha256"]), 64)
+
+            r_bad = evaluate_cbom_governance_gate(legacy_cbom)
+            self.assertEqual(r_bad["verdict"], "FAIL")
+            self.assertEqual(r_bad["exit_code"], 1)
+            self.assertEqual(r_bad["counts"]["forbidden_count"], 2)
+            self.assertEqual(r_bad["counts"]["deprecated_deadline_count"], 1)
+
+            self.assertEqual(evaluate_cbom_governance_gate(unknown_cbom)["verdict"], "FAIL")
+            self.assertEqual(evaluate_cbom_governance_gate(unknown_cbom, allow_unknown=True)["verdict"], "PASS")
+            self.assertEqual(evaluate_cbom_governance_gate(empty_cbom)["verdict"], "FAIL")
+            self.assertEqual(evaluate_cbom_governance_gate(empty_cbom, allow_empty=True)["verdict"], "PASS")
+
+            for bad_kwargs in (
+                {"max_forbidden": -1},
+                {"max_forbidden": True},
+                {"min_pqc_or_interim_ratio": 1.5},
+                {"min_pqc_or_interim_ratio": float("nan")},
+            ):
+                with self.assertRaises(ValueError):
+                    evaluate_cbom_governance_gate(clean_cbom, **bad_kwargs)
+
+            # 3. Injection-proof CEF v0, OCSF v1.1 & Prometheus exporters (zero raw pipes/newlines/host paths)
+            hostile_findings = [
+                {
+                    "rule_id": "tls-legacy|forged",
+                    "severity": "CRITICAL",
+                    "standard": "NSA PP-26-4956\nFORGED=1",
+                    "location": "/home/alice/secret/app.conf:10",
+                    "summary": "Bad TLS | proto=TLSv1.2\r\nCEF:0|Evil|Spoof|1|1|1|10|",
+                    "matched_token": "TLSv1.2=bad\\x",
+                    "remediation": "Upgrade /Users/bob/tls to TLS 1.3",
+                }
+            ]
+            cef_lines = export_findings_to_cef(hostile_findings)
+            self.assertEqual(len(cef_lines), 1)
+            self.assertNotIn("\n", cef_lines[0])
+            self.assertNotIn("\r", cef_lines[0])
+            self.assertNotIn("/home/alice", cef_lines[0])
+            self.assertNotIn("/Users/bob", cef_lines[0])
+            # Count UNESCAPED `|` in CEF header — spec requires 7 pipes separating the 8 CEF fields (pipe in extension is valid)
+            header_parts = re.split(r"(?<!\\)\|", cef_lines[0], maxsplit=7)
+            self.assertEqual(len(header_parts), 8, f"CEF header malformed: {cef_lines[0]}")
+            self.assertEqual(header_parts[0], "CEF:0")
+            self.assertIn("tls-legacy\\|forged", header_parts[4])
+            self.assertIn("TLSv1.2\\=bad\\\\x", header_parts[7])
+
+            ocsf_recs = export_findings_to_ocsf(hostile_findings)
+            self.assertEqual(len(ocsf_recs), 1)
+            self.assertEqual(ocsf_recs[0]["class_uid"], 2001)
+            self.assertEqual(ocsf_recs[0]["severity_id"], 5)
+            self.assertEqual(ocsf_recs[0]["severity"], "Critical")
+            self.assertEqual(ocsf_recs[0]["state_id"], 1)
+            self.assertEqual(ocsf_recs[0]["status_id"], 1)
+            self.assertNotIn("schema_version", ocsf_recs[0])
+            self.assertIn("epistemic_tag", ocsf_recs[0]["unmapped"])
+            ocsf_json = json.dumps(ocsf_recs[0])
+            self.assertNotIn("/home/alice", ocsf_json)
+            self.assertNotIn("/Users/bob", ocsf_json)
+
+            prom = export_plan_to_prometheus(
+                {"total_findings": 3, "dry_run_patch_diffs_count": 1, "workstreams": [{"workstream": 'B1"evil', "findings": 3, "p0_findings": 2, "p1_findings": 1}]},
+                cbom_governance=r_ok,
+            )
+            self.assertIn('workstream="B1\\"evil"', prom)
+            self.assertIn("socrate_cryptoshield_total_findings 3", prom)
+            self.assertIn('socrate_cryptoshield_cbom_assets{status="FORBIDDEN"} 0', prom)
+            self.assertNotIn("_total ", prom)
+            self.assertNotIn("_total{", prom)
+            self.assertIn("socrate_cryptoshield_governance_gate_pass 1", prom)
+            self.assertIn("# EOF", prom)
+
+            # 4. File loader symlink/NaN refusal + CLI `siem-export` + `fleet_cbom_governance_gate.sh`
+            clean_cbom_p = root / "clean_cbom.json"
+            clean_cbom_p.write_text(json.dumps(clean_cbom), encoding="utf-8")
+            legacy_cbom_p = root / "legacy_cbom.json"
+            legacy_cbom_p.write_text(json.dumps(legacy_cbom), encoding="utf-8")
+            sym_cbom = root / "sym_cbom.json"
+            sym_cbom.symlink_to(clean_cbom_p)
+            with self.assertRaises(ValueError):
+                evaluate_cbom_governance_file(sym_cbom)
+            self.assertEqual(cli_main(["siem-export", "--cbom", str(clean_cbom_p), "--gate"]), 0)
+            self.assertEqual(cli_main(["siem-export", "--cbom", str(legacy_cbom_p), "--gate"]), 1)
+            self.assertEqual(cli_main(["siem-export", "--cbom", str(sym_cbom), "--gate"]), 2)
+
+            # End-to-end fleet shell wrapper on legacy app -> fail-closed rc=1 & all 5 artifacts written!
+            legacy_app = root / "legacy_app"
+            legacy_app.mkdir()
+            (legacy_app / "nginx.conf").write_text("ssl_protocols TLSv1.2;\nssl_ecdh_curve prime256v1;\n", encoding="utf-8")
+            art_dir = root / "b6_artifacts"
+            sh_res = subprocess.run(
+                ["bash", str(gate_sh), "--dir", str(legacy_app), "--out-dir", str(art_dir)],
+                env={**os.environ, "PYTHONPATH": str(ROOT / "src")},
+                capture_output=True,
+                text=True,
+            )
+            self.assertEqual(sh_res.returncode, 1)
+            for fname in (
+                "cbom_cyclonedx16.json",
+                "cbom_governance_attestation.json",
+                "cryptoshield_alerts.cef",
+                "cryptoshield_findings.ocsf.jsonl",
+                "cryptoshield_metrics.prom",
+            ):
+                self.assertTrue((art_dir / fname).is_file(), f"Missing B6 artifact {fname}")
+            # Symlink & leading-hyphen rejected with rc=2
+            self.assertEqual(subprocess.run(["bash", str(gate_sh), "--dir", "-bad", "--out-dir", str(art_dir)], capture_output=True).returncode, 2)
+            sym_app = root / "sym_app"
+            sym_app.symlink_to(legacy_app)
+            self.assertEqual(subprocess.run(["bash", str(gate_sh), "--dir", str(sym_app), "--out-dir", str(art_dir)], capture_output=True).returncode, 2)
+
+    def test_wave_b6_redteam_loop1_regressions_h1_to_h7_m1_to_m5_l1_to_l2(self) -> None:
+        """Lock all 14 Wave B6 Red-Team Loop 1 findings (HIGH-1..7, MEDIUM-1..5, LOW-1..2)."""
+        import os
+        from unittest import mock
+        from socrate_crypto.cli import main as cli_main
+        from socrate_crypto.industry_plan_b import (
+            PROMETHEUS_CRYPTOSHIELD_ALERTS_YAML,
+            SPLUNK_SENTINEL_CRYPTOSHIELD_CEF_RULES_YAML,
+            generate_industry_plan_b_kit,
+        )
+        from socrate_crypto.siem_governance import (
+            evaluate_cbom_governance_gate,
+            export_findings_to_cef,
+            export_findings_to_ocsf,
+            export_plan_to_prometheus,
+        )
+        from socrate_crypto.threat_feed import read_regular_file_bounded, strict_json_loads
+
+        with tempfile.TemporaryDirectory() as td:
+            root = Path(td)
+            kit_out = root / "plan_b"
+            generate_industry_plan_b_kit(kit_out)
+            gate_sh = kit_out / "b6_cbom_siem_governance" / "fleet_cbom_governance_gate.sh"
+
+            # HIGH-1: Trailing-slash symlink bypass on --dir/--out-dir & pre-existing output symlink in cbom & wrapper
+            app_dir = root / "app"
+            app_dir.mkdir()
+            (app_dir / "tls.conf").write_text("ssl_protocols TLSv1.3;\nssl_ecdh_curve secp384r1;\n", encoding="utf-8")
+            real_out = root / "real_out"
+            real_out.mkdir()
+            sym_out = root / "sym_out"
+            sym_out.symlink_to(real_out)
+            self.assertEqual(
+                subprocess.run(
+                    ["bash", str(gate_sh), "--dir", str(app_dir), "--out-dir", f"{sym_out}/"],
+                    env={**os.environ, "PYTHONPATH": str(ROOT / "src")},
+                    capture_output=True,
+                ).returncode,
+                2,
+            )
+            victim = root / "victim.txt"
+            victim.write_text("DO_NOT_OVERWRITE", encoding="utf-8")
+            pre_out = root / "pre_out"
+            pre_out.mkdir()
+            (pre_out / "cbom_cyclonedx16.json").symlink_to(victim)
+            self.assertEqual(
+                subprocess.run(
+                    ["bash", str(gate_sh), "--dir", str(app_dir), "--out-dir", str(pre_out)],
+                    env={**os.environ, "PYTHONPATH": str(ROOT / "src")},
+                    capture_output=True,
+                ).returncode,
+                2,
+            )
+            self.assertEqual(victim.read_text(encoding="utf-8"), "DO_NOT_OVERWRITE")
+            # Direct CLI `cbom` must also refuse output symlinks and keep victim untouched
+            self.assertEqual(cli_main(["cbom", "--dir", str(app_dir), "--out", str(pre_out / "cbom_cyclonedx16.json")]), 2)
+            self.assertEqual(victim.read_text(encoding="utf-8"), "DO_NOT_OVERWRITE")
+
+            # HIGH-2: Zero-PII & secret redaction in CEF, OCSF & unmatched_assets (avoid contiguous secret literals for GH013)
+            fake_aws = "AKIA" + "IOSFODNN7EXAMPLE"
+            fake_gh = "ghp" + "_" + ("A" * 24)
+            fake_jwt = "eyJ" + "hbGciOiJFUzM4NCJ9." + "eyJ" + "zdWIiOiIxMjM0NTY3ODkwIn0." + "SflKxwRJSMeKKF2QT4fwpMeJf36POk6yJV"
+            fake_pem = "-----BEGIN " + "PRIVATE KEY-----\nMIIEvQIBADANBgkqhkiG9w0BAQEFAASCBKcwggSj\n-----END " + "PRIVATE KEY-----"
+            secret_finding = [
+                {
+                    "rule_id": "sec-hardcoded-credential",
+                    "severity": "CRITICAL",
+                    "standard": "OWASP",
+                    "location": "C:/Users/alice/repo/config.env:4",
+                    "summary": f"Leaked {fake_aws} {fake_gh} {fake_jwt} admin@corp.example 10.20.30.40 2001:db8::1 {fake_pem}",
+                    "matched_token": "super-secret-raw-token-value-12345",
+                    "remediation": "Rotate key immediately",
+                }
+            ]
+            cef_sec = export_findings_to_cef(secret_finding)[0]
+            ocsf_sec = json.dumps(export_findings_to_ocsf(secret_finding)[0])
+            for leaked in (fake_aws, fake_gh, fake_jwt, "admin@corp.example", "10.20.30.40", "2001:db8::1", "super-secret-raw-token-value-12345", "C:/Users/alice", "PRIVATE KEY"):
+                self.assertNotIn(leaked, cef_sec, f"Leaked secret/PII {leaked!r} in CEF")
+                self.assertNotIn(leaked, ocsf_sec, f"Leaked secret/PII {leaked!r} in OCSF")
+            self.assertIn("<REDACTED_SECRET>", cef_sec)
+            self.assertIn("<REDACTED_SECRET>", ocsf_sec)
+
+            pii_cbom = {
+                "bomFormat": "CycloneDX",
+                "specVersion": "1.6",
+                "components": [{"type": "cryptographic-asset", "name": f"Unknown-{fake_aws}-ops@corp.example-192.168.1.9"}],
+            }
+            pii_gov = evaluate_cbom_governance_gate(pii_cbom)
+            pii_gov_str = json.dumps(pii_gov["unmatched_assets"])
+            self.assertNotIn(fake_aws, pii_gov_str)
+            self.assertNotIn("ops@corp.example", pii_gov_str)
+            self.assertNotIn("192.168.1.9", pii_gov_str)
+
+            # HIGH-3: Duplicate JSON keys rejected fail-closed in strict_json_loads
+            with self.assertRaises(ValueError):
+                strict_json_loads('{"bomFormat": "CycloneDX", "bomFormat": "SPDX"}')
+
+            # HIGH-4: Non-blocking FIFO rejection in read_regular_file_bounded (must not hang!)
+            fifo_p = root / "hang.fifo"
+            os.mkfifo(fifo_p)
+            with self.assertRaises(ValueError):
+                read_regular_file_bounded(fifo_p, 1024)
+
+            # HIGH-5: Strict chrome_164_p256_freeze_compliant on empty, unknown & forbidden CBOMs
+            self.assertFalse(evaluate_cbom_governance_gate({"bomFormat": "CycloneDX", "specVersion": "1.6", "components": []})["chrome_164_p256_freeze_compliant"])
+            self.assertFalse(evaluate_cbom_governance_gate(pii_cbom)["chrome_164_p256_freeze_compliant"])
+            self.assertFalse(
+                evaluate_cbom_governance_gate(
+                    {"bomFormat": "CycloneDX", "specVersion": "1.6", "components": [{"type": "cryptographic-asset", "name": "AES-256-ECB"}]}
+                )["chrome_164_p256_freeze_compliant"]
+            )
+
+            # HIGH-6: OpenMetrics 1.0 gauges (no _total), duplicate workstream aggregation, empty workstreams no empty header, invalid count rejection
+            dup_prom = export_plan_to_prometheus(
+                {
+                    "total_findings": 5,
+                    "dry_run_patch_diffs_count": 2,
+                    "workstreams": [
+                        {"workstream": "B1", "findings": 2, "p0_findings": 1, "p1_findings": 1},
+                        {"workstream": "B1", "findings": 3, "p0_findings": 2, "p1_findings": 1},
+                    ],
+                }
+            )
+            self.assertEqual(dup_prom.count('workstream="B1",priority="P0"'), 1)
+            self.assertIn('socrate_cryptoshield_findings{workstream="B1",priority="P0"} 3', dup_prom)
+            empty_ws_prom = export_plan_to_prometheus({"total_findings": 0, "dry_run_patch_diffs_count": 0, "workstreams": []})
+            self.assertNotIn("# TYPE socrate_cryptoshield_findings", empty_ws_prom)
+            self.assertNotIn("socrate_cryptoshield_cbom_assets_total", PROMETHEUS_CRYPTOSHIELD_ALERTS_YAML)
+            self.assertIn('socrate_cryptoshield_cbom_assets{status="FORBIDDEN"} > 0', PROMETHEUS_CRYPTOSHIELD_ALERTS_YAML)
+            for bad_prom_input in (
+                {"total_findings": True, "dry_run_patch_diffs_count": 0, "workstreams": []},
+                {"total_findings": -1, "dry_run_patch_diffs_count": 0, "workstreams": []},
+            ):
+                with self.assertRaises(ValueError):
+                    export_plan_to_prometheus(bad_prom_input)
+            with self.assertRaises(ValueError):
+                export_plan_to_prometheus(
+                    {"total_findings": 0, "dry_run_patch_diffs_count": 0, "workstreams": []},
+                    cbom_governance={"counts": {"forbidden_count": True}, "pqc_or_interim_ratio": 0.5, "verdict": "PASS"},
+                )
+
+            # HIGH-7: Missing, file, or symlink --dir rejected fail-closed (rc=2) in siem-export
+            non_dir_file = root / "not_a_dir.conf"
+            non_dir_file.write_text("ssl_protocols TLSv1.2;\n", encoding="utf-8")
+            sym_dir = root / "sym_dir"
+            sym_dir.symlink_to(app_dir)
+            self.assertEqual(cli_main(["siem-export", "--dir", str(root / "does_not_exist"), "--format", "cef"]), 2)
+            self.assertEqual(cli_main(["siem-export", "--dir", str(non_dir_file), "--format", "cef"]), 2)
+            self.assertEqual(cli_main(["siem-export", "--dir", str(sym_dir), "--format", "cef"]), 2)
+
+            # MEDIUM-1: max_at_risk_hndl enforcement + unknown current_status fail-closed
+            with mock.patch(
+                "socrate_crypto.siem_governance.match_cbom_to_plan_b",
+                return_value={"matches": [{"current_status": "AT_RISK_HNDL"}], "unmapped_components": []},
+            ):
+                r_hndl_fail = evaluate_cbom_governance_gate({"bomFormat": "CycloneDX", "specVersion": "1.6", "components": [{"type": "cryptographic-asset", "name": "RSA-3072"}]}, max_at_risk_hndl=0)
+                self.assertEqual(r_hndl_fail["verdict"], "FAIL")
+                r_hndl_ok = evaluate_cbom_governance_gate({"bomFormat": "CycloneDX", "specVersion": "1.6", "components": [{"type": "cryptographic-asset", "name": "RSA-3072"}]}, max_at_risk_hndl=1)
+                self.assertEqual(r_hndl_ok["verdict"], "PASS")
+            with mock.patch(
+                "socrate_crypto.siem_governance.match_cbom_to_plan_b",
+                return_value={"matches": [{"current_status": "UNRECOGNIZED_STATUS"}], "unmapped_components": []},
+            ):
+                with self.assertRaises(ValueError):
+                    evaluate_cbom_governance_gate({"bomFormat": "CycloneDX", "specVersion": "1.6", "components": [{"type": "cryptographic-asset", "name": "X"}]})
+
+            # MEDIUM-2: Cross-run deterministic OCSF finding.uid even when finding order changes
+            f_a = {"rule_id": "r1", "severity": "HIGH", "location": "a.conf:1", "matched_token": "tokA", "summary": "A"}
+            f_b = {"rule_id": "r2", "severity": "LOW", "location": "b.conf:2", "matched_token": "tokB", "summary": "B"}
+            uid_a_first = export_findings_to_ocsf([f_a, f_b])[0]["finding"]["uid"]
+            uid_a_second = export_findings_to_ocsf([f_b, f_a])[1]["finding"]["uid"]
+            self.assertEqual(uid_a_first, uid_a_second)
+
+            # MEDIUM-3: fleet_cbom_governance_gate.sh numeric budget validation & non-masking of operational errors
+            self.assertEqual(
+                subprocess.run(
+                    ["bash", str(gate_sh), "--dir", str(app_dir), "--out-dir", str(root / "bad_num_out"), "--max-forbidden", "abc"],
+                    env={**os.environ, "PYTHONPATH": str(ROOT / "src")},
+                    capture_output=True,
+                ).returncode,
+                2,
+            )
+            self.assertEqual(
+                subprocess.run(
+                    ["bash", str(gate_sh), "--dir", str(app_dir), "--out-dir", str(root / "bad_r_out"), "--min-readiness", "1.5"],
+                    env={**os.environ, "PYTHONPATH": str(ROOT / "src")},
+                    capture_output=True,
+                ).returncode,
+                2,
+            )
+
+            # MEDIUM-4: CLI budget validation without --cbom & --gate + --format prometheus honors format AND gate exit code
+            self.assertEqual(cli_main(["siem-export", "--dir", str(app_dir), "--format", "cef", "--max-forbidden", "-1"]), 2)
+            self.assertEqual(cli_main(["siem-export", "--dir", str(app_dir), "--format", "cef", "--min-readiness", "2.0"]), 2)
+            legacy_cbom_file = root / "legacy_m4.json"
+            legacy_cbom_file.write_text(
+                json.dumps({"bomFormat": "CycloneDX", "specVersion": "1.6", "components": [{"type": "cryptographic-asset", "name": "AES-256-ECB"}]}),
+                encoding="utf-8",
+            )
+            prom_gate_out = root / "prom_gate.prom"
+            self.assertEqual(
+                cli_main(["siem-export", "--cbom", str(legacy_cbom_file), "--gate", "--format", "prometheus", "--out", str(prom_gate_out)]),
+                1,
+            )
+            self.assertIn("socrate_cryptoshield_governance_gate_pass 0", prom_gate_out.read_text(encoding="utf-8"))
+            self.assertEqual(
+                cli_main(["siem-export", "--dir", str(app_dir), "--cbom", str(legacy_cbom_file), "--gate", "--format", "cef"]),
+                2,
+            )
+
+            # MEDIUM-5: Sentinel KQL uses DeviceCustomString1 (not AdditionalExtensions)
+            self.assertNotIn("AdditionalExtensions", SPLUNK_SENTINEL_CRYPTOSHIELD_CEF_RULES_YAML)
+            self.assertIn("DeviceCustomString1", SPLUNK_SENTINEL_CRYPTOSHIELD_CEF_RULES_YAML)
+
+            # LOW-2: None field coalescing (never literal "None")
+            none_finding = [{"rule_id": None, "severity": None, "standard": None, "location": None, "summary": None, "matched_token": None, "remediation": None}]
+            self.assertNotIn("None", export_findings_to_cef(none_finding)[0])
+            self.assertNotIn('"None"', json.dumps(export_findings_to_ocsf(none_finding)[0]))
+
+    def test_wave_b6_redteam_loop2_regressions_l2_h1_m1_to_m3_l1_to_l3(self) -> None:
+        """Lock all 7 Wave B6 Red-Team Loop 2 findings (L2-HIGH-1, L2-MEDIUM-1..3, L2-LOW-1..3)."""
+        import os
+        from socrate_crypto.industry_plan_b import generate_industry_plan_b_kit
+        from socrate_crypto.siem_governance import (
+            _scrub_siem_text,
+            evaluate_cbom_governance_gate,
+            export_findings_to_cef,
+        )
+        from socrate_crypto.threat_feed import read_regular_file_tail_lines
+
+        with tempfile.TemporaryDirectory() as td:
+            root = Path(td)
+            kit_out = root / "plan_b"
+            generate_industry_plan_b_kit(kit_out)
+            gate_sh = kit_out / "b6_cbom_siem_governance" / "fleet_cbom_governance_gate.sh"
+
+            # L2-HIGH-1: Per-family token redaction before delimiters (-, ., /, =, +, _) without email-regex masking
+            fake_aws = "AKIA" + "IOSFODNN7EXAMPLE"
+            fake_gh = "ghp" + "_" + ("A" * 24)
+            fake_stripe = "sk_" + "live_" + ("B" * 20)
+            fake_oai = "sk" + "-" + ("C" * 24)
+            fake_slack = "xox" + "b-1234567890-abcdef"
+            for sample, tok in (
+                (f"https://example.com/{fake_aws}/data", fake_aws),
+                (f"key={fake_aws}.pem", fake_aws),
+                (f"Unknown-{fake_aws}-prod", fake_aws),
+                (f"my_{fake_aws}_key", fake_aws),
+                (f"token-{fake_gh}-prod", fake_gh),
+                (f"url/{fake_stripe}.json", fake_stripe),
+                (f"cfg={fake_oai}+extra", fake_oai),
+                (f"slack:{fake_slack}/hook", fake_slack),
+            ):
+                scrubbed = _scrub_siem_text(sample)
+                self.assertNotIn(tok, scrubbed, f"Delimiter bypass leaked token in {scrubbed!r}")
+                self.assertIn("<REDACTED_TOKEN>", scrubbed)
+            gov_tok = evaluate_cbom_governance_gate(
+                {
+                    "bomFormat": "CycloneDX",
+                    "specVersion": "1.6",
+                    "components": [{"type": "cryptographic-asset", "name": f"Unknown-{fake_aws}-prod"}],
+                }
+            )
+            self.assertNotIn(fake_aws, json.dumps(gov_tok["unmatched_assets"]))
+
+            # L2-MEDIUM-1: IPv6 colon-prefixed hosts, bracketed [IPv6]:port, trailing text & IPv4-mapped IPv6
+            for inp, exp in (
+                ("host:2001:db8::1", "host:<REDACTED_IP>"),
+                ("src:::1", "src:<REDACTED_IP>"),
+                ("[2001:db8::1]:443", "<REDACTED_IP>:443"),
+                ("2001:db8::1:error", "<REDACTED_IP>:error"),
+                ("mapped ::ffff:192.0.2.1 ok", "mapped <REDACTED_IP> ok"),
+                ("ts=2026-12-09T22:19:36Z TLSv1.3", "ts=2026-12-09T22:19:36Z TLSv1.3"),
+            ):
+                self.assertEqual(_scrub_siem_text(inp), exp)
+
+            # L2-MEDIUM-2: PGP PRIVATE KEY BLOCK, headerless EC/Ed25519/OpenSSH Base64 keys, alg:none & trailing-hyphen JWTs
+            for secret_sample, expected_tag in (
+                ("-----BEGIN PGP " + "PRIVATE KEY BLOCK-----\nabcdef123456\n-----END PGP " + "PRIVATE KEY BLOCK-----", "<REDACTED_KEY>"),
+                ("MIGH" + "AgEAMBMGByqGSM49AgEGCCqGSM49AwEHBG0wawIBAQQg" + "A" * 20, "<REDACTED_KEY>"),
+                ("MC4CAQ" + "AwBQYDK2VwBCIEI" + "B" * 30, "<REDACTED_KEY>"),
+                ("MHQCAQ" + "EEI" + "C" * 36, "<REDACTED_KEY>"),
+                ("MIG2Ag" + "EAMBAGByqGSM49AgEGBSuBBAAiBIGeMIGbAgEBB" + "D" * 20, "<REDACTED_KEY>"),
+                ("b3BlbnNzaC1rZXktdjE" + "AAAAABG5vbmUAAAAEbm9uZQAAAAAAAAAB" + "E" * 20, "<REDACTED_KEY>"),
+                ("eyJ" + "hbGciOiJub25lIn0." + "eyJ" + "zdWIiOiIxMjM0NTY3ODkwIn0.", "<REDACTED_JWT>"),
+                ("eyJ" + "hbGciOiJFUzM4NCJ9." + "eyJ" + "zdWIiOiIxMjM0NTY3ODkwIn0.abcd1234-", "<REDACTED_JWT>"),
+            ):
+                self.assertEqual(_scrub_siem_text(secret_sample), expected_tag)
+
+            # L2-MEDIUM-3: Exact unrounded readiness ratio floor (4499/4999 < 0.90 MUST FAIL, 29/100 == 0.29 MUST PASS)
+            cbom_4999 = {
+                "bomFormat": "CycloneDX",
+                "specVersion": "1.6",
+                "components": (
+                    [{"type": "cryptographic-asset", "name": "secp384r1"}] * 4499
+                    + [{"type": "cryptographic-asset", "name": "X25519"}] * 500
+                ),
+            }
+            r_4999 = evaluate_cbom_governance_gate(cbom_4999, min_pqc_or_interim_ratio=0.9)
+            self.assertEqual(r_4999["verdict"], "FAIL")
+            self.assertEqual(r_4999["exit_code"], 1)
+            self.assertEqual(r_4999["pqc_or_interim_ratio"], 0.8999)
+            cbom_29 = {
+                "bomFormat": "CycloneDX",
+                "specVersion": "1.6",
+                "components": (
+                    [{"type": "cryptographic-asset", "name": "secp384r1"}] * 29
+                    + [{"type": "cryptographic-asset", "name": "X25519"}] * 71
+                ),
+            }
+            r_29 = evaluate_cbom_governance_gate(cbom_29, min_pqc_or_interim_ratio=0.29)
+            self.assertEqual(r_29["verdict"], "PASS")
+            self.assertEqual(r_29["pqc_or_interim_ratio"], 0.29)
+
+            # L2-LOW-1: read_regular_file_tail_lines rejects FIFO non-blockingly without hanging
+            fifo_tail = root / "tail.fifo"
+            os.mkfifo(fifo_tail)
+            with self.assertRaises(ValueError):
+                read_regular_file_tail_lines(fifo_tail, 1024)
+
+            # L2-LOW-2: fleet_cbom_governance_gate.sh rejects regular-file --out-dir with operational rc=2 (not policy rc=1)
+            app_dir = root / "app_l2"
+            app_dir.mkdir()
+            (app_dir / "tls.conf").write_text("ssl_protocols TLSv1.3;\nssl_ecdh_curve secp384r1;\n", encoding="utf-8")
+            file_out_dir = root / "not_a_dir"
+            file_out_dir.write_text("existing file", encoding="utf-8")
+            self.assertEqual(
+                subprocess.run(
+                    ["bash", str(gate_sh), "--dir", str(app_dir), "--out-dir", str(file_out_dir)],
+                    env={**os.environ, "PYTHONPATH": str(ROOT / "src")},
+                    capture_output=True,
+                ).returncode,
+                2,
+            )
+
+            # L2-LOW-3: Empty/whitespace finding strings coalesce to defaults (no blank CEF header fields)
+            cef_blank = export_findings_to_cef(
+                [{"rule_id": "   ", "severity": "MEDIUM", "summary": "   ", "location": "", "matched_token": ""}]
+            )[0]
+            self.assertNotIn("|||", cef_blank)
+            self.assertIn("|unknown-rule|Cryptographic policy finding|5|", cef_blank)
 
 
 class TestSkillSelftests(unittest.TestCase):

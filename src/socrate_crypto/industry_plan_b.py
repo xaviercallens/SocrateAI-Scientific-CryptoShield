@@ -1725,11 +1725,319 @@ echo "[DRY-RUN] Review immediate_sweep_queue & readiness_summary above; execute 
 """
 
 # ---------------------------------------------------------------------------
+# Workstream B6 [P1]: Operational CBOM Governance, SIEM/CEF/OCSF & Prometheus
+# ---------------------------------------------------------------------------
+
+PROMETHEUS_CRYPTOSHIELD_ALERTS_YAML = """# Plan B [Wave B6] — Prometheus / Alertmanager Cryptographic Governance Rules
+# Deploy as a Kubernetes PrometheusRule or include in Prometheus `rule_files:`.
+# Scrapes metrics exported by `socrate-crypto siem-export --format prometheus` and `runux-crypto-fw /metrics`.
+
+apiVersion: monitoring.coreos.com/v1
+kind: PrometheusRule
+metadata:
+  name: socrateai-cryptoshield-governance
+  labels:
+    app.kubernetes.io/part-of: socrateai-cryptoshield
+    socrate.epistemic-tier: OFFICIAL_POLICY
+spec:
+  groups:
+    - name: cryptoshield.cbom.governance
+      interval: 60s
+      rules:
+        - alert: CryptoShieldForbiddenAlgorithmRegression
+          expr: socrate_cryptoshield_cbom_assets{status="FORBIDDEN"} > 0
+          for: 5m
+          labels:
+            severity: critical
+            workstream: B6
+          annotations:
+            summary: "Forbidden cryptographic primitive detected in CycloneDX 1.6 CBOM"
+            description: "CBOM governance gate detected {{ $value }} FORBIDDEN asset(s). Block release and consult Plan B remediation diffs."
+        - alert: CryptoShieldCbomGovernanceGateFailed
+          expr: socrate_cryptoshield_governance_gate_pass == 0
+          for: 5m
+          labels:
+            severity: critical
+            workstream: B6
+          annotations:
+            summary: "Fail-closed CycloneDX 1.6 CBOM governance gate is FAIL"
+            description: "One or more NSA PP-26-4956 / Chrome 164 Mar 15 2027 / unknown-algorithm policy budgets were violated."
+        - alert: CryptoShieldDeprecatedDeadlineBudgetExceeded
+          expr: socrate_cryptoshield_cbom_assets{status="DEPRECATED_DEADLINE"} > 0
+          for: 15m
+          labels:
+            severity: warning
+            workstream: B6
+          annotations:
+            summary: "Deprecated deadline-bound cryptographic asset still deployed ahead of Chrome 164 (Mar 15 2027)"
+            description: "Migrate remaining DEPRECATED_DEADLINE assets to secp384r1 interim or RFC 10024 / CNSA 2.0 targets."
+        - alert: CryptoShieldPqcReadinessBelowFloor
+          expr: socrate_cryptoshield_pqc_readiness_ratio < 0.80
+          for: 30m
+          labels:
+            severity: warning
+            workstream: B6
+          annotations:
+            summary: "Fleet PQC/Interim cryptographic readiness ratio dropped below 80%"
+            description: "Current readiness ratio is {{ $value }}. Review `socrate-crypto industry-plan` dry-run remediation backlog."
+"""
+
+SPLUNK_SENTINEL_CRYPTOSHIELD_CEF_RULES_YAML = """# Plan B [Wave B6] — Splunk SPL & Microsoft Sentinel KQL SIEM Correlation Rules
+# Consumes zero-PII CEF v0 or OCSF v1.1 (`class_uid=2001`) events emitted by `socrate-crypto siem-export`.
+
+schema_version: "1.0.0"
+epistemic_tag: "OFFICIAL_POLICY / OPERATIONAL_GOVERNANCE"
+supported_formats:
+  - "CEF:0 (ArcSight / Splunk / QRadar / Sentinel)"
+  - "OCSF v1.1 Security Finding (class_uid=2001, category_uid=2)"
+correlation_rules:
+  - id: "SOCRATE-SIEM-001"
+    title: "Critical Secret Leakage or Forbidden Primitive in CI/CD or Config"
+    severity: "CRITICAL"
+    splunk_spl: 'index=security sourcetype=cef deviceVendor="SocrateAI" deviceProduct="CryptoShield" severity>=8 | stats count values(filePath) by signatureId, cs1 | where count > 0'
+    sentinel_kql: 'CommonSecurityLog | where DeviceVendor == "SocrateAI" and DeviceProduct == "CryptoShield" and toint(LogSeverity) >= 8 | summarize Alerts=count(), Files=make_set(FilePath, 20) by DeviceEventClassID, DeviceCustomString1'
+    response_playbook: "Block deployment pipeline fail-closed; rotate leaked credentials immediately if rule is sec-*."
+  - id: "SOCRATE-SIEM-002"
+    title: "Data-Tier or Runtime TLS Verification Bypass Spike"
+    severity: "HIGH"
+    splunk_spl: 'index=security sourcetype=cef deviceVendor="SocrateAI" deviceProduct="CryptoShield" (signatureId="data-tier-tls-or-auth-weak" OR signatureId="oss-runtime-tls-weak") | stats count by filePath, cs2'
+    sentinel_kql: 'CommonSecurityLog | where DeviceVendor == "SocrateAI" and DeviceProduct == "CryptoShield" and DeviceEventClassID in ("data-tier-tls-or-auth-weak", "oss-runtime-tls-weak") | summarize Count=count() by FilePath, DeviceEventClassID'
+    response_playbook: "Apply Plan B Workstream B1 dry-run diffs (`socrate-crypto industry-plan --dir <repo>`)."
+  - id: "SOCRATE-SIEM-003"
+    title: "OCSF Security Finding High/Critical Cryptographic Policy Drift"
+    severity: "HIGH"
+    ocsf_filter: 'class_uid == 2001 and severity_id >= 4 and metadata.product.name == "SocrateAI CryptoShield"'
+    response_playbook: "Open remediation ticket and verify CycloneDX 1.6 CBOM gate before next release."
+"""
+
+CBOM_GOVERNANCE_POLICY_JSON = """{
+  "schema_version": "1.0.0",
+  "policy_id": "socrateai-planb-wave-b6-cbom-governance",
+  "epistemic_tag": "OFFICIAL_POLICY / OPERATIONAL_GOVERNANCE",
+  "standards_aligned": [
+    "CycloneDX 1.6 CBOM",
+    "NSA PP-26-4956 (Dec 2, 2026)",
+    "NSA CNSA 2.0",
+    "NIST IR 8547 (Oct 27, 2026)",
+    "Google Chrome 164 CA Policy (Mar 15, 2027)",
+    "IETF RFC 8446 / RFC 8784 / RFC 10024"
+  ],
+  "fail_closed_budgets": {
+    "max_forbidden": 0,
+    "max_deprecated_deadline": 0,
+    "min_pqc_or_interim_ratio": 0.9,
+    "allow_unknown": false,
+    "allow_empty": false
+  },
+  "siem_export_defaults": {
+    "formats": ["cef", "ocsf", "prometheus"],
+    "zero_pii_sanitization": true,
+    "refuse_symlinks": true,
+    "max_cbom_bytes": 4194304
+  }
+}
+"""
+
+FLEET_CBOM_GOVERNANCE_GATE_SH = r"""#!/usr/bin/env bash
+# Plan B [Wave B6] — Hardened Fail-Closed CI/CD CBOM Governance & SIEM Export Wrapper
+# Strictly read-only on target repository; writes CBOM, governance attestation, CEF, OCSF & Prometheus outputs
+# into `--out-dir` (refusing symlinks, trailing-slash symlink bypasses, and leading-hyphen paths fail-closed).
+set -euo pipefail
+
+TARGET_DIR=""
+OUT_DIR=""
+MAX_FORBIDDEN="0"
+MAX_DEPRECATED="0"
+MAX_AT_RISK_HNDL=""
+MIN_READINESS="0.0"
+
+usage() {
+  echo "Usage: $0 --dir <repo-dir> --out-dir <artifacts-dir> [--max-forbidden 0] [--max-deprecated 0] [--max-at-risk-hndl N] [--min-readiness 0.0]" >&2
+  exit 2
+}
+
+strip_trailing_slashes() {
+  local s="$1"
+  while [[ "$s" == */ && "$s" != "/" ]]; do
+    s="${s%/}"
+  done
+  printf '%s' "$s"
+}
+
+check_no_symlinks() {
+  local p="$1"
+  if [[ -z "$p" || "$p" == -* || "$p" == *$'\n'* || "$p" == *$'\r'* ]]; then
+    echo "ERROR: Invalid or leading-hyphen path rejected fail-closed." >&2
+    exit 2
+  fi
+  local probe
+  probe="$(strip_trailing_slashes "$p")"
+  while true; do
+    probe="$(strip_trailing_slashes "$probe")"
+    if [[ -L "$probe" ]]; then
+      echo "ERROR: Refusing symlink or symlinked ancestor directory: $probe" >&2
+      exit 2
+    fi
+    local parent
+    parent="$(dirname -- "$probe")"
+    if [[ "$parent" == "$probe" ]]; then
+      break
+    fi
+    probe="$parent"
+  done
+}
+
+while [[ $# -gt 0 ]]; do
+  case "$1" in
+    --dir)
+      [[ $# -ge 2 ]] || usage
+      TARGET_DIR="$2"
+      shift 2
+      ;;
+    --out-dir)
+      [[ $# -ge 2 ]] || usage
+      OUT_DIR="$2"
+      shift 2
+      ;;
+    --max-forbidden)
+      [[ $# -ge 2 ]] || usage
+      MAX_FORBIDDEN="$2"
+      shift 2
+      ;;
+    --max-deprecated)
+      [[ $# -ge 2 ]] || usage
+      MAX_DEPRECATED="$2"
+      shift 2
+      ;;
+    --max-at-risk-hndl)
+      [[ $# -ge 2 ]] || usage
+      MAX_AT_RISK_HNDL="$2"
+      shift 2
+      ;;
+    --min-readiness)
+      [[ $# -ge 2 ]] || usage
+      MIN_READINESS="$2"
+      shift 2
+      ;;
+    -h|--help)
+      usage
+      ;;
+    *)
+      echo "ERROR: Unknown argument: $1" >&2
+      usage
+      ;;
+  esac
+done
+
+[[ -n "$TARGET_DIR" && -n "$OUT_DIR" ]] || usage
+if [[ ! "$MAX_FORBIDDEN" =~ ^[0-9]+$ ]]; then
+  echo "ERROR: --max-forbidden must be a non-negative integer" >&2
+  exit 2
+fi
+if [[ ! "$MAX_DEPRECATED" =~ ^[0-9]+$ ]]; then
+  echo "ERROR: --max-deprecated must be a non-negative integer" >&2
+  exit 2
+fi
+if [[ -n "$MAX_AT_RISK_HNDL" && ! "$MAX_AT_RISK_HNDL" =~ ^[0-9]+$ ]]; then
+  echo "ERROR: --max-at-risk-hndl must be a non-negative integer" >&2
+  exit 2
+fi
+if [[ ! "$MIN_READINESS" =~ ^(0(\.[0-9]+)?|1(\.0+)?)$ ]]; then
+  echo "ERROR: --min-readiness must be a decimal ratio in [0.0, 1.0]" >&2
+  exit 2
+fi
+
+check_no_symlinks "$TARGET_DIR"
+check_no_symlinks "$OUT_DIR"
+TARGET_DIR="$(strip_trailing_slashes "$TARGET_DIR")"
+OUT_DIR="$(strip_trailing_slashes "$OUT_DIR")"
+
+if [[ ! -d "$TARGET_DIR" ]]; then
+  echo "ERROR: Target directory does not exist: $TARGET_DIR" >&2
+  exit 2
+fi
+
+# Verify socrate_crypto package availability fail-closed (exit 2, never masquerade as rc=1 policy failure)
+if ! python3 -c "import socrate_crypto" >/dev/null 2>&1; then
+  SCRIPT_DIR="$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")" && pwd)"
+  REPO_SRC="$(cd -- "${SCRIPT_DIR}/../../.." 2>/dev/null && pwd)/src"
+  if [[ -d "${REPO_SRC}/socrate_crypto" ]]; then
+    check_no_symlinks "$REPO_SRC"
+    export PYTHONPATH="${REPO_SRC}${PYTHONPATH:+:$PYTHONPATH}"
+  fi
+  if ! python3 -c "import socrate_crypto" >/dev/null 2>&1; then
+    echo "ERROR: socrate_crypto Python package not importable (set PYTHONPATH=src or install package)" >&2
+    exit 2
+  fi
+fi
+
+if [[ -e "$OUT_DIR" && ! -d "$OUT_DIR" ]]; then
+  echo "ERROR: --out-dir exists and is not a directory: $OUT_DIR" >&2
+  exit 2
+fi
+mkdir -p -- "$OUT_DIR"
+check_no_symlinks "$OUT_DIR"
+
+CBOM_PATH="${OUT_DIR}/cbom_cyclonedx16.json"
+GATE_PATH="${OUT_DIR}/cbom_governance_attestation.json"
+CEF_PATH="${OUT_DIR}/cryptoshield_alerts.cef"
+OCSF_PATH="${OUT_DIR}/cryptoshield_findings.ocsf.jsonl"
+PROM_PATH="${OUT_DIR}/cryptoshield_metrics.prom"
+
+check_no_symlinks "$CBOM_PATH"
+check_no_symlinks "$GATE_PATH"
+check_no_symlinks "$CEF_PATH"
+check_no_symlinks "$OCSF_PATH"
+check_no_symlinks "$PROM_PATH"
+
+python3 -m socrate_crypto.cli cbom --dir "$TARGET_DIR" --out "$CBOM_PATH"
+python3 -m socrate_crypto.cli siem-export --dir "$TARGET_DIR" --format cef --out "$CEF_PATH"
+python3 -m socrate_crypto.cli siem-export --dir "$TARGET_DIR" --format ocsf --out "$OCSF_PATH"
+
+BUDGET_ARGS=(
+  --max-forbidden "$MAX_FORBIDDEN"
+  --max-deprecated "$MAX_DEPRECATED"
+  --min-readiness "$MIN_READINESS"
+)
+if [[ -n "$MAX_AT_RISK_HNDL" ]]; then
+  BUDGET_ARGS+=(--max-at-risk-hndl "$MAX_AT_RISK_HNDL")
+fi
+
+rm -f -- "$GATE_PATH"
+set +e
+python3 -m socrate_crypto.cli siem-export \
+  --cbom "$CBOM_PATH" \
+  --gate \
+  "${BUDGET_ARGS[@]}" \
+  --out "$GATE_PATH"
+GATE_RC=$?
+set -e
+
+if [[ "$GATE_RC" -ge 2 ]]; then
+  echo "ERROR: Wave B6 CBOM Governance Gate operational error (rc=${GATE_RC}); aborting fail-closed." >&2
+  exit "$GATE_RC"
+fi
+
+python3 -m socrate_crypto.cli siem-export \
+  --dir "$TARGET_DIR" \
+  --cbom "$CBOM_PATH" \
+  --format prometheus \
+  "${BUDGET_ARGS[@]}" \
+  --out "$PROM_PATH"
+
+if [[ "$GATE_RC" -ne 0 ]]; then
+  echo "FAIL-CLOSED: Wave B6 CBOM Governance Gate exited with rc=${GATE_RC} (see ${GATE_PATH})" >&2
+  exit "$GATE_RC"
+fi
+echo "PASS: Wave B6 CBOM Governance Gate & SIEM/Prometheus export completed -> ${OUT_DIR}"
+"""
+
+# ---------------------------------------------------------------------------
 # Industry Patch Kit Generator (`patches/industry_plan_b/`)
 # ---------------------------------------------------------------------------
 
 def generate_industry_plan_b_kit(out_dir: Path) -> Dict[str, Any]:
-    """Write all general-industry Plan B (Workstreams B1–B5) drop-in templates to `out_dir`."""
+    """Write all general-industry Plan B (Workstreams B1–B6) drop-in templates to `out_dir`."""
     files_map: Dict[str, str] = {
         "b1_webpki_proxies/Caddyfile.p384_tls13": CADDY_P384_TLS13_CADDYFILE,
         "b1_webpki_proxies/haproxy_p384_tls13.cfg": HAPROXY_P384_TLS13_CFG,
@@ -1765,6 +2073,10 @@ def generate_industry_plan_b_kit(out_dir: Path) -> Dict[str, Any]:
         "b5_secp256k1_custody/btc_bip360_p2mr_readiness_checklist.yaml": BTC_BIP360_P2MR_READINESS_CHECKLIST_YAML,
         "b5_secp256k1_custody/safe_multisig_commit_reveal_policy.json": SAFE_MULTISIG_COMMIT_REVEAL_POLICY_JSON,
         "b5_secp256k1_custody/secp256k1_custody_sweep_dryrun.sh": SECP256K1_CUSTODY_SWEEP_DRYRUN_SH,
+        "b6_cbom_siem_governance/prometheus_cryptoshield_alerts.yaml": PROMETHEUS_CRYPTOSHIELD_ALERTS_YAML,
+        "b6_cbom_siem_governance/splunk_sentinel_cryptoshield_cef_rules.yaml": SPLUNK_SENTINEL_CRYPTOSHIELD_CEF_RULES_YAML,
+        "b6_cbom_siem_governance/cbom_governance_policy.json": CBOM_GOVERNANCE_POLICY_JSON,
+        "b6_cbom_siem_governance/fleet_cbom_governance_gate.sh": FLEET_CBOM_GOVERNANCE_GATE_SH,
     }
 
     written: List[str] = []
@@ -1777,8 +2089,8 @@ def generate_industry_plan_b_kit(out_dir: Path) -> Dict[str, Any]:
         written.append(rel)
 
     manifest = {
-        "kit_version": "2.7.0-rex006-oss-stacks-tls13",
-        "scope": "Plan B General Industry Quick-Win Non-PQC & Hybrid Protection Suite (Workstreams B1-B5)",
+        "kit_version": "2.8.0-planb-wave-b6-cbom-siem-governance",
+        "scope": "Plan B General Industry Quick-Win Non-PQC & Hybrid Protection Suite (Workstreams B1-B6)",
         "epistemic_basis": "OFFICIAL_POLICY (Chrome 164 Mar 15 2027, NSA PP-26-4956, NIST IR 8547, RFC 8784, RFC 8725, RFC 10024, EIP-2537, BIP-360 P2MR)",
         "workstreams": {
             "B1_P0_WebPKI_Proxies": [
@@ -1820,6 +2132,12 @@ def generate_industry_plan_b_kit(out_dir: Path) -> Dict[str, Any]:
                 "Bitcoin Zero-Hardfork & BIP-360 P2MR Readiness Checklist YAML",
                 "Gnosis Safe / ERC-4337 Standalone Commit-Reveal Policy JSON",
                 "Offline Read-Only Custody Sweep Dry-Run Planner Shell Helper",
+            ],
+            "B6_P1_CBOM_SIEM_Governance": [
+                "Prometheus / Alertmanager CBOM Governance Alert Rules YAML",
+                "Splunk SPL & Microsoft Sentinel KQL CEF/OCSF Correlation Rules YAML",
+                "Declarative CycloneDX 1.6 CBOM Release-Gate Policy JSON",
+                "Fail-Closed Fleet CBOM Governance & SIEM Export Shell Wrapper",
             ],
         },
         "file_count": len(written),

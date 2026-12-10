@@ -1,0 +1,26 @@
+# Plan B [Wave B6] — Splunk SPL & Microsoft Sentinel KQL SIEM Correlation Rules
+# Consumes zero-PII CEF v0 or OCSF v1.1 (`class_uid=2001`) events emitted by `socrate-crypto siem-export`.
+
+schema_version: "1.0.0"
+epistemic_tag: "OFFICIAL_POLICY / OPERATIONAL_GOVERNANCE"
+supported_formats:
+  - "CEF:0 (ArcSight / Splunk / QRadar / Sentinel)"
+  - "OCSF v1.1 Security Finding (class_uid=2001, category_uid=2)"
+correlation_rules:
+  - id: "SOCRATE-SIEM-001"
+    title: "Critical Secret Leakage or Forbidden Primitive in CI/CD or Config"
+    severity: "CRITICAL"
+    splunk_spl: 'index=security sourcetype=cef deviceVendor="SocrateAI" deviceProduct="CryptoShield" severity>=8 | stats count values(filePath) by signatureId, cs1 | where count > 0'
+    sentinel_kql: 'CommonSecurityLog | where DeviceVendor == "SocrateAI" and DeviceProduct == "CryptoShield" and toint(LogSeverity) >= 8 | summarize Alerts=count(), Files=make_set(FilePath, 20) by DeviceEventClassID, DeviceCustomString1'
+    response_playbook: "Block deployment pipeline fail-closed; rotate leaked credentials immediately if rule is sec-*."
+  - id: "SOCRATE-SIEM-002"
+    title: "Data-Tier or Runtime TLS Verification Bypass Spike"
+    severity: "HIGH"
+    splunk_spl: 'index=security sourcetype=cef deviceVendor="SocrateAI" deviceProduct="CryptoShield" (signatureId="data-tier-tls-or-auth-weak" OR signatureId="oss-runtime-tls-weak") | stats count by filePath, cs2'
+    sentinel_kql: 'CommonSecurityLog | where DeviceVendor == "SocrateAI" and DeviceProduct == "CryptoShield" and DeviceEventClassID in ("data-tier-tls-or-auth-weak", "oss-runtime-tls-weak") | summarize Count=count() by FilePath, DeviceEventClassID'
+    response_playbook: "Apply Plan B Workstream B1 dry-run diffs (`socrate-crypto industry-plan --dir <repo>`)."
+  - id: "SOCRATE-SIEM-003"
+    title: "OCSF Security Finding High/Critical Cryptographic Policy Drift"
+    severity: "HIGH"
+    ocsf_filter: 'class_uid == 2001 and severity_id >= 4 and metadata.product.name == "SocrateAI CryptoShield"'
+    response_playbook: "Open remediation ticket and verify CycloneDX 1.6 CBOM gate before next release."
