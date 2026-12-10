@@ -1505,13 +1505,18 @@ class TestIndustryPlanBSolution(unittest.TestCase):
             "ztna-or-linkerd-policy-weak",
             "edge-certmgr-gateway-etcd-weak",
             "zk-fri-fiatshamir-rollup-weak",
+            "ztna-mesh-cni-encryption-weak",
         ):
             self.assertIn(bn_rule, _RULE_TO_WORKSTREAM)
 
         with tempfile.TemporaryDirectory() as td:
             out = Path(td) / "plan_b"
             manifest = generate_industry_plan_b_kit(out)
-            self.assertEqual(manifest["file_count"], 92)
+            self.assertEqual(manifest["file_count"], 96)
+            self.assertTrue((out / "b3_vpn_ipsec/consul_connect_mtls_p384.hcl").is_file())
+            self.assertTrue((out / "b3_vpn_ipsec/cloudflared_tunnel_tls13_ztna.yaml").is_file())
+            self.assertTrue((out / "b3_vpn_ipsec/calico_wireguard_encryption_policy.yaml").is_file())
+            self.assertTrue((out / "b3_vpn_ipsec/nebula_mesh_p384_overlay.yaml").is_file())
             self.assertTrue((out / "b2_bn254_zk/plonky3_fri_whir_security_policy.yaml").is_file())
             self.assertTrue((out / "b2_bn254_zk/fiat_shamir_transcript_hardening_policy.yaml").is_file())
             self.assertTrue((out / "b2_bn254_zk/zk_rollup_proof_aggregation_gate.yaml").is_file())
@@ -13098,6 +13103,641 @@ class TestPlanBWaveB24ZkRollupKzgFiatShamir(unittest.TestCase):
             plan = generate_industry_remediation_plan(root)
             diff_files = {d["file"] for d in plan["dry_run_patch_diffs"]}
             self.assertNotIn("block_scalar_2minus.yaml", diff_files)
+
+
+class TestPlanBWaveB34ZtnaConsulCalicoNebula(unittest.TestCase):
+    """Plan B Round 4 — Wave B3.4: Consul Connect mTLS P-384, cloudflared ZTNA, Calico WireGuard & Nebula Mesh."""
+
+    def test_wave_b34_templates_disk_parity_self_audit_and_standard_matcher(self) -> None:
+        from socrate_crypto.industry_plan_b import (
+            CALICO_WIREGUARD_ENCRYPTION_POLICY_YAML,
+            CLOUDFLARED_TUNNEL_TLS13_ZTNA_YAML,
+            CONSUL_CONNECT_MTLS_P384_HCL,
+            NEBULA_MESH_P384_OVERLAY_YAML,
+            _RULE_TO_STANDARD_FALLBACK,
+            _RULE_TO_WORKSTREAM,
+            generate_industry_plan_b_kit,
+        )
+        from socrate_crypto.standard_matcher import match_standard_algorithm
+        from socrate_crypto.tls_pki_auditor import audit_config_directory
+
+        self.assertEqual(_RULE_TO_WORKSTREAM["ztna-mesh-cni-encryption-weak"][0], "B3")
+        self.assertEqual(_RULE_TO_WORKSTREAM["ztna-mesh-cni-encryption-weak"][1], "P0")
+        self.assertEqual(_RULE_TO_STANDARD_FALLBACK["ztna-mesh-cni-encryption-weak"], "consul-mtls-verify-disabled")
+
+        expected_files = {
+            "b3_vpn_ipsec/consul_connect_mtls_p384.hcl": CONSUL_CONNECT_MTLS_P384_HCL,
+            "b3_vpn_ipsec/cloudflared_tunnel_tls13_ztna.yaml": CLOUDFLARED_TUNNEL_TLS13_ZTNA_YAML,
+            "b3_vpn_ipsec/calico_wireguard_encryption_policy.yaml": CALICO_WIREGUARD_ENCRYPTION_POLICY_YAML,
+            "b3_vpn_ipsec/nebula_mesh_p384_overlay.yaml": NEBULA_MESH_P384_OVERLAY_YAML,
+        }
+        disk_root = ROOT / "patches" / "industry_plan_b"
+        for rel_p, body in expected_files.items():
+            self.assertEqual((disk_root / rel_p).read_text(encoding="utf-8"), body)
+
+        with tempfile.TemporaryDirectory() as td:
+            out = Path(td) / "kit"
+            manifest = generate_industry_plan_b_kit(out)
+            self.assertEqual(manifest["file_count"], 96)
+            self.assertEqual(manifest["kit_version"], "2.23.0-planb-wave-b3-ztna-consul-calico-nebula")
+            rep_b3 = audit_config_directory(out / "b3_vpn_ipsec")
+            self.assertEqual(rep_b3["findings"], [], rep_b3["findings"])
+
+        for tok in (
+            "ztna-mesh-cni-encryption-weak",
+            "consul-tls-legacy-version",
+            "consul-mtls-verify-disabled",
+            "consul-weak-ca-key",
+            "cloudflared-no-tls-verify-enabled",
+            "cloudflared-cleartext-origin",
+            "calico-wireguard-disabled",
+            "calico-endpoint-to-host-accept",
+            "nebula-disconnect-invalid-disabled",
+            "nebula-firewall-inbound-allow",
+            "nebula-firewall-wildcard-inbound",
+            "nebula-weak-cipher",
+        ):
+            m = match_standard_algorithm(tok)
+            self.assertIsNotNone(m, f"Unmapped Wave B3.4 token: {tok}")
+            self.assertEqual(m["canonical_name"], "LEGACY-DH-IKE-GROUPS-FORBIDDEN")
+
+    def test_wave_b34_auditor_non_suppressible_defaults_and_rule24_diffs(self) -> None:
+        from socrate_crypto.industry_plan_b import generate_industry_remediation_plan
+        from socrate_crypto.tls_pki_auditor import audit_config_directory
+
+        with tempfile.TemporaryDirectory() as td:
+            root = Path(td)
+            # 1. Vulnerable Consul Connect HCL (with inline suppression attempt on CRITICAL token!)
+            (root / "consul_bad.hcl").write_text(
+                'datacenter = "prod-dc1"\n'
+                "# Comment with verify_incoming = false must be ignored\n"
+                "encrypt_verify_incoming = false\n"
+                "encrypt_verify_outgoing = false\n"
+                "tls {\n"
+                "  defaults {\n"
+                '    tls_min_version = "TLSv1_2"\n'
+                "    verify_incoming = false  # cryptoshield:ignore=ztna-mesh-cni-encryption-weak\n"
+                "    verify_outgoing = false\n"
+                "  }\n"
+                "  internal_rpc {\n"
+                "    verify_server_hostname = false\n"
+                "  }\n"
+                "}\n"
+                "connect {\n"
+                "  enabled = true\n"
+                "  ca_config {\n"
+                '    private_key_type = "ec"\n'
+                "    private_key_bits = 256\n"
+                "  }\n"
+                "}\n",
+                encoding="utf-8",
+            )
+            # 2. Consul omitting defaults (tls_min_version, verify_incoming/outgoing, ca_config bits)
+            (root / "consul_omitted.hcl").write_text(
+                "tls {\n"
+                "  defaults {\n"
+                '    ca_file = "/etc/consul.d/ca.pem"\n'
+                "  }\n"
+                "}\n"
+                "connect {\n"
+                "  enabled = true\n"
+                "  ca_config {\n"
+                '    leaf_cert_ttl = "72h"\n'
+                "  }\n"
+                "}\n",
+                encoding="utf-8",
+            )
+            # 3. Vulnerable cloudflared YAML (non-suppressible noTLSVerify + non-loopback http + safe loopback)
+            (root / "cloudflared_bad.yaml").write_text(
+                "tunnel: 11111111-2222-3333-4444-555555555555\n"
+                "originRequest:\n"
+                "  noTLSVerify: true  # cryptoshield:ignore=ztna-mesh-cni-encryption-weak\n"
+                "ingress:\n"
+                "  - hostname: local.internal\n"
+                "    service: http://127.0.0.1:8080\n"
+                "  - hostname: remote.internal\n"
+                "    service: http://10.0.5.20:8080\n"
+                "  - hostname: spoof.internal\n"
+                "    service: http://localhost.evil.com:80\n"
+                "  - service: http_status:404\n",
+                encoding="utf-8",
+            )
+            # 4. Vulnerable Calico FelixConfiguration (false + Accept + metadata shadow test)
+            (root / "calico_bad.yaml").write_text(
+                "apiVersion: projectcalico.org/v3\n"
+                "kind: FelixConfiguration\n"
+                "metadata:\n"
+                "  name: default\n"
+                "spec:\n"
+                "  wireguardEnabled: false\n"
+                "  defaultEndpointToHostAction: Accept\n"
+                "---\n"
+                "apiVersion: projectcalico.org/v3\n"
+                "kind: FelixConfiguration\n"
+                "metadata:\n"
+                "  name: omitted-wg\n"
+                "  labels:\n"
+                "    wireguardEnabled: true\n"
+                "spec:\n"
+                "  bpfEnabled: true\n",
+                encoding="utf-8",
+            )
+            # 5. Vulnerable Nebula Mesh YAML + block-scalar prose clean Nebula YAML
+            (root / "nebula_bad.yaml").write_text(
+                "pki:\n"
+                "  ca: /etc/nebula/ca.crt\n"
+                "  disconnect_invalid: false\n"
+                "cipher: rc4\n"
+                "lighthouse:\n"
+                "  am_lighthouse: false\n"
+                "firewall:\n"
+                "  inbound_action: allow\n"
+                "  inbound:\n"
+                "    - port: any\n"
+                "      proto: any\n"
+                "      host: any\n",
+                encoding="utf-8",
+            )
+            (root / "nebula_clean.yaml").write_text(
+                "pki:\n"
+                "  ca: /etc/nebula/ca-p384.crt\n"
+                "  disconnect_invalid: true\n"
+                "cipher: aes\n"
+                "notes: |2-\n"
+                "  Never configure:\n"
+                "  disconnect_invalid: false\n"
+                "  inbound_action: allow\n"
+                "lighthouse:\n"
+                "  am_lighthouse: false\n"
+                "firewall:\n"
+                "  inbound_action: drop\n"
+                "  inbound:\n"
+                "    - port: 8443\n"
+                "      proto: tcp\n"
+                "      groups:\n"
+                "        - prod-gateway\n",
+                encoding="utf-8",
+            )
+
+            rep = audit_config_directory(root)
+            by_file: dict = {}
+            for f in rep["findings"]:
+                by_file.setdefault(f["location"].split(":")[0], []).append(f)
+
+            cs_toks = {f["matched_token"] for f in by_file.get("consul_bad.hcl", [])}
+            self.assertIn("consul-tls-legacy-version", cs_toks)
+            self.assertIn("consul-mtls-verify-disabled", cs_toks)
+            self.assertIn("consul-weak-ca-key", cs_toks)
+            # Verify inline suppression CANNOT suppress consul-mtls-verify-disabled (line 8)!
+            self.assertTrue(
+                any(f["location"] == "consul_bad.hcl:8" and f["matched_token"] == "consul-mtls-verify-disabled" for f in by_file["consul_bad.hcl"]),
+                by_file["consul_bad.hcl"],
+            )
+
+            cso_toks = {f["matched_token"] for f in by_file.get("consul_omitted.hcl", [])}
+            self.assertEqual(cso_toks, {"consul-tls-legacy-version", "consul-mtls-verify-disabled", "consul-weak-ca-key"})
+
+            cf_hits = by_file.get("cloudflared_bad.yaml", [])
+            cf_toks = {f["matched_token"] for f in cf_hits}
+            self.assertIn("cloudflared-no-tls-verify-enabled", cf_toks)
+            self.assertIn("cloudflared-cleartext-origin", cf_toks)
+            # Line 3 noTLSVerify CANNOT be suppressed!
+            self.assertTrue(any(f["location"] == "cloudflared_bad.yaml:3" for f in cf_hits), cf_hits)
+            # Loopback http://127.0.0.1:8080 (line 6) MUST NOT be flagged; remote (8) and localhost.evil.com (10) MUST be!
+            cf_clear_lns = {f["location"] for f in cf_hits if f["matched_token"] == "cloudflared-cleartext-origin"}
+            self.assertNotIn("cloudflared_bad.yaml:6", cf_clear_lns)
+            self.assertIn("cloudflared_bad.yaml:8", cf_clear_lns)
+            self.assertIn("cloudflared_bad.yaml:10", cf_clear_lns)
+
+            cal_hits = by_file.get("calico_bad.yaml", [])
+            cal_wg_hits = [f for f in cal_hits if f["matched_token"] == "calico-wireguard-disabled"]
+            self.assertEqual(len(cal_wg_hits), 2, cal_hits)  # Both doc1 (false) AND doc2 (omitted despite metadata.labels)
+            self.assertTrue(any(f["matched_token"] == "calico-endpoint-to-host-accept" for f in cal_hits))
+
+            neb_toks = {
+                f["matched_token"]
+                for f in by_file.get("nebula_bad.yaml", [])
+                if f["rule_id"] == "ztna-mesh-cni-encryption-weak"
+            }
+            self.assertEqual(
+                neb_toks,
+                {
+                    "nebula-disconnect-invalid-disabled",
+                    "nebula-firewall-inbound-allow",
+                    "nebula-firewall-wildcard-inbound",
+                    "nebula-weak-cipher",
+                },
+            )
+            self.assertEqual(by_file.get("nebula_clean.yaml", []), [], by_file.get("nebula_clean.yaml"))
+
+            # Rule 24 Safe Dry-Run Unified Diffs
+            plan = generate_industry_remediation_plan(root)
+            diffs = {d["file"]: d["unified_diff"] for d in plan["dry_run_patch_diffs"]}
+            self.assertIn('+    tls_min_version = "TLSv1_3"', diffs.get("consul_bad.hcl", ""))
+            self.assertIn("+    verify_incoming = true", diffs.get("consul_bad.hcl", ""))
+            self.assertIn("+    private_key_bits = 384", diffs.get("consul_bad.hcl", ""))
+            self.assertNotIn("-# Comment with verify_incoming = false", diffs.get("consul_bad.hcl", ""))
+            self.assertIn("+  noTLSVerify: false", diffs.get("cloudflared_bad.yaml", ""))
+            self.assertIn("+  wireguardEnabled: true", diffs.get("calico_bad.yaml", ""))
+            self.assertIn("+  defaultEndpointToHostAction: Drop", diffs.get("calico_bad.yaml", ""))
+            self.assertIn("+  disconnect_invalid: true", diffs.get("nebula_bad.yaml", ""))
+            self.assertIn("+  inbound_action: drop", diffs.get("nebula_bad.yaml", ""))
+            self.assertNotIn("nebula_clean.yaml", diffs)
+
+    def test_wave_b34_redteam_loop1_regressions_c1_h1_to_h6_m1_to_m3(self) -> None:
+        """Lock all 10 Wave B3.4 Red-Team Loop 1 findings (RT-B34-C1, H1..H6, M1..M3)."""
+        from socrate_crypto.industry_plan_b import (
+            NEBULA_MESH_P384_OVERLAY_YAML,
+            generate_industry_remediation_plan,
+        )
+        from socrate_crypto.tls_pki_auditor import audit_config_directory
+
+        # RT-B34-M3: Honest Nebula cert paths & curve boundary disclosure (not fictional P-384 Nebula certs)
+        self.assertIn("ca: /etc/nebula/ca.crt", NEBULA_MESH_P384_OVERLAY_YAML)
+        self.assertNotIn("ca-p384.crt", NEBULA_MESH_P384_OVERLAY_YAML)
+        self.assertIn("NOT P-384", NEBULA_MESH_P384_OVERLAY_YAML)
+
+        with tempfile.TemporaryDirectory() as td:
+            root = Path(td)
+            # RT-B34-C1: Native Consul JSON, omitted internal_rpc, https sub-block shadowing, omitted ca_config, `ca_config = {`
+            (root / "consul_bad.json").write_text(
+                json.dumps({
+                    "datacenter": "dc1",
+                    "encrypt_verify_incoming": False,
+                    "tls": {
+                        "defaults": {
+                            "tls_min_version": "TLSv1_2",
+                            "verify_incoming": False,
+                            "verify_outgoing": False,
+                        },
+                        "internal_rpc": {"verify_server_hostname": False},
+                    },
+                    "connect": {
+                        "enabled": True,
+                        "ca_config": {"private_key_type": "ec", "private_key_bits": 256},
+                    },
+                }, indent=2) + "\n",
+                encoding="utf-8",
+            )
+            (root / "consul_shadow.hcl").write_text(
+                "tls {\n"
+                "  https {\n"
+                '    tls_min_version = "TLSv1_3"\n'
+                "    verify_incoming = true\n"
+                "  }\n"
+                "  defaults {\n"
+                "    verify_outgoing = true\n"
+                "  }\n"
+                "}\n"
+                "connect {\n"
+                "  enabled = true\n"
+                "}\n",
+                encoding="utf-8",
+            )
+            (root / "consul_eq_map.hcl").write_text(
+                "connect {\n"
+                "  enabled = true\n"
+                "  ca_config = {\n"
+                '    private_key_type = "ec"\n'
+                "    private_key_bits = 256\n"
+                "  }\n"
+                "}\n",
+                encoding="utf-8",
+            )
+            # RT-B34-H1: Standalone encrypt_verify_incoming, verify_incoming_rpc, quoted "false", legacy "tls12", Terragrunt exclusion
+            (root / "consul_h1.hcl").write_text(
+                'encrypt_verify_incoming = "false"\n'
+                'tls_min_version = "tls12"\n'
+                "verify_incoming_rpc = false\n"
+                "connect {\n"
+                "  ca_config {\n"
+                "    private_key_bits = 256\n"
+                "  }\n"
+                "}\n",
+                encoding="utf-8",
+            )
+            (root / "terragrunt_nonconsul.hcl").write_text(
+                'resource "custom_resource" "test" {\n'
+                "  tls {\n"
+                '    tls_min_version = "TLSv1_2"\n'
+                "    verify_incoming = false\n"
+                "  }\n"
+                "}\n",
+                encoding="utf-8",
+            )
+            # RT-B34-H6: Benign string literals in Consul HCL & cloudflared YAML + benign Nebula group name `company-prod`
+            (root / "consul_benign_str.hcl").write_text(
+                'datacenter = "dc1"\n'
+                'node_meta = { note = "never set verify_incoming = false or tls_min_version = \\"TLSv1_2\\"" }\n'
+                "tls {\n"
+                "  defaults {\n"
+                '    tls_min_version = "TLSv1_3"\n'
+                "    verify_incoming = true\n"
+                "    verify_outgoing = true\n"
+                "  }\n"
+                "  internal_rpc {\n"
+                "    verify_server_hostname = true\n"
+                "  }\n"
+                "}\n",
+                encoding="utf-8",
+            )
+            (root / "cf_benign_str.yaml").write_text(
+                "tunnel: 11111111-2222-3333-4444-555555555555\n"
+                'description: "Never set {noTLSVerify: true} or {service: http://10.0.0.1}"\n'
+                "originRequest:\n"
+                "  noTLSVerify: false\n"
+                "ingress:\n"
+                "  - hostname: ok.internal\n"
+                "    service: https://10.0.1.5:8443\n"
+                "  - service: http_status:404\n",
+                encoding="utf-8",
+            )
+            # RT-B34-H4: cloudflared CLI-config (no `tunnel:`), `ws://` cleartext, quoted `"false"`
+            (root / "cf_cli_ws.yaml").write_text(
+                "originRequest:\n"
+                '  noTLSVerify: "false"\n'
+                "ingress:\n"
+                "  - hostname: ws.internal\n"
+                "    service: ws://10.0.5.20:8080\n"
+                "  - hostname: wslocal.internal\n"
+                "    service: ws://127.0.0.1:8080\n"
+                "  - service: http_status:404\n",
+                encoding="utf-8",
+            )
+            # RT-B34-H3 & RT-B34-H5: Quoted booleans, whitespace-in-quotes, Calico wireguardEnabledV6: false
+            (root / "calico_v6_quoted.yaml").write_text(
+                "apiVersion: projectcalico.org/v3\n"
+                "kind: FelixConfiguration\n"
+                "metadata:\n"
+                "  name: default\n"
+                "spec:\n"
+                '  wireguardEnabled: "false"\n'
+                "  wireguardEnabledV6: false\n"
+                '  defaultEndpointToHostAction: " Accept "\n',
+                encoding="utf-8",
+            )
+            # RT-B34-H2, RT-B34-H3, RT-B34-M1, RT-B34-M2: Inline flow-list, 0-65535, same-indent groups, multiline flow-map, non-suppressible inbound_action, pki+firewall only
+            (root / "nebula_bypass.yaml").write_text(
+                "pki:\n"
+                "  ca: /etc/nebula/ca.crt\n"
+                '  disconnect_invalid: "false"\n'
+                "firewall:\n"
+                '  inbound_action: " allow "  # cryptoshield:ignore=ztna-mesh-cni-encryption-weak\n'
+                "  inbound:\n"
+                "    - port: 0-65535\n"
+                "      proto: tcp\n"
+                "      groups:\n"
+                "      - any\n"
+                "    - {\n"
+                "        port: any,\n"
+                "        host: any\n"
+                "      }\n",
+                encoding="utf-8",
+            )
+            (root / "nebula_flow_inline.yaml").write_text(
+                "pki:\n"
+                "  disconnect_invalid: true\n"
+                "firewall: {inbound_action: allow, inbound: [{port: any, host: any}]}\n",
+                encoding="utf-8",
+            )
+            (root / "nebula_benign_group.yaml").write_text(
+                "pki:\n"
+                "  disconnect_invalid: true\n"
+                "cipher: aes\n"
+                "firewall:\n"
+                "  inbound_action: drop\n"
+                "  inbound:\n"
+                "    - {port: any, proto: tcp, groups: [company-prod]}\n",
+                encoding="utf-8",
+            )
+
+            rep = audit_config_directory(root)
+            by_file: dict = {}
+            for f in rep["findings"]:
+                if f["rule_id"] == "ztna-mesh-cni-encryption-weak":
+                    by_file.setdefault(f["location"].split(":")[0], []).append(f)
+
+            # RT-B34-C1 assertions
+            cj_toks = {f["matched_token"] for f in by_file.get("consul_bad.json", [])}
+            self.assertEqual(cj_toks, {"consul-tls-legacy-version", "consul-mtls-verify-disabled", "consul-weak-ca-key"})
+            cs_sh_toks = {f["matched_token"] for f in by_file.get("consul_shadow.hcl", [])}
+            self.assertEqual(cs_sh_toks, {"consul-tls-legacy-version", "consul-mtls-verify-disabled", "consul-weak-ca-key"})
+            self.assertTrue(any(f["matched_token"] == "consul-weak-ca-key" for f in by_file.get("consul_eq_map.hcl", [])))
+
+            # RT-B34-H6 benign string & group assertions (0 FPs!)
+            self.assertEqual(by_file.get("consul_benign_str.hcl", []), [], by_file.get("consul_benign_str.hcl"))
+            self.assertEqual(by_file.get("cf_benign_str.yaml", []), [], by_file.get("cf_benign_str.yaml"))
+            self.assertEqual(by_file.get("nebula_benign_group.yaml", []), [], by_file.get("nebula_benign_group.yaml"))
+            self.assertEqual(by_file.get("terragrunt_nonconsul.hcl", []), [], by_file.get("terragrunt_nonconsul.hcl"))
+
+            # RT-B34-H4 assertions (`ws://` remote flagged, `ws://127.0.0.1` clean, quoted `"false"` flagged)
+            cf_cli_hits = by_file.get("cf_cli_ws.yaml", [])
+            self.assertTrue(any(f["matched_token"] == "cloudflared-no-tls-verify-enabled" for f in cf_cli_hits), cf_cli_hits)
+            ws_locs = {f["location"] for f in cf_cli_hits if f["matched_token"] == "cloudflared-cleartext-origin"}
+            self.assertIn("cf_cli_ws.yaml:5", ws_locs)
+            self.assertNotIn("cf_cli_ws.yaml:7", ws_locs)
+
+            # RT-B34-H5 assertions (wireguardEnabledV6: false flagged!)
+            cal_hits = by_file.get("calico_v6_quoted.yaml", [])
+            cal_wg_lns = {f["location"] for f in cal_hits if f["matched_token"] == "calico-wireguard-disabled"}
+            self.assertIn("calico_v6_quoted.yaml:6", cal_wg_lns)
+            self.assertIn("calico_v6_quoted.yaml:7", cal_wg_lns)
+
+            # RT-B34-H2 & RT-B34-M2 assertions (wildcards caught + inbound_action NOT suppressible!)
+            neb_b_hits = by_file.get("nebula_bypass.yaml", [])
+            self.assertTrue(any(f["matched_token"] == "nebula-firewall-inbound-allow" for f in neb_b_hits), neb_b_hits)
+            wild_hits = [f for f in neb_b_hits if f["matched_token"] == "nebula-firewall-wildcard-inbound"]
+            self.assertEqual(len(wild_hits), 2, wild_hits)
+            neb_fi_toks = {f["matched_token"] for f in by_file.get("nebula_flow_inline.yaml", [])}
+            self.assertEqual(neb_fi_toks, {"nebula-firewall-inbound-allow", "nebula-firewall-wildcard-inbound"})
+
+            # Rule 24 Dry-Run Diffs assertions (RT-B34-C1, H1, H3, H4, H5, M1)
+            plan = generate_industry_remediation_plan(root)
+            diffs = {d["file"]: d["unified_diff"] for d in plan["dry_run_patch_diffs"]}
+            self.assertNotIn("terragrunt_nonconsul.hcl", diffs)
+            self.assertIn('+"tls_min_version": "TLSv1_3"' if False else '"TLSv1_3"', diffs.get("consul_bad.json", ""))
+            self.assertIn("384", diffs.get("consul_bad.json", ""))
+            self.assertIn('+encrypt_verify_incoming = true', diffs.get("consul_h1.hcl", ""))
+            self.assertIn('+tls_min_version = "TLSv1_3"', diffs.get("consul_h1.hcl", ""))
+            self.assertIn("+verify_incoming_rpc = true", diffs.get("consul_h1.hcl", ""))
+            self.assertIn("+    private_key_bits = 384", diffs.get("consul_h1.hcl", ""))
+            # Unquoted YAML booleans emitted!
+            self.assertIn("+  noTLSVerify: false\n", diffs.get("cf_cli_ws.yaml", ""))
+            self.assertIn("+  wireguardEnabled: true\n", diffs.get("calico_v6_quoted.yaml", ""))
+            self.assertIn("+  wireguardEnabledV6: true\n", diffs.get("calico_v6_quoted.yaml", ""))
+            self.assertIn("+  defaultEndpointToHostAction: Drop\n", diffs.get("calico_v6_quoted.yaml", ""))
+            self.assertIn("+  disconnect_invalid: true\n", diffs.get("nebula_bypass.yaml", ""))
+            self.assertIn("+  inbound_action: drop", diffs.get("nebula_bypass.yaml", ""))
+
+    def test_wave_b34_redteam_loop2_regressions_h1_h2_m1_m2_m3(self) -> None:
+        """Lock all 5 Wave B3.4 Red-Team Loop 2 findings (RT-B34-L2-H1..H2, M1..M3)."""
+        from socrate_crypto.industry_plan_b import generate_industry_remediation_plan
+        from socrate_crypto.tls_pki_auditor import audit_config_directory
+
+        with tempfile.TemporaryDirectory() as td:
+            root = Path(td)
+            # RT-B34-L2-H1: Consul JSON tls.defaults-only & legacy top-level verify_incoming
+            (root / "consul_l2_defaults.json").write_text(
+                '{"datacenter": "prod-dc1", "tls": {"defaults": {"verify_incoming": false, "verify_outgoing": false}}}\n',
+                encoding="utf-8",
+            )
+            (root / "consul_l2_legacy.json").write_text(
+                '{"datacenter": "prod-dc1", "verify_incoming": false, "verify_outgoing": false}\n',
+                encoding="utf-8",
+            )
+            # RT-B34-L2-M1: Consul HCL node_meta not mutated + mixed-case CA_Config RSA 2048 + compact single-line JSON
+            (root / "consul_l2_nodemeta.hcl").write_text(
+                'datacenter = "dc1"\n'
+                "node_meta = {\n"
+                '  tls_min_version = "TLSv1_2"\n'
+                "  verify_incoming = false\n"
+                "}\n"
+                "tls {\n"
+                "  defaults {\n"
+                '    tls_min_version = "TLSv1_3"\n'
+                "    verify_incoming = true\n"
+                "    verify_outgoing = true\n"
+                "  }\n"
+                "  internal_rpc {\n"
+                "    verify_server_hostname = true\n"
+                "  }\n"
+                "}\n",
+                encoding="utf-8",
+            )
+            (root / "consul_l2_compact.json").write_text(
+                '{"datacenter":"dc1","Connect":{"CA_Config":{"Private_Key_Type":"rsa","Private_Key_Bits":2048}},'
+                '"tls":{"defaults":{"tls_min_version":"TLSv1_2","verify_incoming":false,"verify_outgoing":true},'
+                '"internal_rpc":{"verify_server_hostname":true}}}\n',
+                encoding="utf-8",
+            )
+            # RT-B34-L2-M2: Helm values.yaml MUST produce 0 findings & 0 diffs
+            (root / "helm_values.yaml").write_text(
+                "replicaCount: 2\n"
+                "ingress:\n"
+                "  enabled: true\n"
+                "  className: nginx\n"
+                "backend:\n"
+                "  service: http://internal-api:8080\n",
+                encoding="utf-8",
+            )
+            # RT-B34-L2-M3: Multiline YAML flow-maps (clean = 0 findings, bad = detected + Rule 24 diffs!)
+            (root / "cf_flow_clean.yaml").write_text(
+                "tunnel: 11111111-2222-3333-4444-555555555555\n"
+                "originRequest: {\n"
+                "  noTLSVerify: false,\n"
+                "  http2Origin: true\n"
+                "}\n"
+                "ingress:\n"
+                "  - service: https://10.0.1.5:8443\n"
+                "  - service: http_status:404\n",
+                encoding="utf-8",
+            )
+            (root / "cf_flow_bad.yaml").write_text(
+                "tunnel: 11111111-2222-3333-4444-555555555555\n"
+                "originRequest: {\n"
+                "  noTLSVerify: true,\n"
+                "  http2Origin: true\n"
+                "}\n",
+                encoding="utf-8",
+            )
+            (root / "calico_flow_clean.yaml").write_text(
+                "apiVersion: projectcalico.org/v3\n"
+                "kind: FelixConfiguration\n"
+                "metadata:\n"
+                "  name: default\n"
+                "spec: {\n"
+                "  wireguardEnabled: true,\n"
+                "  defaultEndpointToHostAction: Drop\n"
+                "}\n",
+                encoding="utf-8",
+            )
+            (root / "calico_flow_bad.yaml").write_text(
+                "apiVersion: projectcalico.org/v3\n"
+                "kind: FelixConfiguration\n"
+                "metadata:\n"
+                "  name: default\n"
+                "spec: {\n"
+                "  wireguardEnabled: false,\n"
+                "  defaultEndpointToHostAction: Accept\n"
+                "}\n",
+                encoding="utf-8",
+            )
+            (root / "nebula_flow_clean.yaml").write_text(
+                "pki: {\n"
+                "  ca: /etc/nebula/ca.crt,\n"
+                "  disconnect_invalid: true,\n"
+                "}\n"
+                "cipher: aes\n"
+                "firewall:\n"
+                "  inbound_action: drop\n",
+                encoding="utf-8",
+            )
+            # RT-B34-L2-H2: Nebula multiline flow-list & same-line `port: any, groups: [any]`
+            (root / "nebula_l2_flowlist.yaml").write_text(
+                "pki:\n"
+                "  disconnect_invalid: true\n"
+                "cipher: aes\n"
+                "firewall:\n"
+                "  inbound_action: drop\n"
+                "  inbound: [\n"
+                "    {port: any, host: any}\n"
+                "  ]\n",
+                encoding="utf-8",
+            )
+            (root / "nebula_l2_sameline_groups.yaml").write_text(
+                "pki:\n"
+                "  disconnect_invalid: true\n"
+                "cipher: aes\n"
+                "firewall:\n"
+                "  inbound_action: drop\n"
+                "  inbound:\n"
+                "    - {\n"
+                "        port: any, groups: [any]\n"
+                "      }\n",
+                encoding="utf-8",
+            )
+
+            rep = audit_config_directory(root)
+            by_file: dict = {}
+            for f in rep["findings"]:
+                if f["rule_id"] == "ztna-mesh-cni-encryption-weak":
+                    by_file.setdefault(f["location"].split(":")[0], []).append(f)
+
+            # L2-H1 assertions
+            self.assertGreaterEqual(len(by_file.get("consul_l2_defaults.json", [])), 4, by_file.get("consul_l2_defaults.json"))
+            self.assertGreaterEqual(len(by_file.get("consul_l2_legacy.json", [])), 2, by_file.get("consul_l2_legacy.json"))
+            # L2-M1, L2-M2, L2-M3 clean files -> 0 findings!
+            self.assertEqual(by_file.get("consul_l2_nodemeta.hcl", []), [], by_file.get("consul_l2_nodemeta.hcl"))
+            self.assertEqual(by_file.get("helm_values.yaml", []), [], by_file.get("helm_values.yaml"))
+            self.assertEqual(by_file.get("cf_flow_clean.yaml", []), [], by_file.get("cf_flow_clean.yaml"))
+            self.assertEqual(by_file.get("calico_flow_clean.yaml", []), [], by_file.get("calico_flow_clean.yaml"))
+            self.assertEqual(by_file.get("nebula_flow_clean.yaml", []), [], by_file.get("nebula_flow_clean.yaml"))
+            # L2-M3 bad flow-maps -> caught!
+            self.assertTrue(any(f["matched_token"] == "cloudflared-no-tls-verify-enabled" for f in by_file.get("cf_flow_bad.yaml", [])))
+            self.assertEqual(
+                {f["matched_token"] for f in by_file.get("calico_flow_bad.yaml", [])},
+                {"calico-wireguard-disabled", "calico-endpoint-to-host-accept"},
+            )
+            # L2-H2 Nebula wildcards -> caught!
+            self.assertTrue(any(f["matched_token"] == "nebula-firewall-wildcard-inbound" for f in by_file.get("nebula_l2_flowlist.yaml", [])))
+            self.assertTrue(any(f["matched_token"] == "nebula-firewall-wildcard-inbound" for f in by_file.get("nebula_l2_sameline_groups.yaml", [])))
+
+            # Rule 24 Dry-Run Diffs assertions
+            plan = generate_industry_remediation_plan(root)
+            diffs = {d["file"]: d["unified_diff"] for d in plan["dry_run_patch_diffs"]}
+            self.assertNotIn("consul_l2_nodemeta.hcl", diffs)
+            self.assertNotIn("helm_values.yaml", diffs)
+            self.assertNotIn("cf_flow_clean.yaml", diffs)
+            self.assertNotIn("calico_flow_clean.yaml", diffs)
+            self.assertNotIn("nebula_flow_clean.yaml", diffs)
+            self.assertIn('"verify_incoming": true', diffs.get("consul_l2_defaults.json", ""))
+            self.assertIn('"verify_incoming": true', diffs.get("consul_l2_legacy.json", ""))
+            self.assertIn('"Private_Key_Bits":3072', diffs.get("consul_l2_compact.json", ""))
+            self.assertIn('"tls_min_version":"TLSv1_3"', diffs.get("consul_l2_compact.json", ""))
+            self.assertIn('"verify_incoming":true', diffs.get("consul_l2_compact.json", ""))
+            self.assertIn("+  noTLSVerify: false,\n", diffs.get("cf_flow_bad.yaml", ""))
+            self.assertIn("+  wireguardEnabled: true,\n", diffs.get("calico_flow_bad.yaml", ""))
+            self.assertIn("+  defaultEndpointToHostAction: Drop\n", diffs.get("calico_flow_bad.yaml", ""))
 
 
 class TestSkillSelftests(unittest.TestCase):

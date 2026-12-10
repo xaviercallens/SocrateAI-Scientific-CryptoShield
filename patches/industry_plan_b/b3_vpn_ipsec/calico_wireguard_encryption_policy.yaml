@@ -1,0 +1,22 @@
+# Plan B [P1.4 / Wave B3.4] — CNCF Calico Cluster-Wide WireGuard CNI Encryption & Default-Deny Policy
+# Epistemic basis: OFFICIAL_POLICY (NSA PP-26-4956, CIS Kubernetes Benchmark, Zero-Trust Pod-to-Pod Encryption).
+# Enforces cluster-wide WireGuard node-to-node encryption (IPv4 + IPv6) and default-drop endpoint-to-host posture.
+apiVersion: projectcalico.org/v3
+kind: FelixConfiguration
+metadata:
+  name: default
+spec:
+  wireguardEnabled: true
+  wireguardEnabledV6: true
+  defaultEndpointToHostAction: Drop
+  bpfEnabled: true
+---
+apiVersion: projectcalico.org/v3
+kind: GlobalNetworkPolicy
+metadata:
+  name: cryptoshield-default-deny-pod-traffic
+spec:
+  selector: projectcalico.org/namespace != "kube-system"
+  types:
+    - Ingress
+    - Egress

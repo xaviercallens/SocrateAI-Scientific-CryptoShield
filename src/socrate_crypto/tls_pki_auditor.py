@@ -1708,12 +1708,60 @@ def iter_yaml_key_path_events(active_lines: Sequence[Tuple[int, str]]) -> List[T
             full_p = base_path + fk_segs
             _emit_flow_value(lineno, full_p, fv, depth + 1)
 
+    flow_stack: List[Tuple[int, Tuple[str, ...]]] = []
+
+    def _strip_flow_trailing_punct(raw_v: str) -> Tuple[str, int]:
+        """Strip trailing `,` and unmatched `}` outside quotes in multiline YAML flow-maps."""
+        s = raw_v.strip()
+        closed_braces = 0
+        while s:
+            if s.endswith(","):
+                s = s[:-1].strip()
+                continue
+            if s.endswith("}"):
+                # Only treat `}` as closing a multiline flow-map if quotes/braces are balanced or unmatched
+                in_sq = False
+                in_dq = False
+                esc_q = False
+                b_bal = 0
+                for ch_q in s:
+                    if esc_q:
+                        esc_q = False
+                        continue
+                    if ch_q == "\\" and (in_sq or in_dq):
+                        esc_q = True
+                        continue
+                    if ch_q == "'" and not in_dq:
+                        in_sq = not in_sq
+                    elif ch_q == '"' and not in_sq:
+                        in_dq = not in_dq
+                    elif not in_sq and not in_dq:
+                        if ch_q == "{":
+                            b_bal += 1
+                        elif ch_q == "}":
+                            b_bal -= 1
+                if not in_sq and not in_dq and b_bal < 0:
+                    s = s[:-1].strip()
+                    closed_braces += 1
+                    continue
+            break
+        return s, closed_braces
+
     for lineno, act in active_lines:
         stripped = act.strip()
         if not stripped:
             continue
         if stripped in ("---", "..."):
             stack.clear()
+            flow_stack.clear()
+            continue
+        # Handle pure closing `}` / `},` lines for multiline YAML flow-maps (RT-B34-L2-M3)
+        if flow_stack and re.fullmatch(r"[\}\],\s]+", stripped):
+            for _ in range(stripped.count("}")):
+                if flow_stack:
+                    f_ind, _ = flow_stack.pop()
+                    while stack and stack[-1][0] >= f_ind:
+                        stack.pop()
             continue
         m_list = _YAML_LIST_ITEM_RE.match(act)
         if m_list:
@@ -1738,8 +1786,23 @@ def iter_yaml_key_path_events(active_lines: Sequence[Tuple[int, str]]) -> List[T
                     base_path = _cur_path() + key_segs
                     if not val:
                         stack.append((key_col, key_segs))
+                    elif val.startswith("{") and not val.rstrip(",").endswith("}"):
+                        stack.append((key_col, key_segs))
+                        flow_stack.append((key_col, key_segs))
+                        rem_f = val[1:].strip().rstrip(",").strip()
+                        if rem_f:
+                            _emit_flow_map(lineno, base_path, "{" + rem_f + "}")
                     else:
+                        if flow_stack:
+                            val, n_cl = _strip_flow_trailing_punct(val)
+                        else:
+                            n_cl = 0
                         _emit_flow_value(lineno, base_path, val)
+                        for _ in range(n_cl):
+                            if flow_stack:
+                                f_ind, _ = flow_stack.pop()
+                                while stack and stack[-1][0] >= f_ind:
+                                    stack.pop()
             if stack:
                 events.append((lineno, _cur_path(), item_text, True))
             continue
@@ -1750,13 +1813,35 @@ def iter_yaml_key_path_events(active_lines: Sequence[Tuple[int, str]]) -> List[T
         raw_key = m_kv.group(3) if m_kv.group(3) is not None else m_kv.group(4)
         key_segs = tuple(s.strip().lower() for s in raw_key.split(".") if s.strip())
         val = m_kv.group(5).strip()
-        while stack and stack[-1][0] >= ind:
-            stack.pop()
+        if flow_stack:
+            # Inside a multiline flow-map, preserve the parent flow-map frame(s) on `stack`
+            min_keep = flow_stack[-1][0]
+            while stack and stack[-1][0] >= ind and stack[-1][0] > min_keep:
+                stack.pop()
+        else:
+            while stack and stack[-1][0] >= ind:
+                stack.pop()
         base_path = _cur_path() + key_segs
         if not val:
             stack.append((ind, key_segs))
             continue
+        # Multiline flow-map open (`spec: {` or `spec: { wireguardEnabled: true,`) (RT-B34-L2-M3)
+        if val.startswith("{") and not val.rstrip(",").endswith("}"):
+            stack.append((ind, key_segs))
+            flow_stack.append((ind, key_segs))
+            rem_f = val[1:].strip().rstrip(",").strip()
+            if rem_f:
+                _emit_flow_map(lineno, base_path, "{" + rem_f + "}")
+            continue
+        n_closed = 0
+        if flow_stack:
+            val, n_closed = _strip_flow_trailing_punct(val)
         _emit_flow_value(lineno, base_path, val)
+        for _ in range(n_closed):
+            if flow_stack:
+                f_ind, _ = flow_stack.pop()
+                while stack and stack[-1][0] >= f_ind:
+                    stack.pop()
 
     return events
 
@@ -9243,7 +9328,1263 @@ def audit_config_directory(target_dir: Path, ignore_dirs: Optional[Sequence[str]
 
                             _walk_j_b24(j_root_b24)
 
-    # REX-002, RT-B33-08, RT-B53-05, RT-B63-H4, Wave B1.4 & Wave B2.4: Non-suppressible CRITICAL tokens!
+            # ------------------------------------------------------------------
+            # Plan B Round 4 — Wave B3.4: HashiCorp Consul Connect mTLS P-384,
+            # Cloudflare Tunnel (cloudflared) ZTNA, CNCF Calico WireGuard & Nebula Mesh
+            # ------------------------------------------------------------------
+            if path.suffix.lower() in {".hcl", ".conf", ".json"}:
+                def _emit_b34_cs(
+                    cs_seen_s: set,
+                    ln_i: int,
+                    sev: str,
+                    std: str,
+                    summary: str,
+                    rem: str,
+                    tok: str,
+                    k_id: str = "",
+                ) -> None:
+                    dk = (tok, k_id, ln_i)
+                    if dk in cs_seen_s:
+                        return
+                    cs_seen_s.add(dk)
+                    findings.append(
+                        AuditFinding(
+                            rule_id="ztna-mesh-cni-encryption-weak",
+                            severity=sev,
+                            standard=std,
+                            location=f"{rel}:{ln_i}",
+                            summary=summary,
+                            remediation=rem,
+                            matched_token=tok,
+                        )
+                    )
+
+                def _eval_consul_ca_cfg(
+                    cs_seen_s: set,
+                    ca_type: Optional[str],
+                    ca_bits: Optional[Any],
+                    loc_ca: int,
+                ) -> None:
+                    eff_t = (str(ca_type).strip().lower() if isinstance(ca_type, str) and ca_type.strip() else "ec")
+                    bits_i: Optional[int] = None
+                    if isinstance(ca_bits, int) and not isinstance(ca_bits, bool):
+                        bits_i = ca_bits
+                    elif isinstance(ca_bits, str) and ca_bits.strip().isdigit():
+                        bits_i = int(ca_bits.strip())
+                    if eff_t == "ec":
+                        if bits_i not in (384, 521):
+                            _emit_b34_cs(
+                                cs_seen_s,
+                                loc_ca,
+                                "HIGH",
+                                "NSA PP-26-4956 Action 3 / Chrome 164 / Consul Connect / Plan B Wave B3.4",
+                                f"Consul Connect `ca_config` uses weak/default EC key size `{ca_bits if ca_bits is not None else 'omitted (defaults to 256-bit P-256)'}` (must be `384` or `521`).",
+                                'Set `private_key_type = "ec"` and `private_key_bits = 384` inside `ca_config` (`consul_connect_mtls_p384.hcl`).',
+                                "consul-weak-ca-key",
+                                k_id="ca_ec_bits",
+                            )
+                    elif eff_t == "rsa":
+                        if bits_i is None or bits_i < 3072:
+                            _emit_b34_cs(
+                                cs_seen_s,
+                                loc_ca,
+                                "HIGH",
+                                "NSA PP-26-4956 Action 3 / Consul Connect / Plan B Wave B3.4",
+                                f"Consul Connect `ca_config` uses weak/default RSA key size `{ca_bits if ca_bits is not None else 'omitted (<3072)'}` (must be >= 3072).",
+                                'Migrate to `private_key_type = "ec"`, `private_key_bits = 384` (or RSA >= 3072) (`consul_connect_mtls_p384.hcl`).',
+                                "consul-weak-ca-key",
+                                k_id="ca_rsa_bits",
+                            )
+                    else:
+                        _emit_b34_cs(
+                            cs_seen_s,
+                            loc_ca,
+                            "HIGH",
+                            "NSA PP-26-4956 Action 3 / Consul Connect / Plan B Wave B3.4",
+                            f'Consul Connect `ca_config` configures unapproved `private_key_type = "{eff_t}"`.',
+                            'Set `private_key_type = "ec"` and `private_key_bits = 384` (`consul_connect_mtls_p384.hcl`).',
+                            "consul-weak-ca-key",
+                            k_id="ca_key_type",
+                        )
+
+                if path.suffix.lower() in {".hcl", ".conf"}:
+                    consul_hcl = strip_hcl_comments_and_heredocs(all_lines)
+                    consul_joined = "\n".join(c for _, c, sk in consul_hcl if not sk and c)
+                    is_spire_or_tf = bool(
+                        re.search(r'\b(?:resource|data|provider|module)\s+"', consul_joined)
+                        or re.search(r"\b(?:trust_domain\s*=|NodeAttestor|WorkloadAttestor|KeyManager)\b", consul_joined)
+                    )
+                    is_consul_ctx = (
+                        not is_spire_or_tf
+                        and (
+                            bool(
+                                re.search(
+                                    r"\b(?:connect\s*(?:=\s*)?\{|ca_provider\s*=|ca_config\s*(?:=\s*)?\{|internal_rpc\s*(?:=\s*)?\{|encrypt_verify_incoming\s*=|encrypt_verify_outgoing\s*=|tls_min_version\s*=)",
+                                    consul_joined,
+                                    re.IGNORECASE,
+                                )
+                            )
+                            or (
+                                bool(re.search(r"\btls\s*(?:=\s*)?\{", consul_joined, re.IGNORECASE))
+                                and bool(
+                                    re.search(
+                                        r"\b(?:verify_incoming|verify_outgoing|verify_server_hostname|datacenter)\s*=",
+                                        consul_joined,
+                                        re.IGNORECASE,
+                                    )
+                                )
+                            )
+                        )
+                    )
+                    if is_consul_ctx:
+                        # RT-B34-H6 & RT-B34-C1: Single-pass string-aware HCL tokenizer (never matches keys inside string literals!)
+                        _CONSUL_BOOL_KEYS = frozenset({
+                            "verify_incoming",
+                            "verify_incoming_rpc",
+                            "verify_incoming_https",
+                            "verify_outgoing",
+                            "verify_server_hostname",
+                            "encrypt_verify_incoming",
+                            "encrypt_verify_outgoing",
+                        })
+                        cs_seen_hcl: set = set()
+                        blk_stack: List[str] = []
+                        cs_has_tls_blk = False
+                        cs_tls_ln = 0
+                        cs_has_connect_blk = False
+                        cs_connect_ln = 0
+                        cs_connect_enabled: Optional[bool] = None
+                        cs_ca_provider = ""
+                        cs_has_ca_cfg = False
+                        cs_def_tls_min = False
+                        cs_def_vi = False
+                        cs_def_vo = False
+                        cs_rpc_vsh = False
+                        # Per-ca_config block state
+                        ca_cfg_ln = 0
+                        ca_key_type: Optional[str] = None
+                        ca_key_bits: Optional[str] = None
+                        ca_key_ln = 0
+
+                        def _tokenize_hcl_line_b34(code_s: str) -> List[Tuple[str, str]]:
+                            """Tokenize HCL line outside string literals into (kind, value) tokens."""
+                            toks: List[Tuple[str, str]] = []
+                            i_t = 0
+                            n_t = len(code_s)
+                            while i_t < n_t:
+                                ch = code_s[i_t]
+                                if ch.isspace() or ch in ",;":
+                                    i_t += 1
+                                    continue
+                                if ch == '"':
+                                    j_t = i_t + 1
+                                    buf_s: List[str] = []
+                                    while j_t < n_t:
+                                        c2 = code_s[j_t]
+                                        if c2 == "\\" and j_t + 1 < n_t:
+                                            buf_s.append(code_s[j_t + 1])
+                                            j_t += 2
+                                            continue
+                                        if c2 == '"':
+                                            j_t += 1
+                                            break
+                                        buf_s.append(c2)
+                                        j_t += 1
+                                    toks.append(("STR", "".join(buf_s)))
+                                    i_t = j_t
+                                    continue
+                                if ch in "{}[]()=":
+                                    toks.append((ch, ch))
+                                    i_t += 1
+                                    continue
+                                if ch.isalnum() or ch in "_.-":
+                                    j_t = i_t
+                                    while j_t < n_t and (code_s[j_t].isalnum() or code_s[j_t] in "_.-"):
+                                        j_t += 1
+                                    toks.append(("IDENT", code_s[i_t:j_t]))
+                                    i_t = j_t
+                                    continue
+                                i_t += 1
+                            return toks
+
+                        for ln_cs, code_cs, skip_cs in consul_hcl:
+                            if skip_cs or not code_cs:
+                                continue
+                            toks_cs = _tokenize_hcl_line_b34(code_cs)
+                            idx_t = 0
+                            n_tok = len(toks_cs)
+                            while idx_t < n_tok:
+                                tk_kind, tk_val = toks_cs[idx_t]
+                                if tk_kind == "{":
+                                    blk_stack.append("_anon")
+                                    idx_t += 1
+                                    continue
+                                if tk_kind == "}":
+                                    popped = blk_stack.pop() if blk_stack else ""
+                                    if popped == "ca_config":
+                                        _eval_consul_ca_cfg(cs_seen_hcl, ca_key_type, ca_key_bits, ca_key_ln or ca_cfg_ln or ln_cs)
+                                        ca_cfg_ln = 0
+                                        ca_key_type = None
+                                        ca_key_bits = None
+                                        ca_key_ln = 0
+                                    idx_t += 1
+                                    continue
+                                # Block open: `ident {` or `ident = {` (also supports `ident "label" {`)
+                                if tk_kind in ("IDENT", "STR"):
+                                    name_l = tk_val.strip().lower()
+                                    if idx_t + 1 < n_tok and toks_cs[idx_t + 1][0] == "{":
+                                        blk_stack.append(name_l)
+                                        if name_l == "tls":
+                                            cs_has_tls_blk = True
+                                            if not cs_tls_ln:
+                                                cs_tls_ln = ln_cs
+                                        elif name_l == "connect":
+                                            cs_has_connect_blk = True
+                                            if not cs_connect_ln:
+                                                cs_connect_ln = ln_cs
+                                        elif name_l == "ca_config":
+                                            cs_has_ca_cfg = True
+                                            ca_cfg_ln = ln_cs
+                                            ca_key_type = None
+                                            ca_key_bits = None
+                                            ca_key_ln = 0
+                                        idx_t += 2
+                                        continue
+                                    if idx_t + 2 < n_tok and toks_cs[idx_t + 1][0] == "=" and toks_cs[idx_t + 2][0] == "{":
+                                        blk_stack.append(name_l)
+                                        if name_l == "tls":
+                                            cs_has_tls_blk = True
+                                            if not cs_tls_ln:
+                                                cs_tls_ln = ln_cs
+                                        elif name_l == "connect":
+                                            cs_has_connect_blk = True
+                                            if not cs_connect_ln:
+                                                cs_connect_ln = ln_cs
+                                        elif name_l == "ca_config":
+                                            cs_has_ca_cfg = True
+                                            ca_cfg_ln = ln_cs
+                                            ca_key_type = None
+                                            ca_key_bits = None
+                                            ca_key_ln = 0
+                                        idx_t += 3
+                                        continue
+                                    # Assignment: `key = val` (skip function calls `ident(...)` and interpolations `${`/`%{`)
+                                    if idx_t + 2 < n_tok and toks_cs[idx_t + 1][0] == "=":
+                                        vk, vv = toks_cs[idx_t + 2]
+                                        is_fn_or_idx = (idx_t + 3 < n_tok and toks_cs[idx_t + 3][0] in ("(", "["))
+                                        lit_val: Optional[str] = None
+                                        if vk == "STR":
+                                            if "${" not in vv and "%{" not in vv:
+                                                lit_val = vv.strip()
+                                        elif vk == "IDENT" and not is_fn_or_idx:
+                                            if "." not in vv or re.fullmatch(r"\d+(?:\.\d+)?", vv):
+                                                lit_val = vv.strip()
+
+                                        # Scope awareness (RT-B34-C1): `https`/`grpc`/`node_meta` NEVER satisfy `defaults`/`internal_rpc`!
+                                        in_non_default_sub = any(b in ("https", "grpc", "node_meta") for b in blk_stack)
+                                        in_defaults_or_top = (not blk_stack) or (blk_stack == ["tls", "defaults"])
+                                        in_rpc_or_def_or_top = in_defaults_or_top or (blk_stack == ["tls", "internal_rpc"])
+
+                                        if lit_val is not None:
+                                            if name_l == "tls_min_version" and not any(b == "node_meta" for b in blk_stack):
+                                                if in_defaults_or_top:
+                                                    cs_def_tls_min = True
+                                                if lit_val.lower() != "tlsv1_3":
+                                                    _emit_b34_cs(
+                                                        cs_seen_hcl,
+                                                        ln_cs,
+                                                        "HIGH",
+                                                        "NSA PP-26-4956 Action 2 / HashiCorp Consul Connect / Plan B Wave B3.4",
+                                                        f'Consul TLS configures legacy/invalid `tls_min_version = "{lit_val}"` (must be `"TLSv1_3"`).',
+                                                        'Enforce `tls_min_version = "TLSv1_3"` (`consul_connect_mtls_p384.hcl`).',
+                                                        "consul-tls-legacy-version",
+                                                        k_id=f"tls_min_{'.'.join(blk_stack)}",
+                                                    )
+                                            elif name_l in _CONSUL_BOOL_KEYS and not any(b == "node_meta" for b in blk_stack):
+                                                is_true_v = lit_val.lower() == "true"
+                                                if not in_non_default_sub:
+                                                    if name_l in ("verify_incoming", "verify_incoming_rpc") and in_defaults_or_top:
+                                                        cs_def_vi = True
+                                                    elif name_l == "verify_outgoing" and in_defaults_or_top:
+                                                        cs_def_vo = True
+                                                    elif name_l == "verify_server_hostname" and in_rpc_or_def_or_top:
+                                                        cs_rpc_vsh = True
+                                                if not is_true_v:
+                                                    _emit_b34_cs(
+                                                        cs_seen_hcl,
+                                                        ln_cs,
+                                                        "CRITICAL",
+                                                        "Zero-Trust mTLS / HashiCorp Consul Connect / Plan B Wave B3.4",
+                                                        f"Consul disables mandatory mTLS/gossip verification (`{name_l} = {lit_val}`).",
+                                                        f"Set `{name_l} = true` (`consul_connect_mtls_p384.hcl`).",
+                                                        "consul-mtls-verify-disabled",
+                                                        k_id=f"{name_l}_{'.'.join(blk_stack)}",
+                                                    )
+                                            elif blk_stack == ["connect"] and name_l == "enabled":
+                                                cs_connect_enabled = (lit_val.lower() == "true")
+                                            elif blk_stack == ["connect"] and name_l == "ca_provider":
+                                                cs_ca_provider = lit_val.lower()
+                                            elif "ca_config" in blk_stack and name_l == "private_key_type":
+                                                ca_key_type = lit_val
+                                                ca_key_ln = ln_cs
+                                            elif "ca_config" in blk_stack and name_l == "private_key_bits":
+                                                ca_key_bits = lit_val
+                                                ca_key_ln = ln_cs
+                                        idx_t += 3
+                                        continue
+                                idx_t += 1
+
+                        if "ca_config" in blk_stack:
+                            _eval_consul_ca_cfg(cs_seen_hcl, ca_key_type, ca_key_bits, ca_key_ln or ca_cfg_ln or 1)
+
+                        # Fail-closed Consul defaults (RT-B34-C1):
+                        if (cs_has_tls_blk or cs_has_connect_blk) and not cs_def_tls_min:
+                            _emit_b34_cs(
+                                cs_seen_hcl,
+                                cs_tls_ln or cs_connect_ln or 1,
+                                "HIGH",
+                                "NSA PP-26-4956 Action 2 / HashiCorp Consul Connect / Plan B Wave B3.4",
+                                'Consul TLS/Connect config omits `tls.defaults.tls_min_version = "TLSv1_3"` (Consul defaults to legacy `TLSv1_2`).',
+                                'Explicitly set `tls_min_version = "TLSv1_3"` inside `tls.defaults` (`consul_connect_mtls_p384.hcl`).',
+                                "consul-tls-legacy-version",
+                                k_id="tls_min_omitted",
+                            )
+                        if cs_has_tls_blk and not cs_def_vi:
+                            _emit_b34_cs(
+                                cs_seen_hcl,
+                                cs_tls_ln or 1,
+                                "CRITICAL",
+                                "Zero-Trust mTLS / HashiCorp Consul Connect / Plan B Wave B3.4",
+                                "Consul `tls.defaults` omits `verify_incoming = true` (defaults to unauthenticated client connections).",
+                                "Explicitly set `verify_incoming = true` inside `tls.defaults` (`consul_connect_mtls_p384.hcl`).",
+                                "consul-mtls-verify-disabled",
+                                k_id="verify_incoming_omitted",
+                            )
+                        if cs_has_tls_blk and not cs_def_vo:
+                            _emit_b34_cs(
+                                cs_seen_hcl,
+                                cs_tls_ln or 1,
+                                "CRITICAL",
+                                "Zero-Trust mTLS / HashiCorp Consul Connect / Plan B Wave B3.4",
+                                "Consul `tls.defaults` omits `verify_outgoing = true` (defaults to unverified outbound RPC).",
+                                "Explicitly set `verify_outgoing = true` inside `tls.defaults` (`consul_connect_mtls_p384.hcl`).",
+                                "consul-mtls-verify-disabled",
+                                k_id="verify_outgoing_omitted",
+                            )
+                        if cs_has_tls_blk and not cs_rpc_vsh:
+                            _emit_b34_cs(
+                                cs_seen_hcl,
+                                cs_tls_ln or 1,
+                                "CRITICAL",
+                                "Zero-Trust mTLS / HashiCorp Consul Connect / Plan B Wave B3.4",
+                                "Consul `tls.internal_rpc` omits `verify_server_hostname = true` (defaults to false; enables rogue agent MITM).",
+                                "Explicitly set `internal_rpc { verify_server_hostname = true }` (`consul_connect_mtls_p384.hcl`).",
+                                "consul-mtls-verify-disabled",
+                                k_id="verify_server_hostname_omitted",
+                            )
+                        if cs_has_connect_blk and cs_connect_enabled is not False and cs_ca_provider in ("", "consul") and not cs_has_ca_cfg:
+                            _emit_b34_cs(
+                                cs_seen_hcl,
+                                cs_connect_ln or 1,
+                                "HIGH",
+                                "NSA PP-26-4956 Action 3 / Chrome 164 / Consul Connect / Plan B Wave B3.4",
+                                "Consul `connect` enables built-in CA without `ca_config` (silently defaults to EC P-256).",
+                                'Add `ca_config { private_key_type = "ec"; private_key_bits = 384 }` (`consul_connect_mtls_p384.hcl`).',
+                                "consul-weak-ca-key",
+                                k_id="ca_cfg_omitted",
+                            )
+
+                elif path.suffix.lower() == ".json":
+                    # RT-B34-C1 & RT-B34-L2-H1: Native HashiCorp Consul JSON config (`consul agent -config-dir`) support!
+                    _CONSUL_JSON_MARKERS = re.compile(
+                        r'"(?:connect|ca_provider|ca_config|internal_rpc|encrypt_verify_incoming|encrypt_verify_outgoing|tls_min_version|verify_server_hostname|verify_incoming|verify_incoming_rpc|verify_incoming_https|verify_outgoing|tls)"\s*:',
+                        re.IGNORECASE,
+                    )
+                    if _CONSUL_JSON_MARKERS.search(text):
+                        try:
+                            cj_root = json.loads(text)
+                        except json.JSONDecodeError:
+                            cj_root = None
+                        if isinstance(cj_root, dict):
+                            # Gate strictly on real Consul JSON structure (not unrelated schema JSONs)
+                            cj_keys_l = {str(k).lower(): v for k, v in cj_root.items()}
+                            _cj_verify_cnt = sum(
+                                1
+                                for k in ("verify_incoming", "verify_incoming_rpc", "verify_incoming_https", "verify_outgoing")
+                                if k in cj_keys_l
+                            )
+                            _cj_has_consul_meta = any(
+                                k in cj_keys_l
+                                for k in ("datacenter", "data_dir", "encrypt", "ca_file", "cert_file", "key_file", "server", "bootstrap_expect", "node_name")
+                            )
+                            is_cj_ctx = (
+                                any(k in cj_keys_l for k in ("encrypt_verify_incoming", "encrypt_verify_outgoing", "tls_min_version", "verify_server_hostname"))
+                                or (_cj_verify_cnt >= 2)
+                                or (_cj_verify_cnt >= 1 and _cj_has_consul_meta)
+                                or (isinstance(cj_keys_l.get("connect"), dict) and any(k in {str(x).lower() for x in cj_keys_l["connect"]} for k in ("enabled", "ca_provider", "ca_config")))
+                                or (isinstance(cj_keys_l.get("tls"), dict) and any(k in {str(x).lower() for x in cj_keys_l["tls"]} for k in ("defaults", "internal_rpc", "https", "grpc")))
+                            )
+                            if is_cj_ctx:
+                                cs_seen_j: set = set()
+                                k_ln_map: Dict[str, int] = {}
+                                for j_i, j_l in enumerate(all_lines, start=1):
+                                    for mk_c in re.finditer(r'"([A-Za-z0-9_-]+)"\s*:', j_l):
+                                        k_ln_map.setdefault(mk_c.group(1).lower(), j_i)
+
+                                def _cj_ln(k_name: str) -> int:
+                                    return k_ln_map.get(k_name.lower(), 1)
+
+                                _CJ_BOOL_KEYS = (
+                                    "verify_incoming",
+                                    "verify_incoming_rpc",
+                                    "verify_incoming_https",
+                                    "verify_outgoing",
+                                    "verify_server_hostname",
+                                    "encrypt_verify_incoming",
+                                    "encrypt_verify_outgoing",
+                                )
+
+                                def _audit_cj_tls_section(sec_dict: Dict[str, Any], sec_name: str) -> Tuple[bool, bool, bool, bool]:
+                                    s_min = False
+                                    s_vi = False
+                                    s_vo = False
+                                    s_vsh = False
+                                    sec_l = {str(k).lower(): v for k, v in sec_dict.items()}
+                                    if "tls_min_version" in sec_l:
+                                        s_min = True
+                                        tv = sec_l["tls_min_version"]
+                                        if not (isinstance(tv, str) and tv.strip().lower() == "tlsv1_3"):
+                                            _emit_b34_cs(
+                                                cs_seen_j,
+                                                _cj_ln("tls_min_version"),
+                                                "HIGH",
+                                                "NSA PP-26-4956 Action 2 / HashiCorp Consul Connect / Plan B Wave B3.4",
+                                                f'Consul JSON `{sec_name}` configures legacy/invalid `tls_min_version: {tv!r}` (must be `"TLSv1_3"`).',
+                                                'Enforce `"tls_min_version": "TLSv1_3"` (`consul_connect_mtls_p384.hcl`).',
+                                                "consul-tls-legacy-version",
+                                                k_id=f"j_tmin_{sec_name}",
+                                            )
+                                    for bk in _CJ_BOOL_KEYS:
+                                        if bk in sec_l:
+                                            bv = sec_l[bk]
+                                            if bk in ("verify_incoming", "verify_incoming_rpc"):
+                                                s_vi = True
+                                            elif bk == "verify_outgoing":
+                                                s_vo = True
+                                            elif bk == "verify_server_hostname":
+                                                s_vsh = True
+                                            if bv is not True:
+                                                _emit_b34_cs(
+                                                    cs_seen_j,
+                                                    _cj_ln(bk),
+                                                    "CRITICAL",
+                                                    "Zero-Trust mTLS / HashiCorp Consul Connect / Plan B Wave B3.4",
+                                                    f"Consul JSON `{sec_name}` disables mandatory verification (`{bk}: {bv!r}`).",
+                                                    f'Set `"{bk}": true` (`consul_connect_mtls_p384.hcl`).',
+                                                    "consul-mtls-verify-disabled",
+                                                    k_id=f"j_{bk}_{sec_name}",
+                                                )
+                                    return s_min, s_vi, s_vo, s_vsh
+
+                                t_min, t_vi, t_vo, t_vsh = _audit_cj_tls_section(cj_keys_l, "root")
+                                has_tls_j = isinstance(cj_keys_l.get("tls"), dict)
+                                if has_tls_j:
+                                    tls_obj = {str(k).lower(): v for k, v in cj_keys_l["tls"].items()}
+                                    if isinstance(tls_obj.get("defaults"), dict):
+                                        dm, dvi, dvo, dvsh = _audit_cj_tls_section(tls_obj["defaults"], "tls.defaults")
+                                        t_min = t_min or dm
+                                        t_vi = t_vi or dvi
+                                        t_vo = t_vo or dvo
+                                        t_vsh = t_vsh or dvsh
+                                    if isinstance(tls_obj.get("internal_rpc"), dict):
+                                        _rm, _rvi, _rvo, rvsh = _audit_cj_tls_section(tls_obj["internal_rpc"], "tls.internal_rpc")
+                                        t_vsh = t_vsh or rvsh
+                                    for extra_s in ("https", "grpc"):
+                                        if isinstance(tls_obj.get(extra_s), dict):
+                                            # Audit weak values inside https/grpc without letting them satisfy defaults/internal_rpc!
+                                            _audit_cj_tls_section(tls_obj[extra_s], f"tls.{extra_s}")
+
+                                has_conn_j = isinstance(cj_keys_l.get("connect"), dict)
+                                if (has_tls_j or has_conn_j) and not t_min:
+                                    _emit_b34_cs(
+                                        cs_seen_j,
+                                        _cj_ln("tls") if has_tls_j else _cj_ln("connect"),
+                                        "HIGH",
+                                        "NSA PP-26-4956 Action 2 / HashiCorp Consul Connect / Plan B Wave B3.4",
+                                        'Consul JSON omits `tls.defaults.tls_min_version: "TLSv1_3"` (defaults to `TLSv1_2`).',
+                                        'Set `"tls_min_version": "TLSv1_3"` under `tls.defaults` (`consul_connect_mtls_p384.hcl`).',
+                                        "consul-tls-legacy-version",
+                                        k_id="j_tmin_omitted",
+                                    )
+                                if has_tls_j and not t_vi:
+                                    _emit_b34_cs(
+                                        cs_seen_j,
+                                        _cj_ln("tls"),
+                                        "CRITICAL",
+                                        "Zero-Trust mTLS / HashiCorp Consul Connect / Plan B Wave B3.4",
+                                        "Consul JSON `tls.defaults` omits `verify_incoming: true`.",
+                                        'Set `"verify_incoming": true` under `tls.defaults` (`consul_connect_mtls_p384.hcl`).',
+                                        "consul-mtls-verify-disabled",
+                                        k_id="j_vi_omitted",
+                                    )
+                                if has_tls_j and not t_vo:
+                                    _emit_b34_cs(
+                                        cs_seen_j,
+                                        _cj_ln("tls"),
+                                        "CRITICAL",
+                                        "Zero-Trust mTLS / HashiCorp Consul Connect / Plan B Wave B3.4",
+                                        "Consul JSON `tls.defaults` omits `verify_outgoing: true`.",
+                                        'Set `"verify_outgoing": true` under `tls.defaults` (`consul_connect_mtls_p384.hcl`).',
+                                        "consul-mtls-verify-disabled",
+                                        k_id="j_vo_omitted",
+                                    )
+                                if has_tls_j and not t_vsh:
+                                    _emit_b34_cs(
+                                        cs_seen_j,
+                                        _cj_ln("tls"),
+                                        "CRITICAL",
+                                        "Zero-Trust mTLS / HashiCorp Consul Connect / Plan B Wave B3.4",
+                                        "Consul JSON omits `tls.internal_rpc.verify_server_hostname: true`.",
+                                        'Set `"verify_server_hostname": true` under `tls.internal_rpc` (`consul_connect_mtls_p384.hcl`).',
+                                        "consul-mtls-verify-disabled",
+                                        k_id="j_vsh_omitted",
+                                    )
+                                if has_conn_j:
+                                    conn_obj = {str(k).lower(): v for k, v in cj_keys_l["connect"].items()}
+                                    c_en = conn_obj.get("enabled")
+                                    c_prov = str(conn_obj.get("ca_provider", "") or "").strip().lower()
+                                    if isinstance(conn_obj.get("ca_config"), dict):
+                                        cac_o = {str(k).lower(): v for k, v in conn_obj["ca_config"].items()}
+                                        _eval_consul_ca_cfg(
+                                            cs_seen_j,
+                                            cac_o.get("private_key_type"),
+                                            cac_o.get("private_key_bits"),
+                                            _cj_ln("private_key_bits") if "private_key_bits" in cac_o else _cj_ln("ca_config"),
+                                        )
+                                    elif c_en is not False and c_prov in ("", "consul"):
+                                        _emit_b34_cs(
+                                            cs_seen_j,
+                                            _cj_ln("connect"),
+                                            "HIGH",
+                                            "NSA PP-26-4956 Action 3 / Chrome 164 / Consul Connect / Plan B Wave B3.4",
+                                            "Consul JSON `connect` enables built-in CA without `ca_config` (silently defaults to EC P-256).",
+                                            'Add `"ca_config": {"private_key_type": "ec", "private_key_bits": 384}` (`consul_connect_mtls_p384.hcl`).',
+                                            "consul-weak-ca-key",
+                                            k_id="j_cac_omitted",
+                                        )
+
+            if path.suffix.lower() in {".yml", ".yaml"}:
+                # RT-B34-H4: Check both cleartext `http://` AND `ws://` (strict loopback allowlist only!)
+                _B34_LOOPBACK_CLEAR_RE = re.compile(
+                    r"^(?:http|ws)://(?:127\.0\.0\.1|localhost|\[::1\])(?::\d+)?(?:/|$)",
+                    re.IGNORECASE,
+                )
+                for b34_doc in b14_docs:
+                    # Strip YAML 1.2 block scalars (`|` / `>` / `|2-` / `>-2`) before auditing
+                    b34_clean_doc: List[Tuple[int, str]] = []
+                    bs_ind_34: Optional[int] = None
+                    for bln, bact in b34_doc:
+                        st_34 = bact.strip()
+                        if bs_ind_34 is not None:
+                            if not st_34:
+                                continue
+                            ci_34 = len(bact) - len(bact.lstrip(" \t"))
+                            if ci_34 > bs_ind_34:
+                                continue
+                            bs_ind_34 = None
+                        b34_clean_doc.append((bln, bact))
+                        if re.match(r"^\s*[^:#]+:\s*[|>](?:[+-]\d*|\d+[+-]?)?\s*$", bact):
+                            bs_ind_34 = len(bact) - len(bact.lstrip(" \t"))
+
+                    if not b34_clean_doc:
+                        continue
+                    b34_joined = "\n".join(a for _, a in b34_clean_doc)
+                    b34_evs = iter_yaml_key_path_events(b34_clean_doc)
+                    d34_kind = ""
+                    d34_api = ""
+                    d34_kind_ln = 0
+                    for bln, ep, ev, _ii in b34_evs:
+                        if ep == ("kind",):
+                            d34_kind = ev.strip().strip("\"'").strip().lower()
+                            d34_kind_ln = bln
+                        elif ep == ("apiversion",):
+                            d34_api = ev.strip().strip("\"'").strip().lower()
+                    d34_first_ln = b34_clean_doc[0][0]
+
+                    # 2. Cloudflare Zero Trust Tunnel (`cloudflared`) YAML (RT-B34-H4 & RT-B34-L2-M2: exclude Helm values.yaml!)
+                    has_cf_tunnel_key = bool(re.search(r'^\s*["\']?tunnel["\']?\s*:', b34_joined, re.IGNORECASE | re.MULTILINE))
+                    has_cf_ingress = bool(re.search(r'^\s*["\']?ingress["\']?\s*:', b34_joined, re.IGNORECASE | re.MULTILINE))
+                    has_cf_origin_req = bool(re.search(r'^\s*["\']?originRequest["\']?\s*:', b34_joined, re.IGNORECASE | re.MULTILINE))
+                    has_cf_aux = bool(
+                        re.search(
+                            r'^\s*(?:-\s+)?["\']?(?:credentials-file|noTLSVerify|service|hostname|originServerName|caPool)["\']?\s*:',
+                            b34_joined,
+                            re.IGNORECASE | re.MULTILINE,
+                        )
+                    )
+                    has_cf_ingress_items = any(
+                        ep in (("ingress", "service"), ("ingress", "notlsverify"))
+                        or (len(ep) >= 2 and ep[0] == "ingress" and ep[1] == "originrequest")
+                        for _, ep, _, _ in b34_evs
+                    )
+                    is_cf_tunnel_doc = (
+                        not d34_api
+                        and not d34_kind
+                        and (
+                            (has_cf_tunnel_key and (has_cf_ingress or has_cf_origin_req or has_cf_aux))
+                            or (has_cf_origin_req and (has_cf_ingress or has_cf_aux))
+                            or (has_cf_ingress and has_cf_ingress_items)
+                        )
+                    )
+                    if is_cf_tunnel_doc:
+                        cf_t_seen: set = set()
+                        for bln, ep, ev, _ii in b34_evs:
+                            ev_raw = ev.strip()
+                            is_quoted_cf = len(ev_raw) >= 2 and ev_raw[0] in ('"', "'") and ev_raw[-1] == ev_raw[0]
+                            ev_clean = ev_raw.strip("\"'").strip()
+                            ev_l = ev_clean.lower()
+                            if ep and ep[-1] == "notlsverify":
+                                # RT-B34-H4: Strict unquoted YAML boolean `false` only (Go cloudflared rejects quoted `"false"`!)
+                                if is_quoted_cf or ev_l != "false":
+                                    if ("notlsverify", bln) not in cf_t_seen:
+                                        cf_t_seen.add(("notlsverify", bln))
+                                        findings.append(
+                                            AuditFinding(
+                                                rule_id="ztna-mesh-cni-encryption-weak",
+                                                severity="CRITICAL",
+                                                standard="Zero-Trust Origin TLS / Cloudflare Tunnel (cloudflared) / Plan B Wave B3.4",
+                                                location=f"{rel}:{bln}",
+                                                summary=f"Cloudflare Tunnel (`cloudflared`) sets unsafe/invalid `noTLSVerify: {ev_raw}` (must be unquoted `false`).",
+                                                remediation="Enforce `noTLSVerify: false` with `caPool` and `originServerName` (`cloudflared_tunnel_tls13_ztna.yaml`).",
+                                                matched_token="cloudflared-no-tls-verify-enabled",
+                                            )
+                                        )
+                            elif ep and ep[-1] == "service":
+                                if re.match(r"^(?:http|ws)://", ev_clean, re.IGNORECASE) and not _B34_LOOPBACK_CLEAR_RE.match(ev_clean):
+                                    if ("cleartext", bln) not in cf_t_seen:
+                                        cf_t_seen.add(("cleartext", bln))
+                                        findings.append(
+                                            AuditFinding(
+                                                rule_id="ztna-mesh-cni-encryption-weak",
+                                                severity="HIGH",
+                                                standard="NSA PP-26-4956 Action 2 / Cloudflare Tunnel (cloudflared) / Plan B Wave B3.4",
+                                                location=f"{rel}:{bln}",
+                                                summary=f"Cloudflare Tunnel (`cloudflared`) routes to cleartext non-loopback origin `{ev_clean}`.",
+                                                remediation="Terminate TLS 1.3 at the origin (`service: https://...` or `wss://...`) with `noTLSVerify: false` (`cloudflared_tunnel_tls13_ztna.yaml`).",
+                                                matched_token="cloudflared-cleartext-origin",
+                                            )
+                                        )
+                        # Catch bare implicit-null / flow-map `noTLSVerify:` and ONLY actual unquoted YAML flow-maps (RT-B34-H6: never quoted string scalars!)
+                        for bln, bact in b34_clean_doc:
+                            if re.match(r'^\s*(?:-\s+)?["\']?noTLSVerify["\']?\s*:\s*(\{.*\})?\s*$', bact, re.IGNORECASE):
+                                if ("notlsverify", bln) not in cf_t_seen:
+                                    cf_t_seen.add(("notlsverify", bln))
+                                    findings.append(
+                                        AuditFinding(
+                                            rule_id="ztna-mesh-cni-encryption-weak",
+                                            severity="CRITICAL",
+                                            standard="Zero-Trust Origin TLS / Cloudflare Tunnel (cloudflared) / Plan B Wave B3.4",
+                                            location=f"{rel}:{bln}",
+                                            summary="Cloudflare Tunnel (`cloudflared`) sets implicit-null or flow-map `noTLSVerify:` (fail-closed rejection).",
+                                            remediation="Explicitly set `noTLSVerify: false` (`cloudflared_tunnel_tls13_ztna.yaml`).",
+                                            matched_token="cloudflared-no-tls-verify-enabled",
+                                        )
+                                    )
+                            # RT-B34-H6: Only inspect YAML flow-maps where `{`/`[` begins the unquoted value (not `description: "Never set {noTLSVerify: true}"`)!
+                            m_flow_line = re.match(
+                                r'^\s*(?:-\s+(?=\{)|["\']?(?:originRequest|ingress)["\']?\s*:\s*(?=[\{\[]))(.*)$',
+                                bact,
+                                re.IGNORECASE,
+                            )
+                            if m_flow_line:
+                                flow_body = m_flow_line.group(1)
+                                m_flow_ntv = re.search(
+                                    r'["\']?noTLSVerify["\']?\s*:\s*([^,\}\]]+)',
+                                    flow_body,
+                                    re.IGNORECASE,
+                                )
+                                if m_flow_ntv:
+                                    ntv_fv = m_flow_ntv.group(1).strip()
+                                    if ntv_fv.lower() != "false" and ("notlsverify", bln) not in cf_t_seen:
+                                        cf_t_seen.add(("notlsverify", bln))
+                                        findings.append(
+                                            AuditFinding(
+                                                rule_id="ztna-mesh-cni-encryption-weak",
+                                                severity="CRITICAL",
+                                                standard="Zero-Trust Origin TLS / Cloudflare Tunnel (cloudflared) / Plan B Wave B3.4",
+                                                location=f"{rel}:{bln}",
+                                                summary=f"Cloudflare Tunnel (`cloudflared`) inline flow-map sets unsafe/invalid `noTLSVerify: {ntv_fv}`.",
+                                                remediation="Enforce `noTLSVerify: false` (`cloudflared_tunnel_tls13_ztna.yaml`).",
+                                                matched_token="cloudflared-no-tls-verify-enabled",
+                                            )
+                                        )
+                                for m_flow_svc in re.finditer(
+                                    r'["\']?service["\']?\s*:\s*["\']?((?:http|ws)://[^\s"\',\}\]]+)["\']?',
+                                    flow_body,
+                                    re.IGNORECASE,
+                                ):
+                                    if not _B34_LOOPBACK_CLEAR_RE.match(m_flow_svc.group(1)) and ("cleartext", bln) not in cf_t_seen:
+                                        cf_t_seen.add(("cleartext", bln))
+                                        findings.append(
+                                            AuditFinding(
+                                                rule_id="ztna-mesh-cni-encryption-weak",
+                                                severity="HIGH",
+                                                standard="NSA PP-26-4956 Action 2 / Cloudflare Tunnel (cloudflared) / Plan B Wave B3.4",
+                                                location=f"{rel}:{bln}",
+                                                summary=f"Cloudflare Tunnel (`cloudflared`) inline flow-map routes to cleartext origin `{m_flow_svc.group(1)}`.",
+                                                remediation="Use `https://` / `wss://` origin transport with `noTLSVerify: false` (`cloudflared_tunnel_tls13_ztna.yaml`).",
+                                                matched_token="cloudflared-cleartext-origin",
+                                            )
+                                        )
+
+                    # 3. CNCF Calico `FelixConfiguration` WireGuard CNI Encryption
+                    if "projectcalico.org/" in d34_api and d34_kind == "felixconfiguration":
+                        cal_wg_true = False
+                        cal_wg_flagged = False
+                        cal_wg6_flagged_lns: set = set()
+                        cal_eth_flagged_lns: set = set()
+                        for bln, ep, ev, _ii in b34_evs:
+                            if not ep or ep[0] == "metadata":
+                                continue
+                            ev_raw = ev.strip()
+                            is_quoted_v = len(ev_raw) >= 2 and ev_raw[0] in ('"', "'") and ev_raw[-1] == ev_raw[0]
+                            ev_clean = ev_raw.strip("\"'").strip()
+                            ev_l = ev_clean.lower()
+                            if ep == ("spec", "wireguardenabled"):
+                                if not is_quoted_v and ev_l == "true":
+                                    cal_wg_true = True
+                                else:
+                                    cal_wg_flagged = True
+                                    findings.append(
+                                        AuditFinding(
+                                            rule_id="ztna-mesh-cni-encryption-weak",
+                                            severity="HIGH",
+                                            standard="CIS Kubernetes Benchmark / CNCF Calico WireGuard / Plan B Wave B3.4",
+                                            location=f"{rel}:{bln}",
+                                            summary=f"Calico `FelixConfiguration` fails to enforce unquoted boolean `spec.wireguardEnabled: true` (got `{ev_raw}`).",
+                                            remediation="Set `spec.wireguardEnabled: true` (`calico_wireguard_encryption_policy.yaml`).",
+                                            matched_token="calico-wireguard-disabled",
+                                        )
+                                    )
+                            elif ep == ("spec", "wireguardenabledv6"):
+                                # RT-B34-H5: Explicitly configured `wireguardEnabledV6` MUST be unquoted boolean `true`!
+                                if is_quoted_v or ev_l != "true":
+                                    cal_wg6_flagged_lns.add(bln)
+                                    findings.append(
+                                        AuditFinding(
+                                            rule_id="ztna-mesh-cni-encryption-weak",
+                                            severity="HIGH",
+                                            standard="CIS Kubernetes Benchmark / CNCF Calico WireGuard IPv6 / Plan B Wave B3.4",
+                                            location=f"{rel}:{bln}",
+                                            summary=f"Calico `FelixConfiguration` disables or invalidates IPv6 WireGuard `spec.wireguardEnabledV6: {ev_raw}` (leaves IPv6 pod traffic unencrypted).",
+                                            remediation="Set `spec.wireguardEnabledV6: true` (`calico_wireguard_encryption_policy.yaml`).",
+                                            matched_token="calico-wireguard-disabled",
+                                        )
+                                    )
+                            elif ep == ("spec", "defaultendpointtohostaction"):
+                                if ev_l not in ("drop", "return"):
+                                    cal_eth_flagged_lns.add(bln)
+                                    findings.append(
+                                        AuditFinding(
+                                            rule_id="ztna-mesh-cni-encryption-weak",
+                                            severity="HIGH",
+                                            standard="CIS Kubernetes Benchmark / CNCF Calico / Plan B Wave B3.4",
+                                            location=f"{rel}:{bln}",
+                                            summary=f"Calico `FelixConfiguration` sets permissive/invalid `spec.defaultEndpointToHostAction: {ev_raw}` (allows pod-to-host lateral movement).",
+                                            remediation="Set `spec.defaultEndpointToHostAction: Drop` (`calico_wireguard_encryption_policy.yaml`).",
+                                            matched_token="calico-endpoint-to-host-accept",
+                                        )
+                                    )
+                        # Catch bare implicit-null / flow-map keys outside `metadata:`
+                        in_cal_meta = False
+                        for bln, bact in b34_clean_doc:
+                            if bact.strip() and not bact.startswith((" ", "\t")):
+                                in_cal_meta = bool(re.match(r'^["\']?metadata["\']?\s*:', bact, re.IGNORECASE))
+                            if in_cal_meta:
+                                continue
+                            if re.match(r'^\s*["\']?wireguardEnabled["\']?\s*:\s*(\{.*\})?\s*$', bact, re.IGNORECASE):
+                                cal_wg_flagged = True
+                                findings.append(
+                                    AuditFinding(
+                                        rule_id="ztna-mesh-cni-encryption-weak",
+                                        severity="HIGH",
+                                        standard="CIS Kubernetes Benchmark / CNCF Calico WireGuard / Plan B Wave B3.4",
+                                        location=f"{rel}:{bln}",
+                                        summary="Calico `FelixConfiguration` sets implicit-null or flow-map `wireguardEnabled:` (defaults to disabled).",
+                                        remediation="Set `spec.wireguardEnabled: true` (`calico_wireguard_encryption_policy.yaml`).",
+                                        matched_token="calico-wireguard-disabled",
+                                    )
+                                )
+                            if (
+                                re.match(r'^\s*["\']?wireguardEnabledV6["\']?\s*:\s*(\{.*\})?\s*$', bact, re.IGNORECASE)
+                                and bln not in cal_wg6_flagged_lns
+                            ):
+                                cal_wg6_flagged_lns.add(bln)
+                                findings.append(
+                                    AuditFinding(
+                                        rule_id="ztna-mesh-cni-encryption-weak",
+                                        severity="HIGH",
+                                        standard="CIS Kubernetes Benchmark / CNCF Calico WireGuard IPv6 / Plan B Wave B3.4",
+                                        location=f"{rel}:{bln}",
+                                        summary="Calico `FelixConfiguration` sets implicit-null or flow-map `wireguardEnabledV6:` (defaults to disabled).",
+                                        remediation="Set `spec.wireguardEnabledV6: true` (`calico_wireguard_encryption_policy.yaml`).",
+                                        matched_token="calico-wireguard-disabled",
+                                    )
+                                )
+                            if (
+                                re.match(r'^\s*["\']?defaultEndpointToHostAction["\']?\s*:\s*(\{.*\})?\s*$', bact, re.IGNORECASE)
+                                and bln not in cal_eth_flagged_lns
+                            ):
+                                cal_eth_flagged_lns.add(bln)
+                                findings.append(
+                                    AuditFinding(
+                                        rule_id="ztna-mesh-cni-encryption-weak",
+                                        severity="HIGH",
+                                        standard="CIS Kubernetes Benchmark / CNCF Calico / Plan B Wave B3.4",
+                                        location=f"{rel}:{bln}",
+                                        summary="Calico `FelixConfiguration` sets implicit-null or flow-map `defaultEndpointToHostAction:`.",
+                                        remediation="Set `spec.defaultEndpointToHostAction: Drop` (`calico_wireguard_encryption_policy.yaml`).",
+                                        matched_token="calico-endpoint-to-host-accept",
+                                    )
+                                )
+                        # In Calico FelixConfiguration, omitted `wireguardEnabled` defaults to false!
+                        if not cal_wg_true and not cal_wg_flagged:
+                            findings.append(
+                                AuditFinding(
+                                    rule_id="ztna-mesh-cni-encryption-weak",
+                                    severity="HIGH",
+                                    standard="CIS Kubernetes Benchmark / CNCF Calico WireGuard / Plan B Wave B3.4",
+                                    location=f"{rel}:{d34_kind_ln or d34_first_ln}",
+                                    summary="Calico `FelixConfiguration` omits `spec.wireguardEnabled: true` (pod-to-pod node encryption defaults to disabled).",
+                                    remediation="Explicitly set `spec.wireguardEnabled: true` (`calico_wireguard_encryption_policy.yaml`).",
+                                    matched_token="calico-wireguard-disabled",
+                                )
+                            )
+
+                    # 4. Nebula Zero-Trust Overlay Mesh YAML (RT-B34-M1: aligned context markers with Rule 24!)
+                    is_nebula_doc = (
+                        not d34_api
+                        and not d34_kind
+                        and bool(re.search(r'^\s*["\']?pki["\']?\s*:', b34_joined, re.IGNORECASE | re.MULTILINE))
+                        and bool(
+                            re.search(
+                                r'^\s*["\']?(?:lighthouse|punchy|tun|listen|firewall)["\']?\s*:',
+                                b34_joined,
+                                re.IGNORECASE | re.MULTILINE,
+                            )
+                        )
+                    )
+                    if is_nebula_doc:
+                        neb_disc_true = False
+                        neb_disc_flagged = False
+                        neb_in_act_flagged_lns: set = set()
+                        neb_cipher_flagged_lns: set = set()
+                        neb_pki_ln = 0
+                        for bln, ep, ev, _ii in b34_evs:
+                            if ep and ep[0] == "pki" and not neb_pki_ln:
+                                neb_pki_ln = bln
+                            ev_raw = ev.strip()
+                            is_quoted_v = len(ev_raw) >= 2 and ev_raw[0] in ('"', "'") and ev_raw[-1] == ev_raw[0]
+                            ev_clean = ev_raw.strip("\"'").strip()
+                            ev_l = ev_clean.lower()
+                            if ep == ("pki", "disconnect_invalid"):
+                                if not is_quoted_v and ev_l == "true":
+                                    neb_disc_true = True
+                                else:
+                                    neb_disc_flagged = True
+                                    findings.append(
+                                        AuditFinding(
+                                            rule_id="ztna-mesh-cni-encryption-weak",
+                                            severity="HIGH",
+                                            standard="Zero-Trust Certificate Revocation / Nebula Mesh / Plan B Wave B3.4",
+                                            location=f"{rel}:{bln}",
+                                            summary=f"Nebula mesh fails to enforce unquoted boolean `pki.disconnect_invalid: true` (got `{ev_raw}`; expired/revoked hosts remain connected).",
+                                            remediation="Set `pki.disconnect_invalid: true` (`nebula_mesh_p384_overlay.yaml`).",
+                                            matched_token="nebula-disconnect-invalid-disabled",
+                                        )
+                                    )
+                            elif ep == ("firewall", "inbound_action"):
+                                if ev_l not in ("drop", "reject"):
+                                    neb_in_act_flagged_lns.add(bln)
+                                    findings.append(
+                                        AuditFinding(
+                                            rule_id="ztna-mesh-cni-encryption-weak",
+                                            severity="CRITICAL",
+                                            standard="Zero-Trust Mesh Default-Deny / Nebula / Plan B Wave B3.4",
+                                            location=f"{rel}:{bln}",
+                                            summary=f"Nebula firewall sets permissive/invalid `firewall.inbound_action: {ev_raw}` (must be `drop` or `reject`).",
+                                            remediation="Enforce `firewall.inbound_action: drop` with explicit least-privilege inbound rules (`nebula_mesh_p384_overlay.yaml`).",
+                                            matched_token="nebula-firewall-inbound-allow",
+                                        )
+                                    )
+                            elif ep == ("cipher",):
+                                if ev_l not in ("aes", "chachapoly"):
+                                    neb_cipher_flagged_lns.add(bln)
+                                    findings.append(
+                                        AuditFinding(
+                                            rule_id="ztna-mesh-cni-encryption-weak",
+                                            severity="HIGH",
+                                            standard="CNSA 2.0 AEAD / Nebula Mesh / Plan B Wave B3.4",
+                                            location=f"{rel}:{bln}",
+                                            summary=f"Nebula mesh configures unapproved/weak `cipher: {ev_raw}` (must be `aes` or `chachapoly`).",
+                                            remediation="Set `cipher: aes` (AES-256-GCM) or `chachapoly` (`nebula_mesh_p384_overlay.yaml`).",
+                                            matched_token="nebula-weak-cipher",
+                                        )
+                                    )
+
+                        # Bare implicit-null / flow-map checks & hardened wildcard `firewall.inbound` rule parser (RT-B34-H2, H6, L2-H2)
+                        _NEB_WILD_PORTS = frozenset({"any", "*", "0-65535", "1-65535"})
+                        in_fw_sec = False
+                        fw_indent = -1
+                        in_fw_inbound = False
+                        in_fw_inbound_flow_list = False
+                        fw_in_indent = -1
+                        cur_rule_ln = 0
+                        rule_item_indent = -1
+                        cur_rule_port_any = False
+                        cur_rule_src_any = False
+                        in_rule_groups = False
+                        rule_groups_indent = -1
+                        neb_wild_seen: set = set()
+
+                        def _split_top_commas_b34(raw_s: str) -> List[str]:
+                            """Split on commas at bracket/brace depth 0 outside quotes (RT-B34-L2-H2)."""
+                            parts_c: List[str] = []
+                            buf_c: List[str] = []
+                            bd_c = 0
+                            bk_c = 0
+                            in_sq = False
+                            in_dq = False
+                            esc_c = False
+                            for ch_c in raw_s:
+                                if esc_c:
+                                    buf_c.append(ch_c)
+                                    esc_c = False
+                                    continue
+                                if ch_c == "\\" and (in_sq or in_dq):
+                                    buf_c.append(ch_c)
+                                    esc_c = True
+                                    continue
+                                if ch_c == "'" and not in_dq:
+                                    in_sq = not in_sq
+                                elif ch_c == '"' and not in_sq:
+                                    in_dq = not in_dq
+                                elif not in_sq and not in_dq:
+                                    if ch_c == "{":
+                                        bd_c += 1
+                                    elif ch_c == "}":
+                                        bd_c = max(0, bd_c - 1)
+                                    elif ch_c == "[":
+                                        bk_c += 1
+                                    elif ch_c == "]":
+                                        bk_c = max(0, bk_c - 1)
+                                    elif ch_c == "," and bd_c == 0 and bk_c == 0:
+                                        parts_c.append("".join(buf_c))
+                                        buf_c = []
+                                        continue
+                                buf_c.append(ch_c)
+                            if buf_c:
+                                parts_c.append("".join(buf_c))
+                            return parts_c
+
+                        def _groups_list_has_any(raw_list_str: str) -> bool:
+                            # RT-B34-H6: Strict item-level parsing inside `[...]` so `company-prod` NEVER matches `any`!
+                            s_g = raw_list_str.strip()
+                            if s_g.startswith("["):
+                                s_g = s_g[1:]
+                            if s_g.endswith("]"):
+                                s_g = s_g[:-1]
+                            for part_g in s_g.split(","):
+                                item_g = part_g.strip().strip("\"'").strip().lower()
+                                if item_g in ("any", "*"):
+                                    return True
+                            return False
+
+                        def _check_neb_flow_map_obj(obj_str: str, ln_f: int) -> None:
+                            if ln_f in neb_wild_seen:
+                                return
+                            p_any = False
+                            s_any = False
+                            mp_f = re.search(r'["\']?port["\']?\s*:\s*["\']?([A-Za-z0-9_*-]+)["\']?', obj_str, re.IGNORECASE)
+                            if mp_f and mp_f.group(1).strip().lower() in _NEB_WILD_PORTS:
+                                p_any = True
+                            mh_f = re.search(r'["\']?(?:host|group)["\']?\s*:\s*["\']?([A-Za-z0-9_*-]+)["\']?', obj_str, re.IGNORECASE)
+                            if mh_f and mh_f.group(1).strip().lower() in ("any", "*"):
+                                s_any = True
+                            mc_f = re.search(r'["\']?cidr["\']?\s*:\s*["\']?(0\.0\.0\.0/0|::/0)["\']?', obj_str, re.IGNORECASE)
+                            if mc_f:
+                                s_any = True
+                            mg_f = re.search(r'["\']?groups["\']?\s*:\s*(\[[^\]]*\])', obj_str, re.IGNORECASE)
+                            if mg_f and _groups_list_has_any(mg_f.group(1)):
+                                s_any = True
+                            if p_any and s_any:
+                                neb_wild_seen.add(ln_f)
+                                findings.append(
+                                    AuditFinding(
+                                        rule_id="ztna-mesh-cni-encryption-weak",
+                                        severity="HIGH",
+                                        standard="Zero-Trust Least-Privilege / Nebula Firewall / Plan B Wave B3.4",
+                                        location=f"{rel}:{ln_f}",
+                                        summary="Nebula `firewall.inbound` flow rule allows wildcard port (`any`/`0-65535`) from `host: any`/`group: any`/`0.0.0.0/0`.",
+                                        remediation="Restrict inbound rules to explicit ports and named security `groups` (`nebula_mesh_p384_overlay.yaml`).",
+                                        matched_token="nebula-firewall-wildcard-inbound",
+                                    )
+                                )
+
+                        def _scan_neb_inline_inbound(rhs_str: str, ln_f: int) -> None:
+                            # RT-B34-H2: Parse inline `inbound: [{port: any, host: any}, ...]`
+                            for m_obj in re.finditer(r"\{[^{}]*\}", rhs_str):
+                                _check_neb_flow_map_obj(m_obj.group(0), ln_f)
+
+                        def _flush_neb_rule() -> None:
+                            nonlocal cur_rule_ln, rule_item_indent, cur_rule_port_any, cur_rule_src_any, in_rule_groups, rule_groups_indent
+                            if cur_rule_ln and cur_rule_port_any and cur_rule_src_any and cur_rule_ln not in neb_wild_seen:
+                                neb_wild_seen.add(cur_rule_ln)
+                                findings.append(
+                                    AuditFinding(
+                                        rule_id="ztna-mesh-cni-encryption-weak",
+                                        severity="HIGH",
+                                        standard="Zero-Trust Least-Privilege / Nebula Firewall / Plan B Wave B3.4",
+                                        location=f"{rel}:{cur_rule_ln}",
+                                        summary="Nebula `firewall.inbound` rule allows wildcard port (`any`/`0-65535`) from `host: any`/`group: any`/`0.0.0.0/0`.",
+                                        remediation="Restrict inbound rules to explicit ports and named security `groups` (`nebula_mesh_p384_overlay.yaml`).",
+                                        matched_token="nebula-firewall-wildcard-inbound",
+                                    )
+                                )
+                            cur_rule_ln = 0
+                            rule_item_indent = -1
+                            cur_rule_port_any = False
+                            cur_rule_src_any = False
+                            in_rule_groups = False
+                            rule_groups_indent = -1
+
+                        for bln, bact in b34_clean_doc:
+                            if not bact.strip():
+                                continue
+                            ind_n = len(bact) - len(bact.lstrip(" "))
+                            st_n = bact.lstrip(" ")
+
+                            if re.match(r'^["\']?pki["\']?\s*:', st_n, re.IGNORECASE) and ind_n == 0 and not neb_pki_ln:
+                                neb_pki_ln = bln
+                            if re.match(r'^["\']?disconnect_invalid["\']?\s*:\s*(\{.*\})?\s*$', st_n, re.IGNORECASE):
+                                neb_disc_flagged = True
+                                findings.append(
+                                    AuditFinding(
+                                        rule_id="ztna-mesh-cni-encryption-weak",
+                                        severity="HIGH",
+                                        standard="Zero-Trust Certificate Revocation / Nebula Mesh / Plan B Wave B3.4",
+                                        location=f"{rel}:{bln}",
+                                        summary="Nebula `pki.disconnect_invalid:` is implicit-null or flow-map (defaults to false).",
+                                        remediation="Set `pki.disconnect_invalid: true` (`nebula_mesh_p384_overlay.yaml`).",
+                                        matched_token="nebula-disconnect-invalid-disabled",
+                                    )
+                                )
+                            if (
+                                re.match(r'^["\']?inbound_action["\']?\s*:\s*(\{.*\})?\s*$', st_n, re.IGNORECASE)
+                                and bln not in neb_in_act_flagged_lns
+                            ):
+                                neb_in_act_flagged_lns.add(bln)
+                                findings.append(
+                                    AuditFinding(
+                                        rule_id="ztna-mesh-cni-encryption-weak",
+                                        severity="CRITICAL",
+                                        standard="Zero-Trust Mesh Default-Deny / Nebula / Plan B Wave B3.4",
+                                        location=f"{rel}:{bln}",
+                                        summary="Nebula `firewall.inbound_action:` is implicit-null or flow-map (fail-closed rejection).",
+                                        remediation="Set `firewall.inbound_action: drop` (`nebula_mesh_p384_overlay.yaml`).",
+                                        matched_token="nebula-firewall-inbound-allow",
+                                    )
+                                )
+                            if (
+                                ind_n == 0
+                                and re.match(r'^["\']?cipher["\']?\s*:\s*(\{.*\})?\s*$', st_n, re.IGNORECASE)
+                                and bln not in neb_cipher_flagged_lns
+                            ):
+                                neb_cipher_flagged_lns.add(bln)
+                                findings.append(
+                                    AuditFinding(
+                                        rule_id="ztna-mesh-cni-encryption-weak",
+                                        severity="HIGH",
+                                        standard="CNSA 2.0 AEAD / Nebula Mesh / Plan B Wave B3.4",
+                                        location=f"{rel}:{bln}",
+                                        summary="Nebula top-level `cipher:` is implicit-null or flow-map.",
+                                        remediation="Set `cipher: aes` or `chachapoly` (`nebula_mesh_p384_overlay.yaml`).",
+                                        matched_token="nebula-weak-cipher",
+                                    )
+                                )
+
+                            # Track `firewall:` (including inline `firewall: {inbound_action: allow, inbound: [...]}`)
+                            if ind_n == 0:
+                                _flush_neb_rule()
+                                in_fw_inbound = False
+                                in_fw_inbound_flow_list = False
+                                m_fw_hdr = re.match(r'^["\']?firewall["\']?\s*:\s*(.*)$', st_n, re.IGNORECASE)
+                                in_fw_sec = bool(m_fw_hdr)
+                                fw_indent = 0 if in_fw_sec else -1
+                                if m_fw_hdr and m_fw_hdr.group(1).strip().startswith("{"):
+                                    fw_flow = m_fw_hdr.group(1).strip()
+                                    m_fwa = re.search(r'["\']?inbound_action["\']?\s*:\s*["\']?([^,\}\s"\']+)["\']?', fw_flow, re.IGNORECASE)
+                                    if m_fwa and m_fwa.group(1).strip().lower() not in ("drop", "reject") and bln not in neb_in_act_flagged_lns:
+                                        neb_in_act_flagged_lns.add(bln)
+                                        findings.append(
+                                            AuditFinding(
+                                                rule_id="ztna-mesh-cni-encryption-weak",
+                                                severity="CRITICAL",
+                                                standard="Zero-Trust Mesh Default-Deny / Nebula / Plan B Wave B3.4",
+                                                location=f"{rel}:{bln}",
+                                                summary=f"Nebula inline flow `firewall.inbound_action: {m_fwa.group(1)}` is permissive/invalid.",
+                                                remediation="Enforce `firewall.inbound_action: drop` (`nebula_mesh_p384_overlay.yaml`).",
+                                                matched_token="nebula-firewall-inbound-allow",
+                                            )
+                                        )
+                                    m_fwi = re.search(r'["\']?inbound["\']?\s*:\s*(\[.*\])', fw_flow, re.IGNORECASE)
+                                    if m_fwi:
+                                        _scan_neb_inline_inbound(m_fwi.group(1), bln)
+                                continue
+                            if not in_fw_sec:
+                                continue
+                            # RT-B34-L2-H2: Handle multiline flow-list `inbound: [\n  {port: any, host: any}\n]`
+                            if in_fw_inbound_flow_list:
+                                if "{" in st_n and "}" in st_n:
+                                    _scan_neb_inline_inbound(st_n, bln)
+                                elif st_n.startswith("{"):
+                                    _flush_neb_rule()
+                                    cur_rule_ln = bln
+                                    rule_item_indent = ind_n
+                                    inner_fl = st_n[1:].strip().rstrip("}").strip()
+                                    if inner_fl:
+                                        for seg_eval in _split_top_commas_b34(inner_fl):
+                                            seg_s = seg_eval.strip().rstrip(",}").strip()
+                                            m_kv_n = re.match(r'^["\']?([A-Za-z0-9_-]+)["\']?\s*:\s*(.*)$', seg_s)
+                                            if m_kv_n:
+                                                rk = m_kv_n.group(1).lower()
+                                                rv = m_kv_n.group(2).strip().rstrip(",}").strip()
+                                                rv_c = rv.strip("\"'").strip().lower()
+                                                if rk == "port" and rv_c in _NEB_WILD_PORTS:
+                                                    cur_rule_port_any = True
+                                                elif rk in ("host", "group") and rv_c in ("any", "*"):
+                                                    cur_rule_src_any = True
+                                                elif rk == "cidr" and rv_c in ("0.0.0.0/0", "::/0"):
+                                                    cur_rule_src_any = True
+                                                elif rk == "groups" and rv.startswith("[") and _groups_list_has_any(rv):
+                                                    cur_rule_src_any = True
+                                elif cur_rule_ln:
+                                    if re.match(r"^[\}\],\s]+$", st_n):
+                                        _flush_neb_rule()
+                                    else:
+                                        for seg_eval in _split_top_commas_b34(st_n.rstrip("}]").strip()):
+                                            seg_s = seg_eval.strip().rstrip(",}").strip()
+                                            m_kv_n = re.match(r'^["\']?([A-Za-z0-9_-]+)["\']?\s*:\s*(.*)$', seg_s)
+                                            if m_kv_n:
+                                                rk = m_kv_n.group(1).lower()
+                                                rv = m_kv_n.group(2).strip().rstrip(",}").strip()
+                                                rv_c = rv.strip("\"'").strip().lower()
+                                                if rk == "port" and rv_c in _NEB_WILD_PORTS:
+                                                    cur_rule_port_any = True
+                                                elif rk in ("host", "group") and rv_c in ("any", "*"):
+                                                    cur_rule_src_any = True
+                                                elif rk == "cidr" and rv_c in ("0.0.0.0/0", "::/0"):
+                                                    cur_rule_src_any = True
+                                                elif rk == "groups" and rv.startswith("[") and _groups_list_has_any(rv):
+                                                    cur_rule_src_any = True
+                                        if "}" in st_n:
+                                            _flush_neb_rule()
+                                # Close multiline flow-list on unmatched `]`
+                                if st_n.count("]") > st_n.count("["):
+                                    _flush_neb_rule()
+                                    in_fw_inbound_flow_list = False
+                                continue
+                            if in_fw_inbound and ind_n <= fw_in_indent and not st_n.startswith("-"):
+                                _flush_neb_rule()
+                                in_fw_inbound = False
+                            if not in_fw_inbound:
+                                m_inb_hdr = re.match(r'^["\']?inbound["\']?\s*:\s*(.*)$', st_n, re.IGNORECASE)
+                                if ind_n > fw_indent and m_inb_hdr:
+                                    inb_rhs = m_inb_hdr.group(1).strip()
+                                    if inb_rhs.startswith("["):
+                                        _scan_neb_inline_inbound(inb_rhs, bln)
+                                        if inb_rhs.count("[") > inb_rhs.count("]"):
+                                            in_fw_inbound_flow_list = True
+                                            fw_in_indent = ind_n
+                                    else:
+                                        in_fw_inbound = True
+                                        fw_in_indent = ind_n
+                                continue
+
+                            # Inside `firewall.inbound:`
+                            # RT-B34-H2: Same-indent `groups:\n- any` has `ind_n >= rule_groups_indent` AND `ind_n > rule_item_indent`!
+                            is_group_seq_item = (
+                                in_rule_groups
+                                and st_n.startswith("-")
+                                and ind_n >= rule_groups_indent
+                                and (rule_item_indent < 0 or ind_n > rule_item_indent)
+                            )
+                            if st_n.startswith("-") and not is_group_seq_item:
+                                _flush_neb_rule()
+                                cur_rule_ln = bln
+                                rule_item_indent = ind_n
+                                rest_item = st_n[1:].strip()
+                                # Single-line flow-map `- {port: any, host: any}`
+                                if rest_item.startswith("{") and "}" in rest_item:
+                                    _check_neb_flow_map_obj(rest_item, bln)
+                                    _flush_neb_rule()
+                                    continue
+                                # Multiline flow-map start `- {` or `- { port: any,`
+                                st_eval = rest_item.lstrip("{").strip()
+                                if not st_eval:
+                                    continue
+                            else:
+                                st_eval = st_n
+
+                            if is_group_seq_item:
+                                g_val = st_n[1:].strip().rstrip(",}").strip().strip("\"'").strip().lower()
+                                if g_val in ("any", "*"):
+                                    cur_rule_src_any = True
+                                continue
+                            if in_rule_groups and ind_n < rule_groups_indent:
+                                in_rule_groups = False
+
+                            # Strip multiline flow-map punctuation (`,`, `{`, `}`) cleanly & bracket-aware comma split (RT-B34-H2 & L2-H2!)
+                            st_eval_clean = st_eval.lstrip("{").rstrip("}").strip()
+                            if not st_eval_clean:
+                                continue
+                            for seg_eval in _split_top_commas_b34(st_eval_clean):
+                                seg_s = seg_eval.strip().rstrip(",}").strip()
+                                m_kv_n = re.match(r'^["\']?([A-Za-z0-9_-]+)["\']?\s*:\s*(.*)$', seg_s)
+                                if m_kv_n and cur_rule_ln:
+                                    rk = m_kv_n.group(1).lower()
+                                    rv = m_kv_n.group(2).strip().rstrip(",}").strip()
+                                    rv_c = rv.strip("\"'").strip().lower()
+                                    if rk == "port" and rv_c in _NEB_WILD_PORTS:
+                                        cur_rule_port_any = True
+                                    elif rk in ("host", "group") and rv_c in ("any", "*"):
+                                        cur_rule_src_any = True
+                                    elif rk == "cidr" and rv_c in ("0.0.0.0/0", "::/0"):
+                                        cur_rule_src_any = True
+                                    elif rk == "groups":
+                                        if rv.startswith("["):
+                                            if _groups_list_has_any(rv):
+                                                cur_rule_src_any = True
+                                        elif not rv:
+                                            in_rule_groups = True
+                                            rule_groups_indent = ind_n
+                        _flush_neb_rule()
+
+                        # In Nebula, omitted `pki.disconnect_invalid` defaults to false!
+                        if not neb_disc_true and not neb_disc_flagged:
+                            findings.append(
+                                AuditFinding(
+                                    rule_id="ztna-mesh-cni-encryption-weak",
+                                    severity="HIGH",
+                                    standard="Zero-Trust Certificate Revocation / Nebula Mesh / Plan B Wave B3.4",
+                                    location=f"{rel}:{neb_pki_ln or d34_first_ln}",
+                                    summary="Nebula mesh `pki` block omits `disconnect_invalid: true` (Nebula defaults to keeping revoked/expired hosts connected).",
+                                    remediation="Explicitly set `pki.disconnect_invalid: true` (`nebula_mesh_p384_overlay.yaml`).",
+                                    matched_token="nebula-disconnect-invalid-disabled",
+                                )
+                            )
+
+    # REX-002, RT-B33-08, RT-B53-05, RT-B63-H4, Wave B1.4, Wave B2.4 & Wave B3.4 (RT-B34-M2): Non-suppressible CRITICAL tokens!
     _NON_SUPPRESSIBLE_TOKENS = frozenset({
         "azure-vpn-hardcoded-shared-key",
         "gcp-vpn-hardcoded-shared-secret",
@@ -9253,6 +10594,9 @@ def audit_config_directory(target_dir: Path, ignore_dirs: Optional[Sequence[str]
         "etcd-client-cert-auth-disabled",
         "zk-fiat-shamir-unabsorbed-inputs",
         "zk-rollup-instant-verifier-upgrade",
+        "consul-mtls-verify-disabled",
+        "cloudflared-no-tls-verify-enabled",
+        "nebula-firewall-inbound-allow",
     })
     active_findings: List[AuditFinding] = []
     suppressed_findings: List[Dict[str, str]] = []

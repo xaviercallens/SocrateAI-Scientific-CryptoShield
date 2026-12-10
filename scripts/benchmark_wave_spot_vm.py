@@ -1396,6 +1396,83 @@ def run_local_benchmarks(iterations: int = 200) -> Dict[str, Any]:
         **_summarize_ms(b24_times_ms),
     }
 
+    # 3V. Plan B Round 4 Wave B3.4 (Consul Connect mTLS P-384, cloudflared ZTNA, Calico WireGuard, Nebula Mesh)
+    b34_times_ms: List[float] = []
+    last_b34_summary: Dict[str, Any] = {}
+    with tempfile.TemporaryDirectory() as td_b34:
+        root_b34 = Path(td_b34)
+        (root_b34 / "consul_bad.hcl").write_text(
+            'datacenter = "dc1"\n'
+            "encrypt_verify_incoming = false\n"
+            "encrypt_verify_outgoing = false\n"
+            "tls {\n"
+            "  defaults {\n"
+            '    tls_min_version = "TLSv1_2"\n'
+            "    verify_incoming = false\n"
+            "    verify_outgoing = false\n"
+            "  }\n"
+            "  internal_rpc {\n"
+            "    verify_server_hostname = false\n"
+            "  }\n"
+            "}\n"
+            "connect {\n"
+            "  enabled = true\n"
+            "  ca_config {\n"
+            '    private_key_type = "ec"\n'
+            "    private_key_bits = 256\n"
+            "  }\n"
+            "}\n",
+            encoding="utf-8",
+        )
+        (root_b34 / "cloudflared_bad.yaml").write_text(
+            "tunnel: 11111111-2222-3333-4444-555555555555\n"
+            "originRequest:\n"
+            "  noTLSVerify: true\n"
+            "ingress:\n"
+            "  - hostname: app.example.internal\n"
+            "    service: http://10.0.5.20:8080\n"
+            "  - service: http_status:404\n",
+            encoding="utf-8",
+        )
+        (root_b34 / "calico_bad.yaml").write_text(
+            "apiVersion: projectcalico.org/v3\n"
+            "kind: FelixConfiguration\n"
+            "metadata:\n"
+            "  name: default\n"
+            "spec:\n"
+            "  wireguardEnabled: false\n"
+            "  defaultEndpointToHostAction: Accept\n",
+            encoding="utf-8",
+        )
+        (root_b34 / "nebula_bad.yaml").write_text(
+            "pki:\n"
+            "  ca: /etc/nebula/ca.crt\n"
+            "  disconnect_invalid: false\n"
+            "cipher: chacha\n"
+            "lighthouse:\n"
+            "  am_lighthouse: false\n"
+            "firewall:\n"
+            "  inbound_action: allow\n"
+            "  inbound:\n"
+            "    - port: any\n"
+            "      proto: any\n"
+            "      host: any\n",
+            encoding="utf-8",
+        )
+        for _ in range(15):
+            t0 = time.perf_counter_ns()
+            b34_plan = generate_industry_remediation_plan(root_b34)
+            b34_times_ms.append((time.perf_counter_ns() - t0) / 1_000_000.0)
+            last_b34_summary = {
+                "total_findings": b34_plan["total_findings"],
+                "dry_run_patch_diffs_count": b34_plan["dry_run_patch_diffs_count"],
+                "matched_standards": [m["canonical_name"] for m in b34_plan["standard_algorithm_matches"]],
+            }
+    results["plan_b_wave_b3_4_ztna_consul_calico_nebula"] = {
+        **last_b34_summary,
+        **_summarize_ms(b34_times_ms),
+    }
+
     # 4. Rust `#![no_std]` `runux-crypto-fw` cargo test timing & exact count
     cargo_toml = ROOT / "patches" / "wave3" / "runux_kernel" / "Cargo.toml"
     cargo_bin = shutil.which("cargo") or (
@@ -1949,6 +2026,10 @@ def main(argv: Optional[List[str]] = None) -> int:
         or int(b24_res.get("dry_run_patch_diffs_count", 0)) < 4
     ):
         print("ERROR: Wave B2.4 FRI/Groth16-VK/Fiat-Shamir/Rollup local benchmark gate failed!", file=sys.stderr)
+        return 1
+    b34_res = lb.get("plan_b_wave_b3_4_ztna_consul_calico_nebula")
+    if not isinstance(b34_res, dict) or int(b34_res.get("total_findings", 0)) < 11 or int(b34_res.get("dry_run_patch_diffs_count", 0)) < 4:
+        print("ERROR: Wave B3.4 Consul/cloudflared/Calico/Nebula local benchmark gate failed!", file=sys.stderr)
         return 1
     rust_res = lb.get("rust_runux_crypto_fw_tests")
     if rust_res is not None and rust_res.get("passed") is False:
