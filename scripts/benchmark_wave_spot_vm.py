@@ -925,6 +925,73 @@ def run_local_benchmarks(iterations: int = 200) -> Dict[str, Any]:
         **_summarize_ms(b23_times_ms),
     }
 
+    # 3R. Plan B Wave B3.3 Multi-Cloud HA VPN (GCP/Azure), Linkerd P-384 mTLS & Tailscale/Headscale ZTNA Benchmark
+    b33_times_ms: List[float] = []
+    last_b33_summary: Dict[str, Any] = {}
+    with tempfile.TemporaryDirectory() as td_b33:
+        root_b33 = Path(td_b33)
+        (root_b33 / "azure_vpn.tf").write_text(
+            'resource "azurerm_virtual_network_gateway_connection" "branch" {\n'
+            '  type                = "IPsec"\n'
+            '  connection_protocol = "IKEv1"\n'
+            '  shared_key          = "SuperSecretAzurePsk2026"\n'
+            '  ipsec_policy {\n'
+            '    dh_group         = "DHGroup2"\n'
+            '    ike_encryption   = "AES128"\n'
+            '    ike_integrity    = "SHA1"\n'
+            '    ipsec_encryption = "AES128"\n'
+            '    ipsec_integrity  = "SHA1"\n'
+            '    pfs_group        = "None"\n'
+            '  }\n'
+            '}\n',
+            encoding="utf-8",
+        )
+        (root_b33 / "gcp_ha_vpn.tf").write_text(
+            'resource "google_compute_vpn_tunnel" "t0" {\n'
+            '  ike_version   = 1\n'
+            '  shared_secret = "HardcodedGcpSecretValue123456"\n'
+            '}\n',
+            encoding="utf-8",
+        )
+        (root_b33 / "linkerd_mesh.yaml").write_text(
+            "apiVersion: v1\n"
+            "kind: Namespace\n"
+            "metadata:\n"
+            "  name: payments\n"
+            "  annotations:\n"
+            "    config.linkerd.io/default-inbound-policy: all-unauthenticated\n"
+            "---\n"
+            "apiVersion: policy.linkerd.io/v1alpha1\n"
+            "kind: MeshTLSAuthentication\n"
+            "metadata:\n"
+            "  name: any-mesh\n"
+            "spec:\n"
+            "  identities:\n"
+            '    - "*"\n',
+            encoding="utf-8",
+        )
+        (root_b33 / "tailscale_policy.hujson").write_text(
+            "{\n"
+            '  // Legacy wide-open ZTNA policy\n'
+            '  "acls": [{"action": "accept", "src": ["*"], "dst": ["*:*"]}],\n'
+            '  "ssh": [{"action": "accept", "src": ["autogroup:member"], "dst": ["tag:prod"], "users": ["root"]}]\n'
+            "}\n",
+            encoding="utf-8",
+        )
+        for _ in range(15):
+            t0 = time.perf_counter_ns()
+            b33_plan = generate_industry_remediation_plan(root_b33)
+            b33_times_ms.append((time.perf_counter_ns() - t0) / 1_000_000.0)
+            last_b33_summary = {
+                "total_findings": b33_plan["total_findings"],
+                "dry_run_patch_diffs_count": b33_plan["dry_run_patch_diffs_count"],
+                "matched_standards": [m["canonical_name"] for m in b33_plan["standard_algorithm_matches"]],
+            }
+    results["plan_b_wave_b3_3_multi_cloud_vpn_mesh_ztna_audit"] = {
+        **last_b33_summary,
+        **_summarize_ms(b33_times_ms),
+    }
+
     # 4. Rust `#![no_std]` `runux-crypto-fw` cargo test timing & exact count
     cargo_toml = ROOT / "patches" / "wave3" / "runux_kernel" / "Cargo.toml"
     cargo_bin = shutil.which("cargo") or (
@@ -1435,6 +1502,10 @@ def main(argv: Optional[List[str]] = None) -> int:
     b23_res = lb.get("plan_b_wave_b2_3_zkvm_stark_audit")
     if not isinstance(b23_res, dict) or int(b23_res.get("total_findings", 0)) < 12 or int(b23_res.get("dry_run_patch_diffs_count", 0)) < 3:
         print("ERROR: Wave B2.3 zkVM & Pairing-Free STARK Migration local benchmark gate failed!", file=sys.stderr)
+        return 1
+    b33_res = lb.get("plan_b_wave_b3_3_multi_cloud_vpn_mesh_ztna_audit")
+    if not isinstance(b33_res, dict) or int(b33_res.get("total_findings", 0)) < 11 or int(b33_res.get("dry_run_patch_diffs_count", 0)) < 3:
+        print("ERROR: Wave B3.3 Multi-Cloud VPN, Linkerd & Tailscale ZTNA local benchmark gate failed!", file=sys.stderr)
         return 1
     rust_res = lb.get("rust_runux_crypto_fw_tests")
     if rust_res is not None and rust_res.get("passed") is False:

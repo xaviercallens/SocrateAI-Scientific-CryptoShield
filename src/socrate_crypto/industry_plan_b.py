@@ -4201,6 +4201,348 @@ resource "aws_vpn_connection" "socrate_planb_ikev2_p384" {
 """
 
 # ---------------------------------------------------------------------------
+# Plan B Wave B3.3 — Multi-Cloud HA VPN (GCP/Azure), Linkerd P-384 mTLS & Tailscale/Headscale ZTNA
+# ---------------------------------------------------------------------------
+
+GCP_HA_VPN_IKEV2_P384_TF = """# Plan B [P1.1 / Wave B3.3] — Google Cloud HA VPN Hardened Dual-Tunnel IKEv2 Policy (Terraform)
+# Epistemic basis: OFFICIAL_POLICY (NSA PP-26-4956 Action 2, CNSA 2.0 interim ECP-384 + AES-256-GCM-16).
+# Enforces `ike_version = 2` on both HA VPN interfaces (0 and 1), distinct >=32-char sensitive shared secrets
+# (never hardcoded in HCL), and BGP dynamic routing.
+# NOTE: GCP Cloud VPN negotiates the strongest mutually offered IKEv2 proposal; configure the peer VPN gateway
+# (StrongSwan / Libreswan / AWS / Azure) strictly to `aes256gcm16-prfsha384-ecp384` (+ RFC 8784 PPK where supported).
+
+variable "project_id" {
+  type = string
+}
+
+variable "region" {
+  type    = string
+  default = "us-central1"
+}
+
+variable "network_self_link" {
+  type = string
+}
+
+variable "peer_interface_0_ip" {
+  type = string
+}
+
+variable "peer_interface_1_ip" {
+  type = string
+}
+
+variable "peer_bgp_asn" {
+  type    = number
+  default = 65002
+}
+
+variable "tunnel0_shared_secret" {
+  type      = string
+  sensitive = true
+  validation {
+    condition     = length(var.tunnel0_shared_secret) >= 32
+    error_message = "tunnel0_shared_secret must be at least 32 high-entropy characters."
+  }
+}
+
+variable "tunnel1_shared_secret" {
+  type      = string
+  sensitive = true
+  validation {
+    condition     = length(var.tunnel1_shared_secret) >= 32
+    error_message = "tunnel1_shared_secret must be at least 32 high-entropy characters."
+  }
+}
+
+resource "google_compute_ha_vpn_gateway" "p384_ha_gw" {
+  name    = "socrate-planb-ha-vpn-gw"
+  project = var.project_id
+  region  = var.region
+  network = var.network_self_link
+}
+
+resource "google_compute_external_vpn_gateway" "peer_gw" {
+  name            = "socrate-planb-peer-gw"
+  project         = var.project_id
+  redundancy_type = "TWO_IPS_REDUNDANCY"
+
+  interface {
+    id         = 0
+    ip_address = var.peer_interface_0_ip
+  }
+
+  interface {
+    id         = 1
+    ip_address = var.peer_interface_1_ip
+  }
+}
+
+resource "google_compute_router" "ha_vpn_router" {
+  name    = "socrate-planb-vpn-router"
+  project = var.project_id
+  region  = var.region
+  network = var.network_self_link
+
+  bgp {
+    asn = 65001
+  }
+}
+
+resource "google_compute_vpn_tunnel" "tunnel_0" {
+  name                            = "socrate-planb-ha-tunnel-0"
+  project                         = var.project_id
+  region                          = var.region
+  vpn_gateway                     = google_compute_ha_vpn_gateway.p384_ha_gw.id
+  peer_external_gateway           = google_compute_external_vpn_gateway.peer_gw.id
+  peer_external_gateway_interface = 0
+  vpn_gateway_interface           = 0
+  router                          = google_compute_router.ha_vpn_router.id
+  ike_version                     = 2
+  shared_secret                   = var.tunnel0_shared_secret
+
+  lifecycle {
+    precondition {
+      condition     = var.tunnel0_shared_secret != var.tunnel1_shared_secret
+      error_message = "Tunnel 0 and Tunnel 1 shared secrets must be cryptographically distinct."
+    }
+  }
+}
+
+resource "google_compute_vpn_tunnel" "tunnel_1" {
+  name                            = "socrate-planb-ha-tunnel-1"
+  project                         = var.project_id
+  region                          = var.region
+  vpn_gateway                     = google_compute_ha_vpn_gateway.p384_ha_gw.id
+  peer_external_gateway           = google_compute_external_vpn_gateway.peer_gw.id
+  peer_external_gateway_interface = 1
+  vpn_gateway_interface           = 1
+  router                          = google_compute_router.ha_vpn_router.id
+  ike_version                     = 2
+  shared_secret                   = var.tunnel1_shared_secret
+}
+
+resource "google_compute_router_interface" "if_tunnel_0" {
+  name       = "if-socrate-ha-tunnel-0"
+  project    = var.project_id
+  region     = var.region
+  router     = google_compute_router.ha_vpn_router.name
+  ip_range   = "169.254.1.1/30"
+  vpn_tunnel = google_compute_vpn_tunnel.tunnel_0.name
+}
+
+resource "google_compute_router_peer" "peer_tunnel_0" {
+  name                      = "peer-socrate-ha-tunnel-0"
+  project                   = var.project_id
+  region                    = var.region
+  router                    = google_compute_router.ha_vpn_router.name
+  peer_ip_address           = "169.254.1.2"
+  peer_asn                  = var.peer_bgp_asn
+  advertised_route_priority = 100
+  interface                 = google_compute_router_interface.if_tunnel_0.name
+}
+
+resource "google_compute_router_interface" "if_tunnel_1" {
+  name       = "if-socrate-ha-tunnel-1"
+  project    = var.project_id
+  region     = var.region
+  router     = google_compute_router.ha_vpn_router.name
+  ip_range   = "169.254.2.1/30"
+  vpn_tunnel = google_compute_vpn_tunnel.tunnel_1.name
+}
+
+resource "google_compute_router_peer" "peer_tunnel_1" {
+  name                      = "peer-socrate-ha-tunnel-1"
+  project                   = var.project_id
+  region                    = var.region
+  router                    = google_compute_router.ha_vpn_router.name
+  peer_ip_address           = "169.254.2.2"
+  peer_asn                  = var.peer_bgp_asn
+  advertised_route_priority = 100
+  interface                 = google_compute_router_interface.if_tunnel_1.name
+}
+"""
+
+AZURE_VPN_GATEWAY_IKEV2_P384_TF = """# Plan B [P1.1 / Wave B3.3] — Azure VPN Gateway Hardened IKEv2 Custom IPsec Policy (Terraform AzureRM)
+# Epistemic basis: OFFICIAL_POLICY (NSA PP-26-4956 Action 2, CNSA 2.0 interim ECP384 + GCMAES256, Microsoft Learn IPsec rules).
+# Enforces `connection_protocol = "IKEv2"` and explicit `ipsec_policy` (avoiding Azure weak default proposals):
+#   - Phase 1 IKEv2: `dh_group = "ECP384"`, `ike_encryption = "GCMAES256"`, `ike_integrity = "SHA384"`
+#   - Phase 2 IPsec: `ipsec_encryption = "GCMAES256"`, `ipsec_integrity = "GCMAES256"` (Azure GCM symmetry rule), `pfs_group = "ECP384"`
+#   - Sensitive >=32-char `shared_key` injected via variable/Key Vault (never hardcoded in HCL).
+
+variable "resource_group_name" {
+  type = string
+}
+
+variable "location" {
+  type    = string
+  default = "eastus2"
+}
+
+variable "virtual_network_gateway_id" {
+  type = string
+}
+
+variable "local_network_gateway_id" {
+  type = string
+}
+
+variable "vpn_shared_key" {
+  type      = string
+  sensitive = true
+  validation {
+    condition     = length(var.vpn_shared_key) >= 32
+    error_message = "vpn_shared_key must be at least 32 high-entropy characters."
+  }
+}
+
+resource "azurerm_virtual_network_gateway_connection" "ikev2_p384_conn" {
+  name                               = "socrate-planb-ikev2-p384-conn"
+  location                           = var.location
+  resource_group_name                = var.resource_group_name
+  type                               = "IPsec"
+  connection_protocol                = "IKEv2"
+  virtual_network_gateway_id         = var.virtual_network_gateway_id
+  local_network_gateway_id           = var.local_network_gateway_id
+  shared_key                         = var.vpn_shared_key
+  dpd_timeout_seconds                = 45
+  use_policy_based_traffic_selectors = false
+
+  ipsec_policy {
+    dh_group         = "ECP384"
+    ike_encryption   = "GCMAES256"
+    ike_integrity    = "SHA384"
+    ipsec_encryption = "GCMAES256"
+    ipsec_integrity  = "GCMAES256"
+    pfs_group        = "ECP384"
+    sa_lifetime      = 14400
+    sa_datasize      = 102400000
+  }
+}
+"""
+
+LINKERD_MTLS_P384_POLICY_YAML = """# Plan B [P1.1 / Wave B3.3] — CNCF Linkerd 2.16+ Strict mTLS (P-384 Trust Anchor) & Zero-Trust Policy Bundle
+# Epistemic basis: OFFICIAL_POLICY (NSA PP-26-4956 Action 2 P-384 identity CA, NIST SP 800-204A, Linkerd policy.linkerd.io).
+# Enforces default-deny inbound policy, P-384 cert-manager identity issuer rotation (24h/48h),
+# explicit `Server` (v1beta3) + pinned SPIFFE `MeshTLSAuthentication` + `AuthorizationPolicy` (v1alpha1).
+---
+apiVersion: v1
+kind: Namespace
+metadata:
+  name: prod-payments
+  annotations:
+    linkerd.io/inject: enabled
+    config.linkerd.io/default-inbound-policy: deny
+---
+apiVersion: cert-manager.io/v1
+kind: Certificate
+metadata:
+  name: linkerd-identity-issuer
+  namespace: linkerd
+spec:
+  secretName: linkerd-identity-issuer
+  duration: 48h
+  renewBefore: 24h
+  issuerRef:
+    name: linkerd-trust-anchor-p384
+    kind: ClusterIssuer
+  commonName: identity.linkerd.cluster.local
+  dnsNames:
+    - identity.linkerd.cluster.local
+  isCA: true
+  privateKey:
+    algorithm: ECDSA
+    size: 384
+    rotationPolicy: Always
+  usages:
+    - cert sign
+    - crl sign
+    - server auth
+    - client auth
+---
+apiVersion: policy.linkerd.io/v1beta3
+kind: Server
+metadata:
+  name: payments-api-grpc
+  namespace: prod-payments
+spec:
+  podSelector:
+    matchLabels:
+      app: payments-api
+  port: 8443
+  proxyProtocol: HTTP/2
+---
+apiVersion: policy.linkerd.io/v1alpha1
+kind: MeshTLSAuthentication
+metadata:
+  name: payments-frontend-mtls
+  namespace: prod-payments
+spec:
+  identities:
+    - "frontend-api.prod-frontend.serviceaccount.identity.linkerd.cluster.local"
+---
+apiVersion: policy.linkerd.io/v1alpha1
+kind: AuthorizationPolicy
+metadata:
+  name: payments-api-strict-mtls
+  namespace: prod-payments
+spec:
+  targetRef:
+    group: policy.linkerd.io
+    kind: Server
+    name: payments-api-grpc
+  requiredAuthenticationRefs:
+    - group: policy.linkerd.io
+      kind: MeshTLSAuthentication
+      name: payments-frontend-mtls
+"""
+
+TAILSCALE_HEADSCALE_ZTNA_ACL_JSON = """{
+  "groups": {
+    "group:ops": ["alice@example.org"],
+    "group:sre": ["bob@example.org"]
+  },
+  "tagOwners": {
+    "tag:prod-app": ["group:sre"],
+    "tag:prod-db": ["group:sre"],
+    "tag:bastion": ["group:ops"]
+  },
+  "postures": {
+    "posture:managedLinux": [
+      "node:os == 'linux'",
+      "node:tsVersion >= '1.78.0'"
+    ]
+  },
+  "defaultSrcPosture": [
+    "posture:managedLinux"
+  ],
+  "acls": [
+    {
+      "action": "accept",
+      "src": ["tag:prod-app"],
+      "proto": "tcp",
+      "dst": ["tag:prod-db:5432"]
+    },
+    {
+      "action": "accept",
+      "src": ["group:sre"],
+      "proto": "tcp",
+      "dst": ["tag:bastion:22"]
+    }
+  ],
+  "ssh": [
+    {
+      "action": "check",
+      "checkPeriod": "12h",
+      "src": ["group:sre"],
+      "dst": ["tag:bastion"],
+      "users": ["autogroup:nonroot"]
+    }
+  ]
+}
+"""
+
+# ---------------------------------------------------------------------------
 # Plan B Wave B4.2 — OpenSSH Client PQC, Git SSH P-384 Signing & Supply-Chain Policy
 # ---------------------------------------------------------------------------
 
@@ -5447,6 +5789,10 @@ def generate_industry_plan_b_kit(out_dir: Path) -> Dict[str, Any]:
         "b3_vpn_ipsec/wireguard_hardened_psk.conf": WIREGUARD_HARDENED_PSK_CONF,
         "b3_vpn_ipsec/istio_cilium_mesh_mtls_p384.yaml": ISTIO_CILIUM_MESH_MTLS_P384_YAML,
         "b3_vpn_ipsec/aws_site_to_site_vpn_ikev2_p384.tf": AWS_SITE_TO_SITE_VPN_IKEV2_P384_TF,
+        "b3_vpn_ipsec/gcp_ha_vpn_ikev2_p384.tf": GCP_HA_VPN_IKEV2_P384_TF,
+        "b3_vpn_ipsec/azure_vpn_gateway_ikev2_p384.tf": AZURE_VPN_GATEWAY_IKEV2_P384_TF,
+        "b3_vpn_ipsec/linkerd_mtls_p384_policy.yaml": LINKERD_MTLS_P384_POLICY_YAML,
+        "b3_vpn_ipsec/tailscale_headscale_ztna_acl.json": TAILSCALE_HEADSCALE_ZTNA_ACL_JSON,
         "b4_ssh_jwt_supplychain/jwt_es384_hs384_guard.py": JWT_ES384_HS384_GUARD_PY,
         "b4_ssh_jwt_supplychain/jwt_es384_hs384_guard.mjs": JWT_ES384_HS384_GUARD_MJS,
         "b4_ssh_jwt_supplychain/step_ssh_p384_ca.sh": STEP_SSH_P384_CA_SH,
@@ -5482,7 +5828,7 @@ def generate_industry_plan_b_kit(out_dir: Path) -> Dict[str, Any]:
         written.append(rel)
 
     manifest = {
-        "kit_version": "2.16.0-planb-wave-b2-zkvm-stark-migration",
+        "kit_version": "2.17.0-planb-wave-b3-multi-cloud-vpn-mesh-ztna",
         "scope": "Plan B General Industry Quick-Win Non-PQC & Hybrid Protection Suite (Workstreams B1-B6)",
         "epistemic_basis": "OFFICIAL_POLICY (Chrome 164 Mar 15 2027, NSA PP-26-4956, NIST IR 8547, RFC 8784, RFC 8725, RFC 10024, EIP-2537, BIP-360 P2MR)",
         "workstreams": {
@@ -5532,6 +5878,10 @@ def generate_industry_plan_b_kit(out_dir: Path) -> Dict[str, Any]:
                 "Hardened WireGuard Interface & Mandatory 256-bit PresharedKey",
                 "Kubernetes Istio Strict mTLS (TLS 1.3 + X25519MLKEM768) & Cilium Encryption",
                 "AWS Site-to-Site VPN Terraform IKEv2 + DH 20/21 + AES256-GCM-16",
+                "GCP HA VPN Terraform Dual-Tunnel IKEv2 + Distinct Sensitive Secrets",
+                "Azure VPN Gateway Terraform IKEv2 + Custom ECP384 + GCMAES256 IPsec Policy",
+                "CNCF Linkerd 2.16+ Strict mTLS (P-384 CA) & Default-Deny AuthorizationPolicy",
+                "Tailscale / Headscale Zero-Trust WireGuard ACL & SSH Check-Mode Policy JSON",
             ],
             "B4_P1_SSH_JWT_SupplyChain": [
                 "Python HS384/HS512/ES384 Guard (RFC 8725 §3.11 header-injection reject)",
@@ -5866,7 +6216,8 @@ _RULE_TO_WORKSTREAM: Dict[str, Tuple[str, str, str]] = {
     "vpn-wireguard-missing-psk": ("B3", "P1", "Add mandatory 256-bit PresharedKey per WireGuard [Peer] and rotate via Rosenpass (`wireguard_hardened_psk.conf`)"),
     "vpn-openvpn-weak-crypto": ("B3", "P1", "Enforce OpenVPN 2.6+ TLS 1.3, P-384, AES-256-GCM AEAD, SHA384 & tls-crypt-v2 (`openvpn_tls13_p384_tls_crypt_v2.conf`)"),
     "mesh-mtls-permissive-or-weak": ("B3", "P1", "Enforce Istio PeerAuthentication STRICT mTLS (TLS 1.3 + X25519MLKEM768) and Cilium strict encryption (`istio_cilium_mesh_mtls_p384.yaml`)"),
-    "cloud-vpn-weak-ike": ("B3", "P1", "Pin Cloud Site-to-Site VPN (AWS/GCP/Azure) strictly to IKEv2, DH Group 20/21 (ECP-384/521) & AES256-GCM-16 (`aws_site_to_site_vpn_ikev2_p384.tf`)"),
+    "cloud-vpn-weak-ike": ("B3", "P1", "Pin Cloud Site-to-Site/HA VPN (AWS/GCP/Azure) strictly to IKEv2, DH Group 20/21 (ECP384/521) & AES256-GCM-16 with sensitive secrets (`aws_site_to_site_vpn_ikev2_p384.tf`, `gcp_ha_vpn_ikev2_p384.tf`, `azure_vpn_gateway_ikev2_p384.tf`)"),
+    "ztna-or-linkerd-policy-weak": ("B3", "P1", "Enforce Linkerd default-deny P-384 mTLS (`linkerd_mtls_p384_policy.yaml`) and Tailscale/Headscale least-privilege ACLs, SSH check mode & key expiry (`tailscale_headscale_ztna_acl.json`)"),
     # B4 [P1] SSH / JWT / Hash / Keys / Supply Chain
     "jwt-unsafe-alg-policy": ("B4", "P0", "Fail-closed reject `alg: none` & unverified JWTs; enforce ES384/PS384 or internal HS384/HS512 via jwt_es384_hs384_guard"),
     "jwt-legacy-256-alg": ("B4", "P1", "Upgrade legacy RS256/HS256/PS256 JWTs to ES384/PS384 (RSA>=3072) or internal HS384 (>=48B) / HS512 (>=64B) with TTL <= 900s"),
@@ -6065,6 +6416,12 @@ def _rewrite_config_line_safely(
     is_sp1_rust_file: bool = False,
     is_rust_pattern_or_denylist: bool = False,
     is_dockerfile_file: bool = False,
+    is_azure_vpn_tf: bool = False,
+    az_vpn_sync_p2_gcm: bool = False,
+    az_vpn_sync_p1_sha384: bool = False,
+    cloud_vpn_res_type: Optional[str] = None,
+    is_yaml_file: bool = False,
+    yaml_doc_is_linkerd: bool = False,
 ) -> Tuple[str, List[str]]:
     """Apply conservative, directive-anchored Plan B rewrites preserving comments, CRLF, and unrelated flags."""
     if is_go_file or is_rust_file:
@@ -6666,7 +7023,11 @@ def _rewrite_config_line_safely(
         m_lead_blk = re.match(r"^(\s*(?:/\*.*?\*/\s*)+)(.*)$", updated)
         tf_lead = m_lead_blk.group(1) if m_lead_blk else ""
         tf_body = m_lead_blk.group(2) if m_lead_blk else updated
-        if re.match(r"^\s*tunnel[12]_ike_versions\s*=\s*\[[^\]]*['\"]ikev1['\"][^\]]*\]\s*$", tf_body, re.IGNORECASE):
+        # RT-B33-03 & RT-B33-L2-03: Scope AWS & GCP VPN rewrites strictly to matching resource blocks (NEVER `locals`/`module` `""`!)
+        if (
+            cloud_vpn_res_type in (None, "aws_vpn_connection")
+            and re.match(r"^\s*tunnel[12]_ike_versions\s*=\s*\[[^\]]*['\"]ikev1['\"][^\]]*\]\s*$", tf_body, re.IGNORECASE)
+        ):
             tf_body = re.sub(
                 r"^(\s*tunnel[12]_ike_versions\s*=\s*)\[[^\]]*\]",
                 r'\g<1>["ikev2"]',
@@ -6676,7 +7037,7 @@ def _rewrite_config_line_safely(
             )
             updated = f"{tf_lead}{tf_body}"
             notes.append("Enforce AWS Site-to-Site VPN IKEv2-only tunnel versions (Wave B3.2)")
-        elif re.match(r"^\s*ike_version\s*=\s*1\s*$", tf_body, re.IGNORECASE):
+        elif cloud_vpn_res_type in (None, "google_compute_vpn_tunnel") and re.match(r"^\s*ike_version\s*=\s*1\s*$", tf_body, re.IGNORECASE):
             tf_body = re.sub(r"^(\s*ike_version\s*=\s*)1\b", r"\g<1>2", tf_body, count=1, flags=re.IGNORECASE)
             updated = f"{tf_lead}{tf_body}"
             notes.append("Upgrade GCP Cloud VPN tunnel ike_version to 2 (Wave B3.2)")
@@ -6970,6 +7331,96 @@ def _rewrite_config_line_safely(
             updated = f"{m_sp1_mock.group(1)}{m_sp1_mock.group(2)}cpu{m_sp1_mock.group(2)}{m_sp1_mock.group(3)}"
             notes.append("Disable SP1 mock prover (SP1_PROVER=cpu) (Wave B2.3)")
 
+    # Rule 18 (Wave B3.3): Per-resource-scoped Azure VPN Gateway IKEv2/ipsec_policy & Linkerd mTLS safe dry-run rewrites
+    if is_azure_vpn_tf:
+        m_azv_lead = re.match(r"^(\s*(?:/\*.*?\*/\s*)+)(.*)$", updated)
+        azv_lead = m_azv_lead.group(1) if m_azv_lead else ""
+        azv_body = m_azv_lead.group(2) if m_azv_lead else updated
+        if re.match(r'^\s*connection_protocol\s*=\s*"IKEv1"\s*$', azv_body, re.IGNORECASE):
+            azv_body = re.sub(r'(\bconnection_protocol\s*=\s*")IKEv1(")', r'\g<1>IKEv2\g<2>', azv_body, count=1, flags=re.IGNORECASE)
+            updated = f"{azv_lead}{azv_body}"
+            notes.append("Upgrade Azure VPN Gateway connection_protocol to IKEv2 (Wave B3.3)")
+        elif re.match(r'^\s*dh_group\s*=\s*"(?:DHGroup24|DHGroup14|DHGroup2048|DHGroup2|DHGroup1|ECP256|None)"\s*$', azv_body, re.IGNORECASE):
+            azv_body = re.sub(r'(\bdh_group\s*=\s*")[^"]+(")', r'\g<1>ECP384\g<2>', azv_body, count=1, flags=re.IGNORECASE)
+            updated = f"{azv_lead}{azv_body}"
+            notes.append("Upgrade Azure VPN Gateway ipsec_policy dh_group to ECP384 (Wave B3.3)")
+        elif re.match(r'^\s*pfs_group\s*=\s*"(?:PFS24|PFS14|PFS2048|PFS2|PFS1|PFSMM|ECP256|None)"\s*$', azv_body, re.IGNORECASE):
+            azv_body = re.sub(r'(\bpfs_group\s*=\s*")[^"]+(")', r'\g<1>ECP384\g<2>', azv_body, count=1, flags=re.IGNORECASE)
+            updated = f"{azv_lead}{azv_body}"
+            notes.append("Upgrade Azure VPN Gateway ipsec_policy pfs_group to ECP384 (Wave B3.3)")
+        elif re.match(r'^\s*ike_encryption\s*=\s*"(?:DES|DES3|AES128|AES192|GCMAES128|None)"\s*$', azv_body, re.IGNORECASE):
+            azv_body = re.sub(r'(\bike_encryption\s*=\s*")[^"]+(")', r'\g<1>GCMAES256\g<2>', azv_body, count=1, flags=re.IGNORECASE)
+            updated = f"{azv_lead}{azv_body}"
+            notes.append("Upgrade Azure VPN Gateway ipsec_policy ike_encryption to GCMAES256 (Wave B3.3)")
+        elif re.match(
+            r'^\s*ike_integrity\s*=\s*"(?:MD5|SHA1|GCMAES128|GCMAES192' + (r'|GCMAES256' if az_vpn_sync_p1_sha384 else '') + r')"\s*$',
+            azv_body,
+            re.IGNORECASE,
+        ):
+            azv_body = re.sub(r'(\bike_integrity\s*=\s*")[^"]+(")', r'\g<1>SHA384\g<2>', azv_body, count=1, flags=re.IGNORECASE)
+            updated = f"{azv_lead}{azv_body}"
+            notes.append("Upgrade Azure VPN Gateway ipsec_policy ike_integrity to SHA384 (Wave B3.3)")
+        elif (
+            (az_vpn_sync_p2_gcm and re.match(r'^\s*ipsec_encryption\s*=\s*"(?!GCMAES256")[^"]+"\s*$', azv_body, re.IGNORECASE))
+            or re.match(r'^\s*ipsec_encryption\s*=\s*"(?:DES|DES3|AES128|AES192|GCMAES128|GCMAES192|None)"\s*$', azv_body, re.IGNORECASE)
+        ):
+            azv_body = re.sub(r'(\bipsec_encryption\s*=\s*")[^"]+(")', r'\g<1>GCMAES256\g<2>', azv_body, count=1, flags=re.IGNORECASE)
+            updated = f"{azv_lead}{azv_body}"
+            notes.append("Upgrade Azure VPN Gateway ipsec_policy ipsec_encryption to GCMAES256 (GCM symmetry, Wave B3.3)")
+        elif (
+            (az_vpn_sync_p2_gcm and re.match(r'^\s*ipsec_integrity\s*=\s*"(?!GCMAES256")[^"]+"\s*$', azv_body, re.IGNORECASE))
+            or re.match(r'^\s*ipsec_integrity\s*=\s*"(?:MD5|SHA1|GCMAES128|GCMAES192)"\s*$', azv_body, re.IGNORECASE)
+        ):
+            azv_body = re.sub(r'(\bipsec_integrity\s*=\s*")[^"]+(")', r'\g<1>GCMAES256\g<2>', azv_body, count=1, flags=re.IGNORECASE)
+            updated = f"{azv_lead}{azv_body}"
+            notes.append("Upgrade Azure VPN Gateway ipsec_policy ipsec_integrity to GCMAES256 (GCM symmetry, Wave B3.3)")
+
+    # RT-B33-07: Gate Linkerd Kubernetes slashed annotation rewrite strictly to YAML files (incl. `audit` mode!)
+    if is_yaml_file and re.search(
+        r"['\"]?config\.linkerd\.io/default-inbound-policy['\"]?\s*:\s*['\"]?(?:all-unauthenticated|cluster-unauthenticated|audit)['\"]?(?![A-Za-z0-9_-])",
+        updated,
+        re.IGNORECASE,
+    ):
+        updated = re.sub(
+            r"(['\"]?config\.linkerd\.io/default-inbound-policy['\"]?\s*:\s*['\"]?)(?:all-unauthenticated|cluster-unauthenticated|audit)(['\"]?)(?![A-Za-z0-9_-])",
+            r"\g<1>deny\g<2>",
+            updated,
+            count=1,
+            flags=re.IGNORECASE,
+        )
+        notes.append("Enforce Linkerd default-inbound-policy deny (Wave B3.3)")
+
+    if yaml_line_events:
+        for ev_path, ev_val, _ev_is_item in yaml_line_events:
+            ev_val_low = ev_val.strip().strip("\"'").strip().lower()
+            if (
+                len(ev_path) >= 1
+                and ev_path[-1] == "defaultinboundpolicy"
+                and ev_val_low in ("all-unauthenticated", "cluster-unauthenticated", "audit")
+            ):
+                updated = re.sub(
+                    r"(:\s*['\"]?)(?:all-unauthenticated|cluster-unauthenticated|audit)(['\"]?)(?![A-Za-z0-9_-])",
+                    r"\g<1>deny\g<2>",
+                    updated,
+                    count=1,
+                    flags=re.IGNORECASE,
+                )
+                notes.append("Enforce Linkerd defaultInboundPolicy deny (Wave B3.3)")
+            elif (
+                yaml_doc_is_linkerd
+                and yaml_doc_kind == "server"
+                and ev_path == ("spec", "accesspolicy")
+                and ev_val_low in ("all-unauthenticated", "cluster-unauthenticated", "audit")
+            ):
+                updated = re.sub(
+                    r"(\baccessPolicy\s*:\s*['\"]?)(?:all-unauthenticated|cluster-unauthenticated|audit)(['\"]?)(?![A-Za-z0-9_-])",
+                    r"\g<1>all-authenticated\g<2>",
+                    updated,
+                    count=1,
+                    flags=re.IGNORECASE,
+                )
+                notes.append("Enforce Linkerd Server spec.accessPolicy all-authenticated (Wave B3.3)")
+
     return f"{updated}{trail_ws}{comment}{eol}", notes
 
 
@@ -7000,6 +7451,7 @@ _RULE_TO_STANDARD_FALLBACK: Dict[str, str] = {
     "vpn-openvpn-weak-crypto": "openvpn-cbc",
     "mesh-mtls-permissive-or-weak": "istio-mtls-permissive",
     "cloud-vpn-weak-ike": "aws-vpn-ikev1",
+    "ztna-or-linkerd-policy-weak": "linkerd-unauthenticated-inbound",
     "jwt-unsafe-alg-policy": "jwt-none",
     "jwt-legacy-256-alg": "rs256",
     "ssh-legacy-cipher-or-mac": "ssh-legacy-cipher-or-mac",
@@ -7281,6 +7733,7 @@ def generate_industry_remediation_plan(
         yaml_paths_with_tls13: set = set()
         yaml_doc_kind_by_lineno: Dict[int, str] = {}
         yaml_doc_has_vi_by_lineno: Dict[int, bool] = {}
+        yaml_doc_is_linkerd_by_lineno: Dict[int, bool] = {}
         if path.suffix.lower() in {".yml", ".yaml"}:
             active_for_yaml = [
                 (idx + 1, _split_line_and_comment(ln, is_properties=False)[0])
@@ -7302,15 +7755,20 @@ def generate_industry_remediation_plan(
                 doc_evs = iter_yaml_key_path_events(doc_slice)
                 doc_kind = ""
                 doc_has_vi = False
+                doc_is_linkerd = False
                 for _el, ep, ev, _ei in doc_evs:
                     if ep == ("kind",):
                         doc_kind = ev.strip().strip("\"'").strip().lower()
+                    elif ep == ("apiversion",):
+                        if ev.strip().strip("\"'").strip().lower().startswith("policy.linkerd.io/"):
+                            doc_is_linkerd = True
                     if "verifyimages" in ep:
                         doc_has_vi = True
                 for ev_lineno, ev_path, ev_val, ev_is_item in doc_evs:
                     yaml_events_by_lineno.setdefault(ev_lineno, []).append((ev_path, ev_val, ev_is_item))
                     yaml_doc_kind_by_lineno[ev_lineno] = doc_kind
                     yaml_doc_has_vi_by_lineno[ev_lineno] = doc_has_vi
+                    yaml_doc_is_linkerd_by_lineno[ev_lineno] = doc_is_linkerd
                     if ev_is_item and ev_val.strip().strip("\"'").strip().lower() == "tlsv1.3":
                         yaml_paths_with_tls13.add(ev_path)
         is_ovpn_file = (
@@ -7328,6 +7786,8 @@ def generate_industry_remediation_plan(
         )
         hcl_skip_lines: set = set()
         hcl_res_by_lineno: Dict[int, str] = {}
+        az_vpn_sync_p2_gcm_lines: set = set()
+        az_vpn_sync_p1_sha384_lines: set = set()
         if path.suffix.lower() in {".tf", ".hcl"}:
             hcl_parsed = strip_hcl_comments_and_heredocs(orig_lines)
             hcl_active_text = "\n".join(code_h for _ln_h, code_h, _skip_h in hcl_parsed if code_h)
@@ -7340,6 +7800,29 @@ def generate_industry_remediation_plan(
             cur_hcl_res = ""
             cur_hcl_depth = 0
             cur_hcl_seen_open = False
+            in_ipsec_pol = False
+            ipsec_pol_depth = 0
+            ipsec_pol_lines: List[int] = []
+            ipsec_p2_enc = ""
+            ipsec_p2_int = ""
+            ipsec_p1_enc = ""
+
+            def _flush_ipsec_pol() -> None:
+                nonlocal in_ipsec_pol, ipsec_pol_depth, ipsec_pol_lines, ipsec_p2_enc, ipsec_p2_int, ipsec_p1_enc
+                weak_p2_enc = ipsec_p2_enc in {"des", "des3", "aes128", "aes192", "gcmaes128", "gcmaes192", "none"}
+                weak_p2_int = ipsec_p2_int in {"md5", "sha1", "gcmaes128", "gcmaes192"}
+                gcm_mismatch = (ipsec_p2_enc.startswith("gcmaes") != ipsec_p2_int.startswith("gcmaes")) and bool(ipsec_p2_enc and ipsec_p2_int)
+                if weak_p2_enc or weak_p2_int or gcm_mismatch:
+                    az_vpn_sync_p2_gcm_lines.update(ipsec_pol_lines)
+                if ipsec_p1_enc in {"des", "des3", "aes128", "aes192", "gcmaes128", "gcmaes256", "none"}:
+                    az_vpn_sync_p1_sha384_lines.update(ipsec_pol_lines)
+                in_ipsec_pol = False
+                ipsec_pol_depth = 0
+                ipsec_pol_lines = []
+                ipsec_p2_enc = ""
+                ipsec_p2_int = ""
+                ipsec_p1_enc = ""
+
             for ln_h, code_h, skip_h in hcl_parsed:
                 if skip_h or not code_h:
                     hcl_skip_lines.add(ln_h)
@@ -7356,12 +7839,37 @@ def generate_industry_remediation_plan(
                             cur_hcl_seen_open = False
                 else:
                     hcl_res_by_lineno[ln_h] = cur_hcl_res
+                    if cur_hcl_res == "azurerm_virtual_network_gateway_connection":
+                        if not in_ipsec_pol and re.search(r'(?:\bipsec_policy\s*\{|\bdynamic\s+"ipsec_policy"\s*\{)', code_h):
+                            in_ipsec_pol = True
+                            ipsec_pol_depth = hcl_brace_delta(code_h)
+                            ipsec_pol_lines = [ln_h]
+                            if ipsec_pol_depth <= 0:
+                                _flush_ipsec_pol()
+                        elif in_ipsec_pol:
+                            ipsec_pol_lines.append(ln_h)
+                            m_p2e = re.search(r'\bipsec_encryption\s*=\s*"([^"]+)"', code_h, re.IGNORECASE)
+                            if m_p2e:
+                                ipsec_p2_enc = m_p2e.group(1).strip().lower()
+                            m_p2i = re.search(r'\bipsec_integrity\s*=\s*"([^"]+)"', code_h, re.IGNORECASE)
+                            if m_p2i:
+                                ipsec_p2_int = m_p2i.group(1).strip().lower()
+                            m_p1e = re.search(r'\bike_encryption\s*=\s*"([^"]+)"', code_h, re.IGNORECASE)
+                            if m_p1e:
+                                ipsec_p1_enc = m_p1e.group(1).strip().lower()
+                            ipsec_pol_depth += hcl_brace_delta(code_h)
+                            if ipsec_pol_depth <= 0:
+                                _flush_ipsec_pol()
                     if hcl_has_unquoted_open_brace(code_h):
                         cur_hcl_seen_open = True
                     cur_hcl_depth += hcl_brace_delta(code_h)
                     if cur_hcl_seen_open and cur_hcl_depth <= 0:
+                        if in_ipsec_pol:
+                            _flush_ipsec_pol()
                         cur_hcl_res = ""
                         cur_hcl_seen_open = False
+            if in_ipsec_pol:
+                _flush_ipsec_pol()
         else:
             is_cloud_vpn_tf = False
         is_kong_file = (
@@ -7408,6 +7916,7 @@ def generate_industry_remediation_plan(
             line_hcl_res = hcl_res_by_lineno.get(idx + 1, "")
             line_is_gcp_ssl = line_hcl_res in {"google_compute_ssl_policy", "google_compute_region_ssl_policy"}
             line_is_azure_tls = line_hcl_res.startswith("azurerm_")
+            line_is_azure_vpn = line_hcl_res == "azurerm_virtual_network_gateway_connection"
             if (is_cloud_vpn_tf or path.suffix.lower() in {".tf", ".hcl"}) and (idx + 1) in hcl_skip_lines:
                 new_lines.append(line)
                 continue
@@ -7439,6 +7948,12 @@ def generate_industry_remediation_plan(
                 is_sp1_rust_file=is_sp1_rust_file,
                 is_rust_pattern_or_denylist=(idx in rust_pattern_lines),
                 is_dockerfile_file=is_dockerfile_file,
+                is_azure_vpn_tf=line_is_azure_vpn,
+                az_vpn_sync_p2_gcm=((idx + 1) in az_vpn_sync_p2_gcm_lines),
+                az_vpn_sync_p1_sha384=((idx + 1) in az_vpn_sync_p1_sha384_lines),
+                cloud_vpn_res_type=line_hcl_res,
+                is_yaml_file=(path.suffix.lower() in {".yml", ".yaml"}),
+                yaml_doc_is_linkerd=yaml_doc_is_linkerd_by_lineno.get(idx + 1, False),
             )
             new_lines.append(rewritten)
             for n in line_notes:

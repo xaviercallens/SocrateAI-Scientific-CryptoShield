@@ -286,6 +286,7 @@ def build_wave_report_html(
     planb62 = local_b.get("plan_b_wave_b6_2_cbom_diff_sarif_governance")
     planb13 = local_b.get("plan_b_wave_b1_3_cloud_gateways_dotnet_audit")
     planb23 = local_b.get("plan_b_wave_b2_3_zkvm_stark_audit")
+    planb33 = local_b.get("plan_b_wave_b3_3_multi_cloud_vpn_mesh_ztna_audit")
     rust_t = local_b.get("rust_runux_crypto_fw_tests", {})
 
     b2_bench_row = ""
@@ -463,6 +464,17 @@ def build_wave_report_html(
             f"      <td>{_esc(planb23.get('p95_ms', 0))} ms</td>\n"
             f"      <td>{_esc(planb23.get('p99_ms', 0))} ms</td>\n"
             f"      <td>{_esc(planb23.get('total_findings', 0))} findings, {_esc(planb23.get('dry_run_patch_diffs_count', 0))} dry-run diffs</td>\n"
+            "    </tr>\n"
+        )
+    if isinstance(planb33, dict):
+        b2_bench_row += (
+            "    <tr>\n"
+            "      <td><strong>Plan B B3.3 Multi-Cloud VPN, Linkerd &amp; ZTNA</strong></td>\n"
+            "      <td>GCP HA VPN + Azure VPN IPsec + Linkerd P-384 mTLS + Tailscale/Headscale ZTNA + Rule 18 diffs</td>\n"
+            f"      <td>{_esc(planb33.get('p50_ms', 0))} ms</td>\n"
+            f"      <td>{_esc(planb33.get('p95_ms', 0))} ms</td>\n"
+            f"      <td>{_esc(planb33.get('p99_ms', 0))} ms</td>\n"
+            f"      <td>{_esc(planb33.get('total_findings', 0))} findings, {_esc(planb33.get('dry_run_patch_diffs_count', 0))} dry-run diffs</td>\n"
             "    </tr>\n"
         )
 

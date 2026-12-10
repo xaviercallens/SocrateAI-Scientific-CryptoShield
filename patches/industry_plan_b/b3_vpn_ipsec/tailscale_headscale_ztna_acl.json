@@ -1,0 +1,43 @@
+{
+  "groups": {
+    "group:ops": ["alice@example.org"],
+    "group:sre": ["bob@example.org"]
+  },
+  "tagOwners": {
+    "tag:prod-app": ["group:sre"],
+    "tag:prod-db": ["group:sre"],
+    "tag:bastion": ["group:ops"]
+  },
+  "postures": {
+    "posture:managedLinux": [
+      "node:os == 'linux'",
+      "node:tsVersion >= '1.78.0'"
+    ]
+  },
+  "defaultSrcPosture": [
+    "posture:managedLinux"
+  ],
+  "acls": [
+    {
+      "action": "accept",
+      "src": ["tag:prod-app"],
+      "proto": "tcp",
+      "dst": ["tag:prod-db:5432"]
+    },
+    {
+      "action": "accept",
+      "src": ["group:sre"],
+      "proto": "tcp",
+      "dst": ["tag:bastion:22"]
+    }
+  ],
+  "ssh": [
+    {
+      "action": "check",
+      "checkPeriod": "12h",
+      "src": ["group:sre"],
+      "dst": ["tag:bastion"],
+      "users": ["autogroup:nonroot"]
+    }
+  ]
+}
