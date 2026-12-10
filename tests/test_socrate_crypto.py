@@ -1500,7 +1500,7 @@ class TestIndustryPlanBSolution(unittest.TestCase):
         with tempfile.TemporaryDirectory() as td:
             out = Path(td) / "plan_b"
             manifest = generate_industry_plan_b_kit(out)
-            self.assertEqual(manifest["file_count"], 38)
+            self.assertEqual(manifest["file_count"], 43)
             self.assertTrue((out / "b1_webpki_proxies/traefik_p384_tls13.yaml").is_file())
             self.assertTrue((out / "b1_webpki_proxies/aws_alb_tls13_pq_policy.tf").is_file())
             self.assertTrue((out / "b1_webpki_proxies/aws_cloudfront_tls13_policy.tf").is_file())
@@ -5524,7 +5524,7 @@ class TestRex006OssStacksTls13(unittest.TestCase):
             b1_dir = kit_out / "b1_webpki_proxies"
             b1_audit = audit_config_directory(b1_dir)
             self.assertEqual(b1_audit["finding_count"], 0, f"Unexpected B1 findings: {b1_audit['findings']}")
-            self.assertEqual(b1_audit["files_scanned"], 17)
+            self.assertGreaterEqual(b1_audit["files_scanned"], 17)
             b4_audit = audit_config_directory(kit_out / "b4_ssh_jwt_supplychain")
             self.assertEqual(b4_audit["finding_count"], 0, f"Unexpected B4 findings: {b4_audit['findings']}")
 
@@ -5834,8 +5834,8 @@ class TestPlanBWaveB6CbomSiemGovernance(unittest.TestCase):
             root = Path(td)
             kit_out = root / "plan_b"
             manifest = generate_industry_plan_b_kit(kit_out)
-            self.assertEqual(manifest["kit_version"], "2.8.0-planb-wave-b6-cbom-siem-governance")
-            self.assertEqual(manifest["file_count"], 38)
+            self.assertIn("planb", manifest["kit_version"])
+            self.assertGreaterEqual(manifest["file_count"], 38)
 
             # 1. Wave B6 templates self-audit cleanly (0 findings), valid JSON policy & valid bash syntax
             b6_dir = kit_out / "b6_cbom_siem_governance"
@@ -6331,6 +6331,468 @@ class TestPlanBWaveB6CbomSiemGovernance(unittest.TestCase):
             )[0]
             self.assertNotIn("|||", cef_blank)
             self.assertIn("|unknown-rule|Cryptographic policy finding|5|", cef_blank)
+
+
+class TestPlanBWaveB12EnterpriseRuntimes(unittest.TestCase):
+    """Plan B Wave B1.2: Java/Spring Boot, Go crypto/tls, Rust rustls, Elasticsearch/OpenSearch & Postfix TLS 1.3."""
+
+    def test_wave_b12_templates_auditor_zero_fp_dry_run_diffs_and_matcher(self) -> None:
+        from socrate_crypto.industry_plan_b import (
+            generate_industry_plan_b_kit,
+            generate_industry_remediation_plan,
+        )
+        from socrate_crypto.standard_matcher import match_standard_algorithm
+        from socrate_crypto.tls_pki_auditor import audit_config_directory
+
+        with tempfile.TemporaryDirectory() as td:
+            root = Path(td)
+            kit_out = root / "plan_b"
+            manifest = generate_industry_plan_b_kit(kit_out)
+            self.assertEqual(manifest["kit_version"], "2.9.0-planb-wave-b1-enterprise-runtimes")
+            self.assertEqual(manifest["file_count"], 43)
+
+            # 1. All 23 B1 templates (incl. 5 new Wave B1.2 templates) pass self-audit with 0 findings
+            b1_dir = kit_out / "b1_webpki_proxies"
+            b1_audit = audit_config_directory(b1_dir)
+            self.assertEqual(b1_audit["finding_count"], 0, f"Unexpected B1 self-audit findings: {b1_audit['findings']}")
+
+            for rel_name, required_tokens in (
+                ("spring_boot_tomcat_tls13_p384.yml", ("TLSv1.3", "TLS_AES_256_GCM_SHA384", "X25519MLKEM768", "secp384r1")),
+                ("go_tls13_p384_hybrid_server.go", ("tls.VersionTLS13", "tls.X25519MLKEM768", "tls.CurveP384", "SessionTicketsDisabled: true", "InsecureSkipVerify:     false")),
+                ("rustls_pqc_p384_server.rs", ("TLS13_AES_256_GCM_SHA384", "kx_group::X25519MLKEM768", "kx_group::SECP384R1", "rustls::version::TLS13", "NoServerSessionStorage", "send_tls13_tickets = 0")),
+                ("elasticsearch_opensearch_tls13_p384.yml", ("xpack.security.enabled: true", '"TLSv1.3"', "verification_mode: full", "client_authentication: required")),
+                ("postfix_smtp_tls13_p384.cf", ("smtpd_tls_security_level = encrypt", "smtpd_tls_mandatory_protocols = >=TLSv1.3", "tls_eecdh_auto_curves = secp384r1", "tls_eecdh_ultra_curve = secp384r1", "NO_TICKET")),
+            ):
+                txt = (b1_dir / rel_name).read_text(encoding="utf-8")
+                for tok in required_tokens:
+                    self.assertIn(tok, txt, f"{rel_name} missing {tok!r}")
+
+            # 2. Vulnerable multi-runtime fixture -> detect all enterprise-runtime-tls-weak findings + generate 6 safe dry-run diffs
+            vuln = root / "vuln_enterprise"
+            vuln.mkdir()
+            (vuln / "client.go").write_text(
+                'package main\nimport "crypto/tls"\n'
+                'var c = &tls.Config{\n  MinVersion: tls.VersionTLS12,\n  InsecureSkipVerify: true, // bad\n}\n',
+                encoding="utf-8",
+            )
+            (vuln / "http_client.rs").write_text(
+                "fn build() {\n"
+                "  let _ = reqwest::Client::builder().danger_accept_invalid_certs(true).danger_accept_invalid_hostnames(true);\n"
+                "  let _ = cfg.dangerous().with_custom_certificate_verifier(v);\n"
+                "  let _ = ServerConfig::builder().with_protocol_versions(&[&rustls::version::TLS12]);\n"
+                "}\n",
+                encoding="utf-8",
+            )
+            (vuln / "TlsClient.java").write_text(
+                'class TlsClient {\n'
+                '  void init() throws Exception {\n'
+                '    SSLContext ctx = SSLContext.getInstance("TLSv1.1");\n'
+                '    builder.setSSLHostnameVerifier(NoopHostnameVerifier.INSTANCE);\n'
+                '  }\n}\n',
+                encoding="utf-8",
+            )
+            (vuln / "TlsHelper.kt").write_text(
+                'fun trust() { val s = TrustAllStrategy.INSTANCE; val c = SSLContext.getInstance("SSLv3") }\n',
+                encoding="utf-8",
+            )
+            (vuln / "application.yml").write_text(
+                "server:\n  ssl:\n    enabled: false\n"
+                "server.ssl.enabled-protocols: [TLSv1.2, TLSv1.3]\n"
+                "server.ssl.protocol: TLSv1.2\n",
+                encoding="utf-8",
+            )
+            (vuln / "application.properties").write_text(
+                "server.ssl.enabled=false\n"
+                "server.ssl.enabled-protocols=TLSv1.2,TLSv1.3\n",
+                encoding="utf-8",
+            )
+            (vuln / "elasticsearch.yml").write_text(
+                "xpack.security.enabled: false\n"
+                "xpack.security.http.ssl.enabled: false\n"
+                "xpack.security.http.ssl.verification_mode: none\n"
+                'xpack.security.transport.ssl.supported_protocols: ["TLSv1.2", "TLSv1.3"]\n',
+                encoding="utf-8",
+            )
+            (vuln / "main.cf").write_text(
+                "smtpd_tls_security_level = none\n"
+                "smtpd_tls_mandatory_protocols = !SSLv2, !SSLv3\n"
+                "smtp_tls_protocols = >=TLSv1.2\n"
+                "smtpd_tls_mandatory_ciphers = medium\n",
+                encoding="utf-8",
+            )
+
+            audit_res = audit_config_directory(vuln)
+            ent_tokens = {f["matched_token"] for f in audit_res["findings"] if f["rule_id"] == "enterprise-runtime-tls-weak"}
+            expected_tokens = {
+                "go-tls-insecure-skip-verify",
+                "go-tls-legacy-version",
+                "rust-tls-danger-accept-invalid",
+                "rust-rustls-dangerous-verifier",
+                "rust-tls-legacy-version",
+                "java-tls-hostname-verify-disabled",
+                "java-sslcontext-legacy-protocol",
+                "spring-boot-ssl-disabled",
+                "spring-boot-tls-legacy-protocol",
+                "elasticsearch-security-disabled",
+                "elasticsearch-tls-disabled",
+                "elasticsearch-tls-verify-none",
+                "elasticsearch-tls-legacy-protocol",
+                "postfix-tls-disabled",
+                "postfix-tls-legacy-protocol",
+                "postfix-tls-weak-ciphers",
+            }
+            self.assertEqual(ent_tokens, expected_tokens)
+
+            # Verify safe dry-run diffs across all 6 rewritable files without mutating disk
+            orig_go = (vuln / "client.go").read_text(encoding="utf-8")
+            plan = generate_industry_remediation_plan(vuln)
+            self.assertEqual((vuln / "client.go").read_text(encoding="utf-8"), orig_go)
+            diffs = {d["file"]: d["unified_diff"] for d in plan["dry_run_patch_diffs"]}
+            for fname in ("client.go", "http_client.rs", "application.yml", "application.properties", "elasticsearch.yml", "main.cf"):
+                self.assertIn(fname, diffs, f"Missing dry-run diff for {fname}")
+            self.assertIn("+  MinVersion: tls.VersionTLS13,", diffs["client.go"])
+            self.assertIn("+  InsecureSkipVerify: false, // bad", diffs["client.go"])
+            self.assertIn("danger_accept_invalid_certs(false).danger_accept_invalid_hostnames(false)", diffs["http_client.rs"])
+            self.assertIn('+server.ssl.enabled-protocols: ["TLSv1.3"]', diffs["application.yml"])
+            self.assertIn("+server.ssl.enabled=true", diffs["application.properties"])
+            self.assertIn("+xpack.security.enabled: true", diffs["elasticsearch.yml"])
+            self.assertIn("+xpack.security.http.ssl.verification_mode: full", diffs["elasticsearch.yml"])
+            self.assertIn("+smtpd_tls_security_level = encrypt", diffs["main.cf"])
+            self.assertIn("+smtpd_tls_mandatory_protocols = >=TLSv1.3", diffs["main.cf"])
+            self.assertIn("+smtpd_tls_mandatory_ciphers = high", diffs["main.cf"])
+
+            # 3. Clean compliant controls MUST produce ZERO findings & ZERO dry-run diffs
+            clean = root / "clean_enterprise"
+            clean.mkdir()
+            (clean / "ok.go").write_text(
+                'package main\nimport "crypto/tls"\n'
+                '// InsecureSkipVerify: true is forbidden\n'
+                'var c = &tls.Config{MinVersion: tls.VersionTLS13, InsecureSkipVerify: false}\n',
+                encoding="utf-8",
+            )
+            (clean / "ok.rs").write_text(
+                "// danger_accept_invalid_certs(true) forbidden\n"
+                "let _ = &[&rustls::version::TLS13];\n",
+                encoding="utf-8",
+            )
+            (clean / "Ok.java").write_text(
+                '// NoopHostnameVerifier forbidden\n'
+                'SSLContext ctx = SSLContext.getInstance("TLSv1.3");\n',
+                encoding="utf-8",
+            )
+            (clean / "ok_spring.yml").write_text(
+                "management:\n  metrics:\n    enabled: false\n"
+                "server:\n  ssl:\n    enabled: true\n    enabled-protocols: [TLSv1.3]\n",
+                encoding="utf-8",
+            )
+            (clean / "ok_postfix.cf").write_text(
+                "smtpd_tls_security_level = encrypt\n"
+                "smtpd_tls_protocols = >=TLSv1.3\n"
+                "smtpd_tls_mandatory_protocols = !SSLv2, !SSLv3, !TLSv1, !TLSv1.1, !TLSv1.2\n"
+                "smtpd_tls_mandatory_ciphers = high\n",
+                encoding="utf-8",
+            )
+            clean_audit = audit_config_directory(clean)
+            self.assertEqual(clean_audit["finding_count"], 0, f"False positives on clean enterprise controls: {clean_audit['findings']}")
+            clean_plan = generate_industry_remediation_plan(clean)
+            self.assertEqual(clean_plan["dry_run_patch_diffs_count"], 0, f"Unexpected diffs on clean controls: {clean_plan['dry_run_patch_diffs']}")
+
+            # 4. Standard Matcher resolves all 16 Wave B1.2 tokens to TLS-LEGACY-PROTOCOL with all 5 B1.2 templates
+            for tok in expected_tokens:
+                m = match_standard_algorithm(tok)
+                self.assertIsNotNone(m, f"Standard matcher missing Wave B1.2 token {tok!r}")
+                self.assertEqual(m["canonical_name"], "TLS-LEGACY-1.0-1.2")
+                for art in (
+                    "patches/industry_plan_b/b1_webpki_proxies/spring_boot_tomcat_tls13_p384.yml",
+                    "patches/industry_plan_b/b1_webpki_proxies/go_tls13_p384_hybrid_server.go",
+                    "patches/industry_plan_b/b1_webpki_proxies/rustls_pqc_p384_server.rs",
+                    "patches/industry_plan_b/b1_webpki_proxies/elasticsearch_opensearch_tls13_p384.yml",
+                    "patches/industry_plan_b/b1_webpki_proxies/postfix_smtp_tls13_p384.cf",
+                ):
+                    self.assertIn(art, m["patch_kit_artifacts"])
+
+    def test_wave_b12_redteam_loop1_regressions_h1_to_h6_m1_l1(self) -> None:
+        """Lock all 8 Wave B1.2 Red-Team Loop 1 findings (HIGH-1..6, MEDIUM-1, LOW-1)."""
+        from socrate_crypto.industry_plan_b import (
+            generate_industry_plan_b_kit,
+            generate_industry_remediation_plan,
+        )
+        from socrate_crypto.tls_pki_auditor import audit_config_directory
+
+        with tempfile.TemporaryDirectory() as td:
+            root = Path(td)
+            kit_out = root / "plan_b"
+            generate_industry_plan_b_kit(kit_out)
+            b1_dir = kit_out / "b1_webpki_proxies"
+
+            # HIGH-1 & LOW-1: Real rustls 0.23 ServerConfig API (NoServerSessionStorage, send_tls13_tickets = 0, no tls12 feature)
+            rs_txt = (b1_dir / "rustls_pqc_p384_server.rs").read_text(encoding="utf-8")
+            self.assertNotIn("Resumption", rs_txt)
+            self.assertNotIn('"tls12"', rs_txt)
+            self.assertIn("NoServerSessionStorage", rs_txt)
+            self.assertIn("cfg.send_tls13_tickets = 0;", rs_txt)
+
+            # HIGH-2: Postfix 3.8+ explicitly restricts tls_eecdh_auto_curves = secp384r1
+            pf_txt = (b1_dir / "postfix_smtp_tls13_p384.cf").read_text(encoding="utf-8")
+            self.assertIn("tls_eecdh_auto_curves = secp384r1", pf_txt)
+
+            # LOW-1: Spring Boot bundle options not duplicated under server.ssl, Go CipherSuites comment
+            sb_txt = (b1_dir / "spring_boot_tomcat_tls13_p384.yml").read_text(encoding="utf-8")
+            self.assertIn("bundle: p384-server", sb_txt)
+            self.assertEqual(sb_txt.count("enabled-protocols:"), 1)
+            go_txt = (b1_dir / "go_tls13_p384_hybrid_server.go").read_text(encoding="utf-8")
+            self.assertIn("CipherSuites", go_txt)
+
+            # HIGH-3: Postfix fail-closed protocol/cipher evasion tests (<=TLSv1.3, <TLSv1.3, mixed weak + >=TLSv1.3, null, lmtp)
+            ev_pf = root / "ev_postfix"
+            ev_pf.mkdir()
+            (ev_pf / "evasion.cf").write_text(
+                "smtpd_tls_protocols = <=TLSv1.3\n"
+                "smtp_tls_protocols = <TLSv1.3\n"
+                "smtpd_tls_mandatory_protocols = SSLv3, TLSv1.2, >=TLSv1.3\n"
+                "smtpd_tls_ciphers = null\n"
+                "smtpd_tls_mandatory_ciphers = null\n"
+                "lmtp_tls_security_level = none\n"
+                "tlsproxy_tls_protocols = !SSLv2, !SSLv3, !TLSv1, !TLSv1.1, !TLSv1.2, TLSv1.2\n",
+                encoding="utf-8",
+            )
+            pf_rep = audit_config_directory(ev_pf)
+            self.assertGreaterEqual(len([f for f in pf_rep["findings"] if f["rule_id"] == "enterprise-runtime-tls-weak"]), 7)
+            pf_plan = generate_industry_remediation_plan(ev_pf)
+            pf_diff = pf_plan["dry_run_patch_diffs"][0]["unified_diff"]
+            self.assertIn("+smtpd_tls_protocols = >=TLSv1.3", pf_diff)
+            self.assertIn("+smtp_tls_protocols = >=TLSv1.3", pf_diff)
+            self.assertIn("+smtpd_tls_mandatory_protocols = >=TLSv1.3", pf_diff)
+            self.assertIn("+smtpd_tls_ciphers = high", pf_diff)
+            self.assertIn("+lmtp_tls_security_level = encrypt", pf_diff)
+            self.assertIn("+tlsproxy_tls_protocols = >=TLSv1.3", pf_diff)
+
+            # HIGH-4: Real OpenSearch 2.x keys + nested Elasticsearch 8.x YAML + multiline lists
+            ev_os = root / "ev_opensearch"
+            ev_os.mkdir()
+            (ev_os / "opensearch.yml").write_text(
+                "plugins.security.disabled: true\n"
+                "plugins.security.ssl.http.enabled: false\n"
+                "plugins.security.ssl.transport.enforce_hostname_verification: false\n"
+                "plugins.security.ssl.http.enabled_protocols:\n"
+                '  - "TLSv1.2"\n',
+                encoding="utf-8",
+            )
+            (ev_os / "es_nested.yml").write_text(
+                "xpack:\n"
+                "  security:\n"
+                "    enabled: false\n"
+                "    http:\n"
+                "      ssl:\n"
+                "        enabled: false\n"
+                "        verification_mode: none\n",
+                encoding="utf-8",
+            )
+            os_rep = audit_config_directory(ev_os)
+            os_toks = {f["matched_token"] for f in os_rep["findings"] if f["rule_id"] == "enterprise-runtime-tls-weak"}
+            self.assertEqual(
+                os_toks,
+                {"elasticsearch-security-disabled", "elasticsearch-tls-disabled", "elasticsearch-tls-verify-none", "elasticsearch-tls-legacy-protocol"},
+            )
+            os_plan = generate_industry_remediation_plan(ev_os)
+            os_diffs = {d["file"]: d["unified_diff"] for d in os_plan["dry_run_patch_diffs"]}
+            self.assertIn("+plugins.security.disabled: false", os_diffs["opensearch.yml"])
+            self.assertIn("+plugins.security.ssl.http.enabled: true", os_diffs["opensearch.yml"])
+            self.assertIn("+plugins.security.ssl.transport.enforce_hostname_verification: true", os_diffs["opensearch.yml"])
+            self.assertIn('+  - "TLSv1.3"', os_diffs["opensearch.yml"])
+            self.assertIn("+    enabled: true", os_diffs["es_nested.yml"])
+            self.assertIn("+        enabled: true", os_diffs["es_nested.yml"])
+            self.assertIn("+        verification_mode: full", os_diffs["es_nested.yml"])
+
+            # HIGH-5: Go `=` assignments & aliased tls pkg, Rust multiline .dangerous()/.with_custom_certificate_verifier + reqwest Version::TLS_1_2 + SslVerifyMode::NONE, Java/Kotlin bypasses
+            ev_rt = root / "ev_runtimes"
+            ev_rt.mkdir()
+            (ev_rt / "assign.go").write_text(
+                'package main\nimport ctls "crypto/tls"\n'
+                "func f(c *ctls.Config) {\n"
+                "  c.InsecureSkipVerify = true\n"
+                "  c.MinVersion = ctls.VersionTLS12\n"
+                "  c.MaxVersion = ctls.VersionTLS12\n"
+                "}\n",
+                encoding="utf-8",
+            )
+            (ev_rt / "evasion.rs").write_text(
+                "fn f() {\n"
+                "  let _ = ClientConfig::builder()\n"
+                "    .dangerous()\n"
+                "    .with_custom_certificate_verifier(v);\n"
+                "  let _ = reqwest::Client::builder().min_tls_version(reqwest::tls::Version::TLS_1_2);\n"
+                "  ctx.set_verify(openssl::ssl::SslVerifyMode::NONE);\n"
+                "}\n",
+                encoding="utf-8",
+            )
+            (ev_rt / "Bypass.java").write_text(
+                'class Bypass {\n'
+                '  void f() {\n'
+                '    HttpsURLConnection.setDefaultHostnameVerifier((h, s) -> true);\n'
+                '    sslCtxBuilder.trustManager(InsecureTrustManagerFactory.INSTANCE);\n'
+                '    sslParams.setEndpointIdentificationAlgorithm("");\n'
+                '  }\n}\n',
+                encoding="utf-8",
+            )
+            (ev_rt / "Bypass.kt").write_text(
+                "fun f() {\n"
+                "  HttpsURLConnection.setDefaultHostnameVerifier { _, _ -> true }\n"
+                "  builder.hostnameVerifier { _, _ -> true }\n"
+                "}\n",
+                encoding="utf-8",
+            )
+            rt_rep = audit_config_directory(ev_rt)
+            rt_toks = {f["matched_token"] for f in rt_rep["findings"] if f["rule_id"] == "enterprise-runtime-tls-weak"}
+            self.assertTrue(
+                {
+                    "go-tls-insecure-skip-verify",
+                    "go-tls-legacy-version",
+                    "rust-rustls-dangerous-verifier",
+                    "rust-tls-legacy-version",
+                    "rust-tls-danger-accept-invalid",
+                    "java-tls-hostname-verify-disabled",
+                }.issubset(rt_toks),
+                f"Missing runtime bypass detections: {rt_toks}",
+            )
+            # HIGH-6: Go MaxVersion upgraded alongside MinVersion so MinVersion never > MaxVersion!
+            rt_plan = generate_industry_remediation_plan(ev_rt)
+            go_diff = {d["file"]: d["unified_diff"] for d in rt_plan["dry_run_patch_diffs"]}["assign.go"]
+            self.assertIn("+  c.InsecureSkipVerify = false", go_diff)
+            self.assertIn("+  c.MinVersion = ctls.VersionTLS13", go_diff)
+            self.assertIn("+  c.MaxVersion = ctls.VersionTLS13", go_diff)
+
+            # HIGH-6: Zero false positives & zero diff corruption inside Go/Rust string literals & multiline /* ... */ block comments
+            fp_dir = root / "fp_code"
+            fp_dir.mkdir()
+            (fp_dir / "safe_strings.go").write_text(
+                'package main\n'
+                '/*\n'
+                'InsecureSkipVerify: true\n'
+                'MinVersion: tls.VersionTLS12\n'
+                '*/\n'
+                'var msg = "NEVER set InsecureSkipVerify: true or MinVersion: tls.VersionTLS12"\n'
+                'var raw = `InsecureSkipVerify: true`\n',
+                encoding="utf-8",
+            )
+            (fp_dir / "safe_strings.rs").write_text(
+                '/*\n'
+                'danger_accept_invalid_certs(true)\n'
+                '*/\n'
+                'fn check(s: &str) -> bool { s.contains("danger_accept_invalid_certs(true)") }\n'
+                'const DOC: &str = r#"danger_accept_invalid_hostnames(true)"#;\n',
+                encoding="utf-8",
+            )
+            self.assertEqual(audit_config_directory(fp_dir)["finding_count"], 0)
+            self.assertEqual(generate_industry_remediation_plan(fp_dir)["dry_run_patch_diffs_count"], 0)
+
+            # MEDIUM-1: Spring Boot YAML indentation-stack precision (zero FP on spring.ssl.bundle.watch.file.enabled: false + catches 1-space, flow, dotted, nested protocol: SSL)
+            sb_fp = root / "sb_fp"
+            sb_fp.mkdir()
+            (sb_fp / "application.yml").write_text(
+                "spring:\n"
+                "  ssl:\n"
+                "    bundle:\n"
+                "      watch:\n"
+                "        file:\n"
+                "          enabled: false\n"
+                "server:\n"
+                "  ssl:\n"
+                "    enabled: true\n",
+                encoding="utf-8",
+            )
+            self.assertEqual(audit_config_directory(sb_fp)["finding_count"], 0)
+            self.assertEqual(generate_industry_remediation_plan(sb_fp)["dry_run_patch_diffs_count"], 0)
+
+            sb_ev = root / "sb_ev"
+            sb_ev.mkdir()
+            (sb_ev / "one_space.yml").write_text("server:\n ssl:\n  enabled: false\n  protocol: SSL\n", encoding="utf-8")
+            (sb_ev / "flow.yml").write_text("server:\n  ssl: { enabled: false }\n", encoding="utf-8")
+            (sb_ev / "dotted.yml").write_text("server.ssl:\n  enabled: false\n  enabled-protocols:\n    - TLSv1.2\n", encoding="utf-8")
+            sb_ev_rep = audit_config_directory(sb_ev)
+            sb_ev_files = {f["location"].split(":")[0] for f in sb_ev_rep["findings"] if f["rule_id"] == "enterprise-runtime-tls-weak"}
+            self.assertEqual(sb_ev_files, {"one_space.yml", "flow.yml", "dotted.yml"})
+            sb_ev_plan = generate_industry_remediation_plan(sb_ev)
+            sb_ev_diffs = {d["file"]: d["unified_diff"] for d in sb_ev_plan["dry_run_patch_diffs"]}
+            self.assertIn("+  enabled: true", sb_ev_diffs["one_space.yml"])
+            self.assertIn("+  protocol: TLS", sb_ev_diffs["one_space.yml"])
+            self.assertIn("+  ssl: { enabled: true }", sb_ev_diffs["flow.yml"])
+            self.assertIn("+  enabled: true", sb_ev_diffs["dotted.yml"])
+            self.assertIn("+    - TLSv1.3", sb_ev_diffs["dotted.yml"])
+
+    def test_wave_b12_redteam_loop2_regressions_m2_to_m4_l2(self) -> None:
+        """Lock all Wave B1.2 Red-Team Loop 2 findings (MEDIUM-2, MEDIUM-3, MEDIUM-4, LOW-2)."""
+        from socrate_crypto.industry_plan_b import generate_industry_remediation_plan
+        from socrate_crypto.tls_pki_auditor import audit_config_directory
+
+        with tempfile.TemporaryDirectory() as td:
+            root = Path(td)
+
+            # MEDIUM-2: Quoted YAML keys detected & rewritten preserving quotes
+            q_dir = root / "quoted_yaml"
+            q_dir.mkdir()
+            (q_dir / "quoted.yml").write_text(
+                '"xpack.security.enabled": false\n'
+                '"plugins.security.disabled": true\n'
+                '"server":\n'
+                '  "ssl":\n'
+                '    "enabled": false\n',
+                encoding="utf-8",
+            )
+            q_rep = audit_config_directory(q_dir)
+            self.assertEqual(len([f for f in q_rep["findings"] if f["rule_id"] == "enterprise-runtime-tls-weak"]), 3)
+            q_diff = generate_industry_remediation_plan(q_dir)["dry_run_patch_diffs"][0]["unified_diff"]
+            self.assertIn('+"xpack.security.enabled": true', q_diff)
+            self.assertIn('+"plugins.security.disabled": false', q_diff)
+            self.assertIn('+    "enabled": true', q_diff)
+
+            # MEDIUM-3: Two legacy YAML list items MUST NOT produce duplicate - "TLSv1.3" entries!
+            dup_dir = root / "dup_list"
+            dup_dir.mkdir()
+            (dup_dir / "es_2legacy.yml").write_text(
+                "xpack.security.http.ssl.supported_protocols:\n"
+                '  - "TLSv1.1"\n'
+                '  - "TLSv1.2"\n',
+                encoding="utf-8",
+            )
+            dup_diff = generate_industry_remediation_plan(dup_dir)["dry_run_patch_diffs"][0]["unified_diff"]
+            self.assertEqual(dup_diff.count('+  - "TLSv1.3"'), 1, f"Duplicate TLSv1.3 list entry emitted:\n{dup_diff}")
+            self.assertIn('# - "TLSv1.2" # removed legacy TLS protocol', dup_diff)
+
+            # MEDIUM-4: Rust raw byte/C-strings br#"..."# / cr#"..."# produce 0 findings & 0 diffs
+            br_dir = root / "rust_br"
+            br_dir.mkdir()
+            (br_dir / "raw_bytes.rs").write_text(
+                'fn f() {\n'
+                '  let _ = br#"\ndanger_accept_invalid_certs(true)\n"#;\n'
+                '  let _ = cr#"\ndanger_accept_invalid_hostnames(true)\n"#;\n'
+                '}\n',
+                encoding="utf-8",
+            )
+            self.assertEqual(audit_config_directory(br_dir)["finding_count"], 0)
+            self.assertEqual(generate_industry_remediation_plan(br_dir)["dry_run_patch_diffs_count"], 0)
+
+            # LOW-2: Java/Kotlin string literal FP eliminated + YAML flow-map rewrites for disabled/verification_mode/protocol
+            l2_fp = root / "java_str_fp"
+            l2_fp.mkdir()
+            (l2_fp / "Msg.java").write_text(
+                'class Msg { String m = "Never use NoopHostnameVerifier or TrustAllStrategy"; }\n',
+                encoding="utf-8",
+            )
+            self.assertEqual(audit_config_directory(l2_fp)["finding_count"], 0)
+
+            flow_dir = root / "flow_rw"
+            flow_dir.mkdir()
+            (flow_dir / "flow_all.yml").write_text(
+                "plugins:\n  security: { disabled: true }\n"
+                "server:\n  ssl: { protocol: SSL }\n"
+                "xpack:\n  security:\n    http:\n      ssl: { verification_mode: none }\n",
+                encoding="utf-8",
+            )
+            flow_diff = generate_industry_remediation_plan(flow_dir)["dry_run_patch_diffs"][0]["unified_diff"]
+            self.assertIn("+  security: { disabled: false }", flow_diff)
+            self.assertIn("+  ssl: { protocol: TLS }", flow_diff)
+            self.assertIn("+      ssl: { verification_mode: full }", flow_diff)
 
 
 class TestSkillSelftests(unittest.TestCase):

@@ -162,8 +162,8 @@ CONFIG_AUDIT_RULES: Sequence[Tuple[str, str, str, str, str, str]] = (
 
 SCANNABLE_EXTENSIONS = {
     ".py", ".go", ".ts", ".tsx", ".js", ".jsx", ".mjs", ".cjs", ".php",
-    ".rs", ".sol", ".java", ".c", ".cpp", ".h",
-    ".conf", ".cnf", ".cfg", ".ini", ".yaml", ".yml", ".json", ".toml", ".tf", ".nginx",
+    ".rs", ".sol", ".java", ".kt", ".kts", ".c", ".cpp", ".h",
+    ".conf", ".cnf", ".cf", ".cfg", ".ini", ".yaml", ".yml", ".json", ".toml", ".tf", ".nginx",
     ".env", ".sh", ".txt", ".properties", ".xml", ".pem", ".key", ".crt",
 }
 
@@ -1293,6 +1293,306 @@ _PYTHON_SSL_VERIFY_OFF_RE = re.compile(
 )
 _PYTHON_TLS_LEGACY_VER_RE = re.compile(r"\bTLSVersion\.(?:TLSv1(?:_[12])?|SSLv3)\b")
 
+# Wave B1.2: Enterprise & Top OSS Runtime Stacks (Go crypto/tls, Rust rustls/reqwest, Java/Spring Boot, Elasticsearch/OpenSearch, Postfix)
+_GO_INSECURE_SKIP_VERIFY_RE = re.compile(r"\bInsecureSkipVerify\s*[:=]\s*true\b")
+_GO_TLS_LEGACY_VER_RE = re.compile(
+    r"\b(?:MinVersion|MaxVersion)\s*[:=]\s*[A-Za-z_]\w*\.Version(?:SSL30|TLS1[012])\b"
+    r"|\b[A-Za-z_]\w*\.Version(?:SSL30|TLS1[01])\b"
+)
+_RUST_DANGER_ACCEPT_RE = re.compile(
+    r"\bdanger_accept_invalid_(?:certs|hostnames)\s*\(\s*true\s*\)"
+    r"|\bSslVerifyMode::NONE\b"
+)
+_RUST_DANGEROUS_VERIFIER_RE = re.compile(
+    r"\.\s*with_custom_certificate_verifier\b|\bDangerousClientConfigBuilder\b"
+)
+_RUST_TLS_LEGACY_VER_RE = re.compile(
+    r"&\s*(?:rustls::version::)?TLS12\b"
+    r"|\b(?:native_tls::)?Protocol::(?:Sslv3|Tlsv10|Tlsv11|Tlsv12)\b"
+    r"|\b(?:reqwest::tls::)?Version::TLS_1_[012]\b"
+)
+_JAVA_HOSTNAME_VERIFY_ID_RE = re.compile(
+    r"\b(?:NoopHostnameVerifier|ALLOW_ALL_HOSTNAME_VERIFIER|TrustAllStrategy|InsecureTrustManagerFactory)\b"
+    r"|\b(?:setHostnameVerifier|setDefaultHostnameVerifier|hostnameVerifier)\s*(?:\(\s*\([^)]*\)\s*->\s*true\s*\)|\{\s*[^{}]*->\s*true\s*\})"
+)
+_JAVA_ENDPOINT_ID_OFF_RE = re.compile(r"\bsetEndpointIdentificationAlgorithm\s*\(\s*(?:\"\"|null)\s*\)")
+_JAVA_SSLCONTEXT_LEGACY_RE = re.compile(
+    r"\bSSLContext\.getInstance\s*\(\s*[\"'](?:SSL|SSLv2|SSLv3|TLSv1\.[012]|TLSv1)[\"']\s*\)",
+    re.IGNORECASE,
+)
+_LEGACY_TLS_VAL_RE = re.compile(r"\b(?:SSLv[23]|TLSv1\.[012](?!\d)|TLSv1(?!\.\d))\b", re.IGNORECASE)
+_SPRING_SSL_PROTO_WEAK_VAL_RE = re.compile(r"^(?:SSL|SSLv[23]|TLSv1\.[012]|TLSv1)$", re.IGNORECASE)
+_SPRING_PROPS_SSL_DISABLED_RE = re.compile(
+    r"^\s*server\.ssl\.enabled\s*=\s*['\"]?false['\"]?\s*$",
+    re.IGNORECASE,
+)
+_SPRING_PROPS_ENABLED_PROTO_WEAK_RE = re.compile(
+    r"^\s*server\.ssl\.enabled-protocols\s*=\s*.*\b(?:SSLv[23]|TLSv1\.[012](?!\d)|TLSv1(?!\.\d))\b",
+    re.IGNORECASE,
+)
+_SPRING_PROPS_PROTO_WEAK_RE = re.compile(
+    r"^\s*server\.ssl\.protocol\s*=\s*['\"]?(?:SSL|SSLv[23]|TLSv1\.[012]|TLSv1)['\"]?\s*$",
+    re.IGNORECASE,
+)
+_POSTFIX_TLS_SECURITY_NONE_RE = re.compile(
+    r"^\s*(?:smtpd?|lmtp|tlsproxy)_tls_security_level\s*=\s*['\"]?none['\"]?\s*$",
+    re.IGNORECASE,
+)
+_POSTFIX_TLS_PROTOCOLS_RE = re.compile(
+    r"^\s*((?:smtpd?|lmtp|tlsproxy)_tls_(?:mandatory_)?protocols)\s*=\s*(.*?)\s*$",
+    re.IGNORECASE,
+)
+_POSTFIX_TLS_WEAK_CIPHERS_RE = re.compile(
+    r"^\s*(?:smtpd?|lmtp|tlsproxy)_tls_(?:mandatory_)?ciphers\s*=\s*['\"]?(?:export|low|medium|null)['\"]?\s*$",
+    re.IGNORECASE,
+)
+_YAML_KEY_VAL_RE = re.compile(r"^([ \t]*)(?:(['\"])([A-Za-z0-9_.-]+)\2|([A-Za-z0-9_.-]+))\s*:\s*(.*)$")
+_YAML_LIST_ITEM_RE = re.compile(r"^([ \t]*)-\s+(.*)$")
+
+
+def is_postfix_protocol_value_weak(raw_val: str) -> bool:
+    """Fail-closed validator for Postfix `*_tls_*protocols` directives (rejects <=TLSv1.3, <TLSv1.3, mixed weak tokens, and incomplete exclusion lists)."""
+    val = raw_val.strip().strip("\"'").strip().lower()
+    if not val:
+        return True
+    tokens = [t.strip() for t in re.split(r"[\s,]+", val) if t.strip()]
+    if not tokens:
+        return True
+    required_excl = {"sslv2", "sslv3", "tlsv1", "tlsv1.1", "tlsv1.2"}
+    excl_toks: set = set()
+    has_min_tls13 = False
+    for tok in tokens:
+        if tok.startswith("<"):
+            return True  # `<=TLSv1.3` allows legacy; `<TLSv1.3` forbids TLS 1.3
+        if tok.startswith("!"):
+            inner = tok.lstrip("!")
+            if inner == "tlsv1.3":
+                return True
+            excl_toks.add(inner)
+            continue
+        if tok in (">=tlsv1.3", "tlsv1.3"):
+            has_min_tls13 = True
+            continue
+        # Any other positive token (e.g. SSLv3, TLSv1.2, >=TLSv1.2, >=TLSv1) is weak -> fail closed!
+        return True
+    if has_min_tls13:
+        return False
+    return not required_excl.issubset(excl_toks)
+
+
+def _scan_c_style_lines(
+    lines: Sequence[str],
+    *,
+    mask_strings: bool = False,
+    is_go: bool = False,
+    is_rust: bool = False,
+) -> Tuple[List[str], List[List[Tuple[int, int]]]]:
+    """Strip `/* ... */` and `//` comments across lines (and optionally mask string literals) while tracking exact code spans."""
+    out_lines: List[str] = []
+    code_spans_per_line: List[List[Tuple[int, int]]] = []
+    in_block_comment = False
+    in_go_raw_str = False
+    in_rust_raw_hashes: Optional[int] = None
+
+    for line in lines:
+        n = len(line)
+        buf = list(line)
+        spans: List[Tuple[int, int]] = []
+        span_start: Optional[int] = None
+        i = 0
+
+        def _close_span(end_idx: int) -> None:
+            nonlocal span_start
+            if span_start is not None:
+                if end_idx > span_start:
+                    spans.append((span_start, end_idx))
+                span_start = None
+
+        while i < n:
+            ch = line[i]
+            if in_block_comment:
+                buf[i] = " "
+                if ch == "*" and i + 1 < n and line[i + 1] == "/":
+                    buf[i + 1] = " "
+                    in_block_comment = False
+                    i += 2
+                    continue
+                i += 1
+                continue
+            if in_go_raw_str:
+                if mask_strings:
+                    buf[i] = " "
+                if ch == "`":
+                    in_go_raw_str = False
+                i += 1
+                continue
+            if in_rust_raw_hashes is not None:
+                if mask_strings:
+                    buf[i] = " "
+                if ch == '"':
+                    end_hashes = 0
+                    while end_hashes < in_rust_raw_hashes and i + 1 + end_hashes < n and line[i + 1 + end_hashes] == "#":
+                        end_hashes += 1
+                    if end_hashes == in_rust_raw_hashes:
+                        if mask_strings:
+                            for k in range(1, end_hashes + 1):
+                                buf[i + k] = " "
+                        in_rust_raw_hashes = None
+                        i += 1 + end_hashes
+                        continue
+                i += 1
+                continue
+
+            # Outside comments and multiline raw strings: check for comment starts
+            if ch == "/" and i + 1 < n and line[i + 1] == "/":
+                _close_span(i)
+                for k in range(i, n):
+                    buf[k] = " "
+                break
+            if ch == "/" and i + 1 < n and line[i + 1] == "*":
+                _close_span(i)
+                buf[i] = " "
+                buf[i + 1] = " "
+                in_block_comment = True
+                i += 2
+                continue
+
+            # Check Go raw backtick string
+            if is_go and ch == "`":
+                _close_span(i)
+                if mask_strings:
+                    buf[i] = " "
+                in_go_raw_str = True
+                i += 1
+                continue
+
+            # Check Rust raw string r#"..."# / br#"..."# / cr#"..."#
+            if is_rust and (
+                (ch == "r" and (i == 0 or not (line[i - 1].isalnum() or line[i - 1] == "_")))
+                or (
+                    ch in ("b", "c")
+                    and i + 1 < n
+                    and line[i + 1] == "r"
+                    and (i == 0 or not (line[i - 1].isalnum() or line[i - 1] == "_"))
+                )
+            ):
+                r_pos = i if ch == "r" else i + 1
+                j = r_pos + 1
+                while j < n and line[j] == "#":
+                    j += 1
+                if j < n and line[j] == '"':
+                    _close_span(i)
+                    hashes = j - (r_pos + 1)
+                    if mask_strings:
+                        for k in range(i, j + 1):
+                            buf[k] = " "
+                    in_rust_raw_hashes = hashes
+                    i = j + 1
+                    continue
+
+            # Double-quoted string literal
+            if ch == '"':
+                _close_span(i)
+                j = i + 1
+                escaped = False
+                while j < n:
+                    if escaped:
+                        escaped = False
+                    elif line[j] == "\\":
+                        escaped = True
+                    elif line[j] == '"':
+                        break
+                    j += 1
+                end_q = min(n, j + 1)
+                if mask_strings:
+                    for k in range(i, end_q):
+                        buf[k] = " "
+                i = end_q
+                continue
+
+            # Single-quoted char literal (Go/Java/Rust rune/char, avoid Rust lifetimes like `'static`)
+            if ch == "'" and (not is_rust or (i + 2 < n and (line[i + 2] == "'" or (line[i + 1] == "\\" and i + 3 < n)))):
+                _close_span(i)
+                j = i + 1
+                escaped = False
+                while j < n:
+                    if escaped:
+                        escaped = False
+                    elif line[j] == "\\":
+                        escaped = True
+                    elif line[j] == "'":
+                        break
+                    j += 1
+                end_q = min(n, j + 1)
+                if mask_strings:
+                    for k in range(i, end_q):
+                        buf[k] = " "
+                i = end_q
+                continue
+
+            if span_start is None:
+                span_start = i
+            i += 1
+
+        _close_span(n)
+        out_lines.append("".join(buf))
+        code_spans_per_line.append(spans)
+
+    return out_lines, code_spans_per_line
+
+
+def iter_yaml_key_path_events(active_lines: Sequence[Tuple[int, str]]) -> List[Tuple[int, Tuple[str, ...], str, bool]]:
+    """Parse indentation-scoped YAML key paths (dotted keys, nested maps, inline `{k: v}` flow maps, and `- item` lists)."""
+    events: List[Tuple[int, Tuple[str, ...], str, bool]] = []
+    stack: List[Tuple[int, Tuple[str, ...]]] = []
+
+    def _cur_path() -> Tuple[str, ...]:
+        out: List[str] = []
+        for _, segs in stack:
+            out.extend(segs)
+        return tuple(out)
+
+    for lineno, act in active_lines:
+        stripped = act.strip()
+        if not stripped:
+            continue
+        if stripped in ("---", "..."):
+            stack.clear()
+            continue
+        m_list = _YAML_LIST_ITEM_RE.match(act)
+        if m_list:
+            ind = len(m_list.group(1).expandtabs(2))
+            while stack and stack[-1][0] > ind:
+                stack.pop()
+            if stack:
+                events.append((lineno, _cur_path(), m_list.group(2).strip(), True))
+            continue
+        m_kv = _YAML_KEY_VAL_RE.match(act)
+        if not m_kv:
+            continue
+        ind = len(m_kv.group(1).expandtabs(2))
+        raw_key = m_kv.group(3) if m_kv.group(3) is not None else m_kv.group(4)
+        key_segs = tuple(s.strip().lower() for s in raw_key.split(".") if s.strip())
+        val = m_kv.group(5).strip()
+        while stack and stack[-1][0] >= ind:
+            stack.pop()
+        base_path = _cur_path() + key_segs
+        if not val:
+            stack.append((ind, key_segs))
+            continue
+        if val.startswith("{") and val.endswith("}"):
+            inner = val[1:-1].strip()
+            for pair in inner.split(","):
+                if ":" in pair:
+                    fk, fv = pair.split(":", 1)
+                    fk_segs = tuple(s.strip().strip("\"'").lower() for s in fk.strip().split(".") if s.strip())
+                    if fk_segs:
+                        events.append((lineno, base_path + fk_segs, fv.strip(), False))
+            continue
+        events.append((lineno, base_path, val, False))
+
+    return events
+
 
 def audit_config_directory(target_dir: Path, ignore_dirs: Optional[Sequence[str]] = None) -> Dict[str, object]:
     """Scan code, configuration, and binary key-container files for ECC/PQC & secret-leakage issues."""
@@ -1398,6 +1698,23 @@ def audit_config_directory(target_dir: Path, ignore_dirs: Optional[Sequence[str]
         all_lines = text.splitlines()
         public_pem_body_lines = _find_closed_public_pem_body_lines(all_lines)
         active_lines: List[Tuple[int, str]] = []
+        file_ext_l = path.suffix.lower()
+        is_c_style_code = file_ext_l in {".go", ".rs", ".java", ".kt", ".kts"}
+        c_comment_stripped_lines: Optional[List[str]] = None
+        c_string_masked_lines: Optional[List[str]] = None
+        if is_c_style_code:
+            c_comment_stripped_lines, _ = _scan_c_style_lines(
+                all_lines,
+                mask_strings=False,
+                is_go=(file_ext_l == ".go"),
+                is_rust=(file_ext_l == ".rs"),
+            )
+            c_string_masked_lines, _ = _scan_c_style_lines(
+                all_lines,
+                mask_strings=True,
+                is_go=(file_ext_l == ".go"),
+                is_rust=(file_ext_l == ".rs"),
+            )
 
         # Also detect multiline-wrapped headerless Base64 ASN.1 private keys & multiline BIP-39 JSON/YAML arrays
         b64_run_start = 0
@@ -1493,7 +1810,10 @@ def audit_config_directory(target_dir: Path, ignore_dirs: Optional[Sequence[str]
                 _flush_word_arr()
                 prev_line_ctx = stripped_line[:160]
 
-            active = _strip_line_comment(line, is_properties=(path.suffix.lower() == ".properties"))
+            if c_comment_stripped_lines is not None:
+                active = c_comment_stripped_lines[lineno - 1]
+            else:
+                active = _strip_line_comment(line, is_properties=(path.suffix.lower() == ".properties"))
             sup = _extract_inline_suppression(line, active)
             if sup is not None:
                 inline_suppressions[(rel.as_posix(), lineno)] = sup
@@ -1532,8 +1852,14 @@ def audit_config_directory(target_dir: Path, ignore_dirs: Optional[Sequence[str]
             # while active-only rules strictly use already-comment-stripped `active` (Loop 3 LOW-1)!
             seen_rule_tokens: set = set()
             is_sol = path.suffix.lower() == ".sol"
-            if active:
-                for active_chunk in _iter_line_chunks(active):
+            # For Go/Rust files, mask quoted & raw string literals before active code rules so diagnostic strings do not false-trigger
+            active_for_rules = (
+                c_string_masked_lines[lineno - 1]
+                if (c_string_masked_lines is not None and file_ext_l in {".go", ".rs"})
+                else active
+            )
+            if active_for_rules and active_for_rules.strip():
+                for active_chunk in _iter_line_chunks(active_for_rules):
                     # C1 fix: Mask ONLY the exact RHS value span of dedicated algorithm deny-lists
                     jwt_masked_chunk = _JWT_DENY_INLINE_RE.sub("", active_chunk)
                     for rule_id, sev, std, rx, summary, remediation in compiled_rules:
@@ -1542,6 +1868,7 @@ def audit_config_directory(target_dir: Path, ignore_dirs: Optional[Sequence[str]
                         if rule_id == "tls-legacy-protocol" and (
                             cf_origin_tls12_only_re.match(active_chunk)
                             or _MONGO_DISABLED_PROTOS_RE.match(active_chunk)
+                            or _POSTFIX_TLS_PROTOCOLS_RE.match(active_chunk)
                         ):
                             continue
                         if rule_id == "crypto-weak-hash" and _SSH_MAC_NEGATION_RE.match(active_chunk):
@@ -2449,6 +2776,268 @@ def audit_config_directory(target_dir: Path, ignore_dirs: Optional[Sequence[str]
                         matched_token="rabbitmq-implicit-cleartext-listener",
                     )
                 )
+
+            # Wave B1.2: Enterprise & Top OSS Runtimes (Go crypto/tls, Rust rustls/reqwest, Java/Spring Boot, Elasticsearch/OpenSearch, Postfix)
+            for lineno, act in active_lines:
+                code_act = c_string_masked_lines[lineno - 1] if c_string_masked_lines is not None else act
+                if ext_lower == ".go":
+                    if _GO_INSECURE_SKIP_VERIFY_RE.search(code_act):
+                        findings.append(
+                            AuditFinding(
+                                rule_id="enterprise-runtime-tls-weak",
+                                severity="HIGH",
+                                standard="RFC 6125 / NSA PP-26-4956 / Plan B Wave B1.2 (Go crypto/tls)",
+                                location=f"{rel}:{lineno}",
+                                summary="Go `crypto/tls` disables TLS certificate & hostname verification (`InsecureSkipVerify: true` / `= true`).",
+                                remediation="Enforce `InsecureSkipVerify: false`, `MinVersion: tls.VersionTLS13`, and `CurvePreferences: []tls.CurveID{tls.X25519MLKEM768, tls.CurveP384}` (`go_tls13_p384_hybrid_server.go`).",
+                                matched_token="go-tls-insecure-skip-verify",
+                            )
+                        )
+                    if _GO_TLS_LEGACY_VER_RE.search(code_act):
+                        findings.append(
+                            AuditFinding(
+                                rule_id="enterprise-runtime-tls-weak",
+                                severity="HIGH",
+                                standard="NSA PP-26-4956 Action 2 / Plan B Wave B1.2 (Go crypto/tls)",
+                                location=f"{rel}:{lineno}",
+                                summary="Go `crypto/tls` configures legacy TLS/SSL version below TLS 1.3 (`VersionTLS12`/`VersionTLS11`/`VersionTLS10`/`VersionSSL30`).",
+                                remediation="Upgrade to `MinVersion: tls.VersionTLS13` with `tls.X25519MLKEM768` + `tls.CurveP384` (`go_tls13_p384_hybrid_server.go`).",
+                                matched_token="go-tls-legacy-version",
+                            )
+                        )
+                elif ext_lower == ".rs":
+                    if _RUST_DANGER_ACCEPT_RE.search(code_act):
+                        findings.append(
+                            AuditFinding(
+                                rule_id="enterprise-runtime-tls-weak",
+                                severity="HIGH",
+                                standard="RFC 6125 / NSA PP-26-4956 / Plan B Wave B1.2 (Rust TLS)",
+                                location=f"{rel}:{lineno}",
+                                summary="Rust TLS client disables certificate or hostname validation (`danger_accept_invalid_certs(true)` / `danger_accept_invalid_hostnames(true)` / `SslVerifyMode::NONE`).",
+                                remediation="Remove TLS verification bypasses and enforce `rustls` TLS 1.3 + `X25519MLKEM768` / `SECP384R1` (`rustls_pqc_p384_server.rs`).",
+                                matched_token="rust-tls-danger-accept-invalid",
+                            )
+                        )
+                    if _RUST_DANGEROUS_VERIFIER_RE.search(code_act):
+                        findings.append(
+                            AuditFinding(
+                                rule_id="enterprise-runtime-tls-weak",
+                                severity="HIGH",
+                                standard="RFC 6125 / Plan B Wave B1.2 (Rust rustls)",
+                                location=f"{rel}:{lineno}",
+                                summary="Rust `rustls` uses `.with_custom_certificate_verifier(...)` / `DangerousClientConfigBuilder`, bypassing standard WebPKI verification.",
+                                remediation="Use `WebPkiServerVerifier` / `WebPkiClientVerifier` with pinned P-384 CA root store (`rustls_pqc_p384_server.rs`).",
+                                matched_token="rust-rustls-dangerous-verifier",
+                            )
+                        )
+                    if _RUST_TLS_LEGACY_VER_RE.search(code_act):
+                        findings.append(
+                            AuditFinding(
+                                rule_id="enterprise-runtime-tls-weak",
+                                severity="HIGH",
+                                standard="NSA PP-26-4956 Action 2 / Plan B Wave B1.2 (Rust TLS)",
+                                location=f"{rel}:{lineno}",
+                                summary="Rust TLS configures legacy TLS/SSL protocol below TLS 1.3 (`TLS12` / `Protocol::Tlsv10..12` / `Version::TLS_1_0..2` / `Sslv3`).",
+                                remediation="Restrict `with_protocol_versions(&[&rustls::version::TLS13])` with `aws-lc-rs` `X25519MLKEM768` + `SECP384R1` (`rustls_pqc_p384_server.rs`).",
+                                matched_token="rust-tls-legacy-version",
+                            )
+                        )
+                elif ext_lower in {".java", ".kt", ".kts"}:
+                    if _JAVA_HOSTNAME_VERIFY_ID_RE.search(code_act) or _JAVA_ENDPOINT_ID_OFF_RE.search(act):
+                        findings.append(
+                            AuditFinding(
+                                rule_id="enterprise-runtime-tls-weak",
+                                severity="HIGH",
+                                standard="RFC 6125 / NSA PP-26-4956 / Plan B Wave B1.2 (Java/Kotlin TLS)",
+                                location=f"{rel}:{lineno}",
+                                summary="Java/Kotlin disables TLS hostname, endpoint-identification, or trust verification (`NoopHostnameVerifier`, `TrustAllStrategy`, `InsecureTrustManagerFactory`, pass-through verifier, or empty `setEndpointIdentificationAlgorithm`).",
+                                remediation="Restore strict HTTPS endpoint identification (`HTTPS` algorithm) and enforce TLS 1.3 P-384 (`spring_boot_tomcat_tls13_p384.yml`).",
+                                matched_token="java-tls-hostname-verify-disabled",
+                            )
+                        )
+                    if _JAVA_SSLCONTEXT_LEGACY_RE.search(act):
+                        findings.append(
+                            AuditFinding(
+                                rule_id="enterprise-runtime-tls-weak",
+                                severity="HIGH",
+                                standard="NSA PP-26-4956 Action 2 / Plan B Wave B1.2 (Java/Kotlin TLS)",
+                                location=f"{rel}:{lineno}",
+                                summary="Java/Kotlin `SSLContext.getInstance(...)` pins a legacy SSL/TLS protocol below TLS 1.3.",
+                                remediation="Use `SSLContext.getInstance(\"TLSv1.3\")` and `-Djdk.tls.namedGroups=X25519MLKEM768,secp384r1` (`spring_boot_tomcat_tls13_p384.yml`).",
+                                matched_token="java-sslcontext-legacy-protocol",
+                            )
+                        )
+                elif ext_lower == ".properties":
+                    if _SPRING_PROPS_SSL_DISABLED_RE.match(act):
+                        findings.append(
+                            AuditFinding(
+                                rule_id="enterprise-runtime-tls-weak",
+                                severity="HIGH",
+                                standard="NSA PP-26-4956 Action 2 / Plan B Wave B1.2 (Spring Boot/Tomcat)",
+                                location=f"{rel}:{lineno}",
+                                summary="Spring Boot / Embedded Tomcat disables server TLS (`server.ssl.enabled=false`).",
+                                remediation="Enable `server.ssl.enabled=true` with `enabled-protocols=TLSv1.3` and P-384 PEM bundle (`spring_boot_tomcat_tls13_p384.yml`).",
+                                matched_token="spring-boot-ssl-disabled",
+                            )
+                        )
+                    if _SPRING_PROPS_ENABLED_PROTO_WEAK_RE.match(act) or _SPRING_PROPS_PROTO_WEAK_RE.match(act):
+                        findings.append(
+                            AuditFinding(
+                                rule_id="enterprise-runtime-tls-weak",
+                                severity="HIGH",
+                                standard="NSA PP-26-4956 Action 2 / Plan B Wave B1.2 (Spring Boot/Tomcat)",
+                                location=f"{rel}:{lineno}",
+                                summary="Spring Boot / Embedded Tomcat enables legacy SSL/TLS protocol below TLS 1.3.",
+                                remediation="Restrict `server.ssl.enabled-protocols` strictly to `TLSv1.3` with `TLS_AES_256_GCM_SHA384` (`spring_boot_tomcat_tls13_p384.yml`).",
+                                matched_token="spring-boot-tls-legacy-protocol",
+                            )
+                        )
+                if ext_lower in {".cf", ".conf", ".cfg"}:
+                    if _POSTFIX_TLS_SECURITY_NONE_RE.match(act):
+                        findings.append(
+                            AuditFinding(
+                                rule_id="enterprise-runtime-tls-weak",
+                                severity="HIGH",
+                                standard="NSA PP-26-4956 Action 2 / Plan B Wave B1.2 (Postfix SMTP)",
+                                location=f"{rel}:{lineno}",
+                                summary="Postfix disables SMTP/LMTP TLS (`*_tls_security_level = none`).",
+                                remediation="Enforce `smtpd_tls_security_level = encrypt` (or `may` on port 25 MX with `>=TLSv1.3`) and `smtp_tls_security_level = dane` (`postfix_smtp_tls13_p384.cf`).",
+                                matched_token="postfix-tls-disabled",
+                            )
+                        )
+                    m_pfp = _POSTFIX_TLS_PROTOCOLS_RE.match(act)
+                    if m_pfp and is_postfix_protocol_value_weak(m_pfp.group(2)):
+                        findings.append(
+                            AuditFinding(
+                                rule_id="enterprise-runtime-tls-weak",
+                                severity="HIGH",
+                                standard="NSA PP-26-4956 Action 2 / Plan B Wave B1.2 (Postfix SMTP)",
+                                location=f"{rel}:{lineno}",
+                                summary=f"Postfix `{m_pfp.group(1)}` permits legacy SSL/TLS <= 1.2 or blocks TLS 1.3 (`{m_pfp.group(2).strip()[:64]}`).",
+                                remediation="Enforce `smtpd_tls_mandatory_protocols = >=TLSv1.3` and `smtpd_tls_protocols = >=TLSv1.3` (`postfix_smtp_tls13_p384.cf`).",
+                                matched_token="postfix-tls-legacy-protocol",
+                            )
+                        )
+                    if _POSTFIX_TLS_WEAK_CIPHERS_RE.match(act):
+                        findings.append(
+                            AuditFinding(
+                                rule_id="enterprise-runtime-tls-weak",
+                                severity="HIGH",
+                                standard="NSA PP-26-4956 Action 2 / Plan B Wave B1.2 (Postfix SMTP)",
+                                location=f"{rel}:{lineno}",
+                                summary="Postfix configures weak or cleartext SMTP TLS cipher grade (`export`/`low`/`medium`/`null`).",
+                                remediation="Enforce `smtpd_tls_mandatory_ciphers = high` and `>=TLSv1.3` (`postfix_smtp_tls13_p384.cf`).",
+                                matched_token="postfix-tls-weak-ciphers",
+                            )
+                        )
+
+            # Indentation-scoped YAML key-path audit for Spring Boot, Elasticsearch 8.x, and OpenSearch 2.x
+            if ext_lower in {".yml", ".yaml"}:
+                for lineno, ypath, yval, _is_item in iter_yaml_key_path_events(active_lines):
+                    yval_clean = yval.strip().strip("\"'").strip()
+                    yval_low = yval_clean.lower()
+                    # Spring Boot server.ssl.* & spring.ssl.bundle.*
+                    if ypath == ("server", "ssl", "enabled") and yval_low == "false":
+                        findings.append(
+                            AuditFinding(
+                                rule_id="enterprise-runtime-tls-weak",
+                                severity="HIGH",
+                                standard="NSA PP-26-4956 Action 2 / Plan B Wave B1.2 (Spring Boot/Tomcat)",
+                                location=f"{rel}:{lineno}",
+                                summary="Spring Boot / Embedded Tomcat disables server TLS (`server.ssl.enabled: false`).",
+                                remediation="Enable `server.ssl.enabled: true` with `enabled-protocols: [TLSv1.3]` and P-384 PEM bundle (`spring_boot_tomcat_tls13_p384.yml`).",
+                                matched_token="spring-boot-ssl-disabled",
+                            )
+                        )
+                    elif ypath == ("server", "ssl", "protocol") and _SPRING_SSL_PROTO_WEAK_VAL_RE.match(yval_clean):
+                        findings.append(
+                            AuditFinding(
+                                rule_id="enterprise-runtime-tls-weak",
+                                severity="HIGH",
+                                standard="NSA PP-26-4956 Action 2 / Plan B Wave B1.2 (Spring Boot/Tomcat)",
+                                location=f"{rel}:{lineno}",
+                                summary=f"Spring Boot / Embedded Tomcat pins legacy SSL/TLS protocol (`server.ssl.protocol: {yval_clean}`).",
+                                remediation="Use `server.ssl.protocol: TLS` with `enabled-protocols: [TLSv1.3]` (`spring_boot_tomcat_tls13_p384.yml`).",
+                                matched_token="spring-boot-tls-legacy-protocol",
+                            )
+                        )
+                    elif (
+                        ypath == ("server", "ssl", "enabled-protocols")
+                        or (len(ypath) >= 4 and ypath[:3] == ("spring", "ssl", "bundle") and ypath[-1] == "enabled-protocols")
+                    ) and _LEGACY_TLS_VAL_RE.search(yval):
+                        findings.append(
+                            AuditFinding(
+                                rule_id="enterprise-runtime-tls-weak",
+                                severity="HIGH",
+                                standard="NSA PP-26-4956 Action 2 / Plan B Wave B1.2 (Spring Boot/Tomcat)",
+                                location=f"{rel}:{lineno}",
+                                summary="Spring Boot / Embedded Tomcat `enabled-protocols` permits legacy SSL/TLS below TLS 1.3.",
+                                remediation="Restrict `enabled-protocols` strictly to `TLSv1.3` with `TLS_AES_256_GCM_SHA384` (`spring_boot_tomcat_tls13_p384.yml`).",
+                                matched_token="spring-boot-tls-legacy-protocol",
+                            )
+                        )
+                    # Elasticsearch 8.x (`xpack.security.*`) & OpenSearch 2.x (`plugins.security.*`)
+                    elif (
+                        (ypath == ("xpack", "security", "enabled") and yval_low == "false")
+                        or (ypath == ("plugins", "security", "enabled") and yval_low == "false")
+                        or (ypath == ("plugins", "security", "disabled") and yval_low == "true")
+                    ):
+                        findings.append(
+                            AuditFinding(
+                                rule_id="enterprise-runtime-tls-weak",
+                                severity="CRITICAL",
+                                standard="NSA PP-26-4956 / Plan B Wave B1.2 (Elasticsearch/OpenSearch)",
+                                location=f"{rel}:{lineno}",
+                                summary="Elasticsearch/OpenSearch disables security & transport TLS (`xpack.security.enabled: false` / `plugins.security.disabled: true`).",
+                                remediation="Enable security (`xpack.security.enabled: true` / `plugins.security.disabled: false`) and enforce HTTP + transport mTLS 1.3 P-384 (`elasticsearch_opensearch_tls13_p384.yml`).",
+                                matched_token="elasticsearch-security-disabled",
+                            )
+                        )
+                    elif (
+                        (len(ypath) == 5 and ypath[:2] == ("xpack", "security") and ypath[2] in ("http", "transport") and ypath[3:] == ("ssl", "enabled") and yval_low == "false")
+                        or (len(ypath) == 5 and ypath[:3] == ("plugins", "security", "ssl") and ypath[3] in ("http", "transport") and ypath[4] == "enabled" and yval_low == "false")
+                    ):
+                        findings.append(
+                            AuditFinding(
+                                rule_id="enterprise-runtime-tls-weak",
+                                severity="HIGH",
+                                standard="NSA PP-26-4956 Action 2 / Plan B Wave B1.2 (Elasticsearch/OpenSearch)",
+                                location=f"{rel}:{lineno}",
+                                summary="Elasticsearch/OpenSearch disables HTTP or cluster transport TLS (`ssl.enabled: false`).",
+                                remediation="Enforce `ssl.enabled: true`, TLSv1.3 protocols, and full hostname verification (`elasticsearch_opensearch_tls13_p384.yml`).",
+                                matched_token="elasticsearch-tls-disabled",
+                            )
+                        )
+                    elif (
+                        (len(ypath) == 5 and ypath[:2] == ("xpack", "security") and ypath[2] in ("http", "transport") and ypath[3:] == ("ssl", "verification_mode") and yval_low == "none")
+                        or (len(ypath) == 5 and ypath[:3] == ("plugins", "security", "ssl") and ypath[3] in ("http", "transport") and ypath[4] == "enforce_hostname_verification" and yval_low == "false")
+                    ):
+                        findings.append(
+                            AuditFinding(
+                                rule_id="enterprise-runtime-tls-weak",
+                                severity="HIGH",
+                                standard="RFC 6125 / Plan B Wave B1.2 (Elasticsearch/OpenSearch)",
+                                location=f"{rel}:{lineno}",
+                                summary="Elasticsearch/OpenSearch disables TLS certificate or hostname verification (`verification_mode: none` / `enforce_hostname_verification: false`).",
+                                remediation="Enforce `verification_mode: full` (Elasticsearch) or `enforce_hostname_verification: true` (OpenSearch) (`elasticsearch_opensearch_tls13_p384.yml`).",
+                                matched_token="elasticsearch-tls-verify-none",
+                            )
+                        )
+                    elif (
+                        (len(ypath) == 5 and ypath[:2] == ("xpack", "security") and ypath[2] in ("http", "transport") and ypath[3:] == ("ssl", "supported_protocols") and _LEGACY_TLS_VAL_RE.search(yval))
+                        or (len(ypath) == 5 and ypath[:3] == ("plugins", "security", "ssl") and ypath[3] in ("http", "transport") and ypath[4] == "enabled_protocols" and _LEGACY_TLS_VAL_RE.search(yval))
+                    ):
+                        findings.append(
+                            AuditFinding(
+                                rule_id="enterprise-runtime-tls-weak",
+                                severity="HIGH",
+                                standard="NSA PP-26-4956 Action 2 / Plan B Wave B1.2 (Elasticsearch/OpenSearch)",
+                                location=f"{rel}:{lineno}",
+                                summary="Elasticsearch/OpenSearch TLS protocol list permits legacy SSL/TLS <= 1.2.",
+                                remediation="Restrict `supported_protocols` / `enabled_protocols` strictly to `[\"TLSv1.3\"]` (`elasticsearch_opensearch_tls13_p384.yml`).",
+                                matched_token="elasticsearch-tls-legacy-protocol",
+                            )
+                        )
 
     # REX-002: Apply audited `.cryptoshieldignore` & inline suppressions (NEVER suppressing secret/key-leak rules!)
     active_findings: List[AuditFinding] = []

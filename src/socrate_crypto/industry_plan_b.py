@@ -32,7 +32,13 @@ from .standard_matcher import (
     match_worst_case_standards,
     risk_precedence_key,
 )
-from .tls_pki_auditor import audit_config_directory, audit_pem_chain
+from .tls_pki_auditor import (
+    _scan_c_style_lines,
+    audit_config_directory,
+    audit_pem_chain,
+    is_postfix_protocol_value_weak,
+    iter_yaml_key_path_events,
+)
 
 # ---------------------------------------------------------------------------
 # Workstream B1 [P0]: General Industry WebPKI / Reverse-Proxy / K8s Templates
@@ -701,6 +707,289 @@ def ssl_context(conf, default_ssl_context_factory):
         ctx.set_ecdh_curve("secp384r1")
     return ctx
 '''
+
+SPRING_BOOT_TOMCAT_TLS13_P384_YML = """# Plan B [P0.1 / Wave B1.2] — Java 21/24+ Spring Boot 3.3+ / Embedded Tomcat 10.1+ TLS 1.3 + P-384 + RFC 10024 Hybrid
+# Launch JVM with PQ/T hybrid key-exchange groups (JDK 24+ JEP 496 supports X25519MLKEM768 natively; JDK 21 uses secp384r1):
+#   JAVA_TOOL_OPTIONS="-Djdk.tls.namedGroups=X25519MLKEM768,secp384r1 -Djdk.tls.ephemeralDHKeySize=3072 -Djdk.tls.server.enableSessionTicketExtension=false"
+# Uses Spring Boot 3.2+/3.3+ native PEM SSL Bundles (zero hardcoded keystore passwords; mount secrets read-only via KMS/Vault).
+# Note: When `server.ssl.bundle` is set, Embedded Tomcat reads `enabled-protocols` and `ciphers` directly from the bundle `options`.
+
+spring:
+  ssl:
+    bundle:
+      pem:
+        p384-server:
+          reload-on-update: true
+          keystore:
+            certificate: ${TLS_CERT_PEM:/etc/app/tls/server-p384.crt}
+            private-key: ${TLS_KEY_PEM:/etc/app/tls/server-p384.key}
+          truststore:
+            certificate: ${TLS_CA_PEM:/etc/app/tls/ca-p384.crt}
+          options:
+            enabled-protocols:
+              - TLSv1.3
+            ciphers:
+              - TLS_AES_256_GCM_SHA384
+
+server:
+  port: ${SERVER_PORT:8443}
+  ssl:
+    enabled: true
+    bundle: p384-server
+    client-auth: ${SERVER_SSL_CLIENT_AUTH:need}
+  http2:
+    enabled: true
+"""
+
+GO_TLS13_P384_HYBRID_SERVER_GO = r"""// Plan B [P0.1 / Wave B1.2] — Go 1.24+ Standard Library `crypto/tls` TLS 1.3 + X25519MLKEM768 + P-384 Server & Client
+// Enforces TLS 1.3 only, disables TLS session tickets, prefers Go 1.24+ native RFC 10024 X25519MLKEM768 with
+// NIST P-384 (secp384r1) fallback, and fails closed on invalid mTLS configuration.
+// Note: Go's `crypto/tls` intentionally ignores `CipherSuites` for TLS 1.3 and manages AEAD preference internally.
+package tls13hardened
+
+import (
+	"crypto/tls"
+	"crypto/x509"
+	"fmt"
+	"net/http"
+	"os"
+	"strings"
+	"time"
+)
+
+// ResolveClientAuthMode parses TLS_MTLS_MODE fail-closed (only "required" or "none").
+func ResolveClientAuthMode() (tls.ClientAuthType, error) {
+	mode := strings.ToLower(strings.TrimSpace(os.Getenv("TLS_MTLS_MODE")))
+	switch mode {
+	case "", "required":
+		return tls.RequireAndVerifyClientCert, nil
+	case "none":
+		return tls.NoClientCert, nil
+	default:
+		return tls.RequireAndVerifyClientCert, fmt.Errorf("invalid TLS_MTLS_MODE %q (allowed: required, none)", mode)
+	}
+}
+
+// NewHardenedServerTLSConfig returns a TLS 1.3-only server config preferring X25519MLKEM768 then P-384.
+func NewHardenedServerTLSConfig(certFile, keyFile, caFile string) (*tls.Config, error) {
+	cert, err := tls.LoadX509KeyPair(certFile, keyFile)
+	if err != nil {
+		return nil, fmt.Errorf("load server P-384 keypair: %w", err)
+	}
+	clientAuth, err := ResolveClientAuthMode()
+	if err != nil {
+		return nil, err
+	}
+	var clientCAs *x509.CertPool
+	if clientAuth == tls.RequireAndVerifyClientCert {
+		pemBytes, err := os.ReadFile(caFile)
+		if err != nil {
+			return nil, fmt.Errorf("read client CA bundle %s: %w", caFile, err)
+		}
+		pool := x509.NewCertPool()
+		if !pool.AppendCertsFromPEM(pemBytes) {
+			return nil, fmt.Errorf("no valid CA certificates parsed from %s", caFile)
+		}
+		clientCAs = pool
+	}
+	return &tls.Config{
+		MinVersion:             tls.VersionTLS13,
+		MaxVersion:             tls.VersionTLS13,
+		Certificates:           []tls.Certificate{cert},
+		ClientAuth:             clientAuth,
+		ClientCAs:              clientCAs,
+		SessionTicketsDisabled: true,
+		CurvePreferences: []tls.CurveID{
+			tls.X25519MLKEM768,
+			tls.CurveP384,
+		},
+	}, nil
+}
+
+// NewHardenedClientTLSConfig returns a fail-closed TLS 1.3 client config (InsecureSkipVerify strictly false).
+func NewHardenedClientTLSConfig(rootCAFile, serverName string) (*tls.Config, error) {
+	pemBytes, err := os.ReadFile(rootCAFile)
+	if err != nil {
+		return nil, fmt.Errorf("read root CA bundle %s: %w", rootCAFile, err)
+	}
+	roots := x509.NewCertPool()
+	if !roots.AppendCertsFromPEM(pemBytes) {
+		return nil, fmt.Errorf("no valid root CA certificates in %s", rootCAFile)
+	}
+	return &tls.Config{
+		MinVersion:             tls.VersionTLS13,
+		MaxVersion:             tls.VersionTLS13,
+		RootCAs:                roots,
+		ServerName:             serverName,
+		InsecureSkipVerify:     false,
+		SessionTicketsDisabled: true,
+		CurvePreferences: []tls.CurveID{
+			tls.X25519MLKEM768,
+			tls.CurveP384,
+		},
+	}, nil
+}
+
+// NewHardenedHTTPServer wraps a handler with strict Slowloris/header timeouts and TLS 1.3 P-384/PQ hybrid config.
+func NewHardenedHTTPServer(addr string, handler http.Handler, tlsCfg *tls.Config) *http.Server {
+	return &http.Server{
+		Addr:              addr,
+		Handler:           handler,
+		TLSConfig:         tlsCfg,
+		ReadHeaderTimeout: 5 * time.Second,
+		ReadTimeout:       15 * time.Second,
+		WriteTimeout:      30 * time.Second,
+		IdleTimeout:       60 * time.Second,
+	}
+}
+"""
+
+RUSTLS_PQC_P384_SERVER_RS = r"""// Plan B [P0.1 / Wave B1.2] — Rust `rustls` 0.23+ (`aws-lc-rs`) TLS 1.3 + X25519MLKEM768 + P-384 Server Builder
+// Cargo.toml prerequisite:
+//   rustls = { version = "0.23", default-features = false, features = ["aws_lc_rs", "std"] }
+//   rustls-pemfile = "2"
+// Enforces TLS 1.3 ONLY, restricts cipher suites strictly to TLS13_AES_256_GCM_SHA384, restricts key-exchange
+// groups strictly to [X25519MLKEM768, SECP384R1], disables TLS session storage & TLS 1.3 tickets, and enforces WebPKI mTLS.
+
+use std::fs::File;
+use std::io::BufReader;
+use std::path::Path;
+use std::sync::Arc;
+
+use rustls::crypto::aws_lc_rs::{self, cipher_suite, kx_group};
+use rustls::crypto::CryptoProvider;
+use rustls::pki_types::{CertificateDer, PrivateKeyDer};
+use rustls::server::{NoServerSessionStorage, WebPkiClientVerifier};
+use rustls::{RootCertStore, ServerConfig};
+
+/// Build a fail-closed `aws-lc-rs` CryptoProvider restricted to AES-256-GCM-SHA384 + X25519MLKEM768 / SECP384R1.
+pub fn hardened_pq_p384_provider() -> CryptoProvider {
+    let mut provider = aws_lc_rs::default_provider();
+    provider.cipher_suites = vec![cipher_suite::TLS13_AES_256_GCM_SHA384];
+    provider.kx_groups = vec![kx_group::X25519MLKEM768, kx_group::SECP384R1];
+    provider
+}
+
+fn load_certs(path: &Path) -> Result<Vec<CertificateDer<'static>>, Box<dyn std::error::Error>> {
+    let mut reader = BufReader::new(File::open(path)?);
+    let certs = rustls_pemfile::certs(&mut reader).collect::<Result<Vec<_>, _>>()?;
+    if certs.is_empty() {
+        return Err(format!("no PEM certificates found in {}", path.display()).into());
+    }
+    Ok(certs)
+}
+
+fn load_private_key(path: &Path) -> Result<PrivateKeyDer<'static>, Box<dyn std::error::Error>> {
+    let mut reader = BufReader::new(File::open(path)?);
+    let key = rustls_pemfile::private_key(&mut reader)?
+        .ok_or_else(|| format!("no PEM private key found in {}", path.display()))?;
+    Ok(key)
+}
+
+/// Build a TLS 1.3-only `rustls::ServerConfig` with mandatory P-384 client-certificate verification (mTLS).
+pub fn build_hardened_server_config(
+    cert_path: &Path,
+    key_path: &Path,
+    client_ca_path: &Path,
+) -> Result<Arc<ServerConfig>, Box<dyn std::error::Error>> {
+    let certs = load_certs(cert_path)?;
+    let key = load_private_key(key_path)?;
+
+    let mut roots = RootCertStore::empty();
+    for ca in load_certs(client_ca_path)? {
+        roots.add(ca)?;
+    }
+    let client_verifier = WebPkiClientVerifier::builder(Arc::new(roots)).build()?;
+
+    let mut cfg = ServerConfig::builder_with_provider(Arc::new(hardened_pq_p384_provider()))
+        .with_protocol_versions(&[&rustls::version::TLS13])?
+        .with_client_cert_verifier(client_verifier)
+        .with_single_cert(certs, key)?;
+    cfg.session_storage = Arc::new(NoServerSessionStorage {});
+    cfg.send_tls13_tickets = 0;
+    cfg.alpn_protocols = vec![b"h2".to_vec(), b"http/1.1".to_vec()];
+    Ok(Arc::new(cfg))
+}
+"""
+
+ELASTICSEARCH_OPENSEARCH_TLS13_P384_YML = """# Plan B [P0.1 / Wave B1.2] — Elasticsearch 8.x / OpenSearch 2.x TLS 1.3 + P-384 + Full mTLS Hardening
+# Deploy into `elasticsearch.yml`. For OpenSearch 2.x (`opensearch.yml`), use the real OpenSearch keys:
+#   plugins.security.disabled: false
+#   plugins.security.ssl.http.enabled: true
+#   plugins.security.ssl.http.enabled_protocols: ["TLSv1.3"]
+#   plugins.security.ssl.transport.enabled: true
+#   plugins.security.ssl.transport.enforce_hostname_verification: true
+#   plugins.security.ssl.transport.enabled_protocols: ["TLSv1.3"]
+# Set JVM options in `jvm.options.d/10-socrate-tls13-pq.options`:
+#   -Djdk.tls.namedGroups=X25519MLKEM768,secp384r1
+#   -Djdk.tls.server.enableSessionTicketExtension=false
+
+xpack.security.enabled: true
+xpack.security.enrollment.enabled: false
+
+# 1. External HTTP / REST API TLS 1.3 + P-384 + mTLS
+xpack.security.http.ssl.enabled: true
+xpack.security.http.ssl.key: /etc/elasticsearch/certs/http-p384.key
+xpack.security.http.ssl.certificate: /etc/elasticsearch/certs/http-p384.crt
+xpack.security.http.ssl.certificate_authorities:
+  - /etc/elasticsearch/certs/ca-p384.crt
+xpack.security.http.ssl.supported_protocols:
+  - "TLSv1.3"
+xpack.security.http.ssl.cipher_suites:
+  - "TLS_AES_256_GCM_SHA384"
+xpack.security.http.ssl.verification_mode: full
+xpack.security.http.ssl.client_authentication: required
+
+# 2. Internal Inter-Node Cluster Transport TLS 1.3 + P-384 + Full Hostname Verification
+xpack.security.transport.ssl.enabled: true
+xpack.security.transport.ssl.key: /etc/elasticsearch/certs/transport-p384.key
+xpack.security.transport.ssl.certificate: /etc/elasticsearch/certs/transport-p384.crt
+xpack.security.transport.ssl.certificate_authorities:
+  - /etc/elasticsearch/certs/ca-p384.crt
+xpack.security.transport.ssl.supported_protocols:
+  - "TLSv1.3"
+xpack.security.transport.ssl.cipher_suites:
+  - "TLS_AES_256_GCM_SHA384"
+xpack.security.transport.ssl.verification_mode: full
+"""
+
+POSTFIX_SMTP_TLS13_P384_CF = """# Plan B [P0.1 / Wave B1.2] — Postfix 3.8+ Hardened SMTP TLS 1.3 + P-384 + DANE Drop-In (`main.cf`)
+# Applies to authenticated submission (port 465/587) & internal relays (`encrypt`).
+# For public inbound MX on port 25 where opportunistic STARTTLS is required by RFC 7435, override
+# `smtpd_tls_security_level = may` strictly on the port-25 service in `master.cf` while keeping TLS 1.3 protocols.
+# On OpenSSL 3.5+, point `tls_cnf_name` to `openssl35_rfc10024_hybrid.cnf` for X25519MLKEM768 hybrid KEX.
+
+smtpd_tls_security_level = encrypt
+smtpd_tls_auth_only = yes
+smtpd_tls_protocols = >=TLSv1.3
+smtpd_tls_mandatory_protocols = >=TLSv1.3
+smtpd_tls_ciphers = high
+smtpd_tls_mandatory_ciphers = high
+smtpd_tls_eccert_file = /etc/postfix/tls/server-p384.crt
+smtpd_tls_eckey_file = /etc/postfix/tls/server-p384.key
+smtpd_tls_CAfile = /etc/postfix/tls/ca-p384.crt
+smtpd_tls_session_cache_timeout = 0s
+smtpd_tls_loglevel = 1
+smtpd_tls_received_header = yes
+
+smtp_tls_security_level = dane
+smtp_dns_support_level = dnssec
+smtp_tls_protocols = >=TLSv1.3
+smtp_tls_mandatory_protocols = >=TLSv1.3
+smtp_tls_ciphers = high
+smtp_tls_mandatory_ciphers = high
+smtp_tls_CAfile = /etc/postfix/tls/ca-p384.crt
+smtp_tls_session_cache_timeout = 0s
+smtp_tls_loglevel = 1
+
+tls_preempt_cipherlist = yes
+# Postfix 3.2+/3.8+ curve allowlist: explicitly override default (which includes standalone X25519 & P-256).
+# On OpenSSL 3.5+, set `tls_eecdh_auto_curves = X25519MLKEM768 secp384r1` (or configure `openssl35_rfc10024_hybrid.cnf`).
+tls_eecdh_auto_curves = secp384r1
+tls_eecdh_strong_curve = secp384r1
+tls_eecdh_ultra_curve = secp384r1
+tls_ssl_options = NO_TICKET, NO_COMPRESSION, NO_RENEGOTIATION
+"""
 
 # ---------------------------------------------------------------------------
 # Workstream B2 [P0]: EIP-2537 BLS12-381 (gnark) & Hash-Based STARK Adapter
@@ -2057,6 +2346,11 @@ def generate_industry_plan_b_kit(out_dir: Path) -> Dict[str, Any]:
         "b1_webpki_proxies/rabbitmq_p384_tls13.conf": RABBITMQ_P384_TLS13_CONF,
         "b1_webpki_proxies/nodejs_tls13_p384_server.mjs": NODEJS_TLS13_P384_SERVER_MJS,
         "b1_webpki_proxies/gunicorn_uvicorn_tls13_p384.py": GUNICORN_UVICORN_TLS13_P384_PY,
+        "b1_webpki_proxies/spring_boot_tomcat_tls13_p384.yml": SPRING_BOOT_TOMCAT_TLS13_P384_YML,
+        "b1_webpki_proxies/go_tls13_p384_hybrid_server.go": GO_TLS13_P384_HYBRID_SERVER_GO,
+        "b1_webpki_proxies/rustls_pqc_p384_server.rs": RUSTLS_PQC_P384_SERVER_RS,
+        "b1_webpki_proxies/elasticsearch_opensearch_tls13_p384.yml": ELASTICSEARCH_OPENSEARCH_TLS13_P384_YML,
+        "b1_webpki_proxies/postfix_smtp_tls13_p384.cf": POSTFIX_SMTP_TLS13_P384_CF,
         "b2_bn254_zk/gnark_bls12_381_migration.go": GNARK_BLS12_381_MIGRATION_GO,
         "b2_bn254_zk/StarkBridgeSettlementAdapter.sol": STARK_VERIFIER_BRIDGE_ADAPTER_SOL,
         "b2_bn254_zk/circom_to_bls12_381_or_stark.sh": CIRCOM_TO_BLS12_381_OR_STARK_SH,
@@ -2089,7 +2383,7 @@ def generate_industry_plan_b_kit(out_dir: Path) -> Dict[str, Any]:
         written.append(rel)
 
     manifest = {
-        "kit_version": "2.8.0-planb-wave-b6-cbom-siem-governance",
+        "kit_version": "2.9.0-planb-wave-b1-enterprise-runtimes",
         "scope": "Plan B General Industry Quick-Win Non-PQC & Hybrid Protection Suite (Workstreams B1-B6)",
         "epistemic_basis": "OFFICIAL_POLICY (Chrome 164 Mar 15 2027, NSA PP-26-4956, NIST IR 8547, RFC 8784, RFC 8725, RFC 10024, EIP-2537, BIP-360 P2MR)",
         "workstreams": {
@@ -2108,6 +2402,11 @@ def generate_industry_plan_b_kit(out_dir: Path) -> Dict[str, Any]:
                 "RabbitMQ 3.13+/4.0+ AMQPS TLS 1.3 P-384 + mTLS",
                 "Node.js 20/22/24+ TLS 1.3 P-384 + Optional ML-KEM Hybrid",
                 "Python Gunicorn 22+ / Uvicorn TLS 1.3 P-384",
+                "Java 21/24+ Spring Boot 3.3+ / Embedded Tomcat TLS 1.3 + P-384 + JDK 24 ML-KEM",
+                "Go 1.24+ stdlib crypto/tls TLS 1.3 + X25519MLKEM768 + P-384",
+                "Rust rustls 0.23+ aws-lc-rs TLS 1.3 + X25519MLKEM768 + P-384",
+                "Elasticsearch 8.x / OpenSearch 2.x HTTP + Transport mTLS 1.3 + P-384",
+                "Postfix 3.8+ SMTP TLS 1.3 + P-384 + DANE",
             ],
             "B2_P0_BN254_ZK": [
                 "gnark BLS12-381 EIP-2537",
@@ -2339,14 +2638,88 @@ _NODE_TLS_REJECT_ENV_RW_RE = re.compile(
     r"^(\s*(?:-\s+|(?:export|ENV)\s+)?['\"]?NODE_TLS_REJECT_UNAUTHORIZED(?:\s*[:=]\s*|\s+))(['\"]?)(0)(\2['\"]?\s*)$",
     re.IGNORECASE,
 )
+# Wave B1.2 safe dry-run rewrite patterns (Spring Boot, Elasticsearch/OpenSearch, Postfix, Go, Rust)
+_SPRING_SSL_DISABLED_RW_RE = re.compile(
+    r"^(\s*server\.ssl\.enabled\s*[:=]\s*)(['\"]?)(false)(\2\s*)$",
+    re.IGNORECASE,
+)
+_SPRING_SSL_ENABLED_PROTO_RW_RE = re.compile(
+    r"^(\s*(?:server\.ssl\.)?enabled-protocols\s*[:=]\s*)(.+?)(\s*)$",
+    re.IGNORECASE,
+)
+_SPRING_SSL_PROTO_RW_RE = re.compile(
+    r"^(\s*server\.ssl\.protocol\s*[:=]\s*)(['\"]?)(SSL|SSLv[23]|TLSv1\.[012]|TLSv1)(\2\s*)$",
+    re.IGNORECASE,
+)
+_ES_SECURITY_DISABLED_RW_RE = re.compile(
+    r"^(\s*(?:xpack|plugins)\.security\.enabled\s*:\s*)(['\"]?)(false)(\2\s*)$",
+    re.IGNORECASE,
+)
+_OS_SECURITY_DISABLED_RW_RE = re.compile(
+    r"^(\s*plugins\.security\.disabled\s*:\s*)(['\"]?)(true)(\2\s*)$",
+    re.IGNORECASE,
+)
+_ES_TLS_DISABLED_RW_RE = re.compile(
+    r"^(\s*(?:(?:xpack|plugins)\.security\.(?:http|transport)\.ssl|plugins\.security\.ssl\.(?:http|transport))\.enabled\s*:\s*)(['\"]?)(false)(\2\s*)$",
+    re.IGNORECASE,
+)
+_ES_TLS_VERIFY_NONE_RW_RE = re.compile(
+    r"^(\s*(?:xpack|plugins)\.security\.(?:http|transport)\.ssl\.verification_mode\s*:\s*)(['\"]?)(none)(\2\s*)$",
+    re.IGNORECASE,
+)
+_OS_HOSTNAME_VERIFY_OFF_RW_RE = re.compile(
+    r"^(\s*plugins\.security\.ssl\.(?:http|transport)\.enforce_hostname_verification\s*:\s*)(['\"]?)(false)(\2\s*)$",
+    re.IGNORECASE,
+)
+_ES_TLS_PROTO_RW_RE = re.compile(
+    r"^(\s*(?:(?:xpack|plugins)\.security\.(?:http|transport)\.ssl\.supported_protocols|plugins\.security\.ssl\.(?:http|transport)\.enabled_protocols)\s*:\s*)(.+?)(\s*)$",
+    re.IGNORECASE,
+)
+_POSTFIX_TLS_SECURITY_NONE_RW_RE = re.compile(
+    r"^(\s*(?:smtpd?|lmtp|tlsproxy)_tls_security_level\s*=\s*)(['\"]?)(none)(\2\s*)$",
+    re.IGNORECASE,
+)
+_POSTFIX_TLS_PROTOCOLS_RW_RE = re.compile(
+    r"^(\s*(?:smtpd?|lmtp|tlsproxy)_tls_(?:mandatory_)?protocols\s*=\s*)(.*?)(\s*)$",
+    re.IGNORECASE,
+)
+_POSTFIX_TLS_WEAK_CIPHERS_RW_RE = re.compile(
+    r"^(\s*(?:smtpd?|lmtp|tlsproxy)_tls_(?:mandatory_)?ciphers\s*=\s*)(['\"]?)(export|low|medium|null)(\2\s*)$",
+    re.IGNORECASE,
+)
+_GO_INSECURE_SKIP_RW_RE = re.compile(r"(\bInsecureSkipVerify\s*[:=]\s*)true\b")
+_GO_VER_LEGACY_RW_RE = re.compile(r"(\b(?:MinVersion|MaxVersion)\s*[:=]\s*[A-Za-z_]\w*\.)Version(?:SSL30|TLS1[012])\b")
+_RUST_DANGER_ACCEPT_RW_RE = re.compile(r"(\bdanger_accept_invalid_(?:certs|hostnames)\s*\(\s*)true(\s*\))")
+_YAML_SCALAR_FALSE_RW_RE = re.compile(
+    r"^(\s*(?:['\"][A-Za-z0-9_.-]+['\"]|[A-Za-z0-9_.-]+)\s*:\s*)(['\"]?)(false)(\2\s*)$",
+    re.IGNORECASE,
+)
+_YAML_SCALAR_TRUE_RW_RE = re.compile(
+    r"^(\s*(?:['\"][A-Za-z0-9_.-]+['\"]|[A-Za-z0-9_.-]+)\s*:\s*)(['\"]?)(true)(\2\s*)$",
+    re.IGNORECASE,
+)
+_YAML_SCALAR_NONE_RW_RE = re.compile(
+    r"^(\s*(?:['\"][A-Za-z0-9_.-]+['\"]|[A-Za-z0-9_.-]+)\s*:\s*)(['\"]?)(none)(\2\s*)$",
+    re.IGNORECASE,
+)
+_YAML_SCALAR_PROTO_RW_RE = re.compile(
+    r"^(\s*(?:['\"][A-Za-z0-9_.-]+['\"]|[A-Za-z0-9_.-]+)\s*:\s*)(['\"]?)(SSL|SSLv[23]|TLSv1\.[012]|TLSv1)(\2\s*)$",
+    re.IGNORECASE,
+)
+_YAML_LIST_LEGACY_PROTO_RW_RE = re.compile(
+    r"^(\s*-\s*)(['\"]?)(SSLv[23]|TLSv1\.[012](?!\d)|TLSv1(?!\.\d))(\2\s*)$",
+    re.IGNORECASE,
+)
+_LEGACY_TLS_TOKEN_RW_RE = re.compile(r"\b(?:SSLv[23]|TLSv1\.[012](?!\d)|TLSv1(?!\.\d))\b", re.IGNORECASE)
 
 # Complete 100% coverage of CONFIG_AUDIT_RULES (tls_pki_auditor) + BN254 rules (bn254_migration)
 _RULE_TO_WORKSTREAM: Dict[str, Tuple[str, str, str]] = {
     # B1 [P0] WebPKI / TLS / Curves / Forbidden Symmetric
     "chrome164-p256-ca-distrust": ("B1", "P0", "Re-chain CA/intermediate to P-384 (Let's Encrypt E5/E6 or step-ca P-384) before Mar 15, 2027"),
-    "tls-legacy-protocol": ("B1", "P0", "Enforce TLSv1.3 minimum using B1 proxy/CDN/data-tier/OSS template (nginx/Caddy/HAProxy/Envoy/Apache/K8s/Traefik/AWS/OpenSSL 3.5+/PostgreSQL/Redis/Kafka/PHP/MySQL/MongoDB/RabbitMQ/Node/Gunicorn)"),
+    "tls-legacy-protocol": ("B1", "P0", "Enforce TLSv1.3 minimum using B1 proxy/CDN/data-tier/OSS/enterprise template (nginx/Caddy/HAProxy/Envoy/Apache/K8s/Traefik/AWS/OpenSSL 3.5+/PostgreSQL/Redis/Kafka/PHP/MySQL/MongoDB/RabbitMQ/Node/Gunicorn/Spring/Go/Rust/Elasticsearch/Postfix)"),
     "data-tier-tls-or-auth-weak": ("B1", "P0", "Harden PostgreSQL/Redis/Kafka data-tier TLS 1.3 P-384, mTLS, hostname verification & SCRAM-SHA-256 (REX-004 templates)"),
     "oss-runtime-tls-weak": ("B1", "P0", "Harden PHP/MySQL/MongoDB/RabbitMQ/Node.js/Python TLS 1.3 P-384 & peer verification (REX-006 templates)"),
+    "enterprise-runtime-tls-weak": ("B1", "P0", "Harden Java/Spring Boot, Go crypto/tls, Rust rustls, Elasticsearch/OpenSearch & Postfix TLS 1.3 + P-384 / RFC 10024 hybrid (Wave B1.2 templates)"),
     "crypto-forbidden-symmetric-cipher": ("B1", "P0", "Eliminate AES-ECB/3DES/RC4 immediately; enforce AES-256-GCM AEAD on TLS 1.3"),
     "ecc-p256-standalone": ("B1", "P0", "Upgrade key exchange to X25519MLKEM768:secp384r1 and leaf/CA certs to P-384"),
     "ecc-binary-or-legacy-curve": ("B1", "P0", "Remove P-192/P-224/K-233/B-233 immediately; migrate to P-384/RFC 10024"),
@@ -2497,6 +2870,32 @@ def _rewrite_ssh_token_list(
     return f"{quote_ch}{rebuilt}{quote_ch}", True
 
 
+def _rewrite_code_spans_only(
+    raw_body: str,
+    code_spans: Sequence[Tuple[int, int]],
+    rewriter: Any,
+) -> Tuple[str, List[str]]:
+    """Apply `rewriter(seg) -> (new_seg, notes)` strictly inside non-comment, non-string code spans."""
+    if not code_spans:
+        return raw_body, []
+    out_parts: List[str] = []
+    notes: List[str] = []
+    cursor = 0
+    for s, e in code_spans:
+        if s > cursor:
+            out_parts.append(raw_body[cursor:s])
+        seg = raw_body[s:e]
+        new_seg, seg_notes = rewriter(seg)
+        out_parts.append(new_seg)
+        for n in seg_notes:
+            if n not in notes:
+                notes.append(n)
+        cursor = e
+    if cursor < len(raw_body):
+        out_parts.append(raw_body[cursor:])
+    return "".join(out_parts), notes
+
+
 def _rewrite_config_line_safely(
     raw_line: str,
     *,
@@ -2509,8 +2908,47 @@ def _rewrite_config_line_safely(
     is_mysql_file: bool = False,
     has_rabbitmq_tls13: bool = False,
     has_rabbitmq_ssl_listener: bool = False,
+    is_go_file: bool = False,
+    is_rust_file: bool = False,
+    c_code_spans: Optional[Sequence[Tuple[int, int]]] = None,
+    yaml_line_events: Optional[Sequence[Tuple[Tuple[str, ...], str, bool]]] = None,
+    yaml_paths_with_tls13: Optional[set] = None,
 ) -> Tuple[str, List[str]]:
     """Apply conservative, directive-anchored Plan B rewrites preserving comments, CRLF, and unrelated flags."""
+    if is_go_file or is_rust_file:
+        if raw_line.endswith("\r\n"):
+            body, eol = raw_line[:-2], "\r\n"
+        elif raw_line.endswith("\n"):
+            body, eol = raw_line[:-1], "\n"
+        else:
+            body, eol = raw_line, ""
+        spans = list(c_code_spans) if c_code_spans is not None else [(0, len(body))]
+        if is_go_file:
+            def _rw_go(seg: str) -> Tuple[str, List[str]]:
+                n_list: List[str] = []
+                res = seg
+                if _GO_INSECURE_SKIP_RW_RE.search(res):
+                    res = _GO_INSECURE_SKIP_RW_RE.sub(r"\1false", res)
+                    n_list.append("Enforce Go crypto/tls InsecureSkipVerify false (Wave B1.2)")
+                if _GO_VER_LEGACY_RW_RE.search(res):
+                    res = _GO_VER_LEGACY_RW_RE.sub(r"\1VersionTLS13", res)
+                    n_list.append("Enforce Go crypto/tls MinVersion/MaxVersion VersionTLS13 (Wave B1.2)")
+                return res, n_list
+
+            new_body, notes = _rewrite_code_spans_only(body, spans, _rw_go)
+            return f"{new_body}{eol}", notes
+        else:
+            def _rw_rust(seg: str) -> Tuple[str, List[str]]:
+                n_list: List[str] = []
+                res = seg
+                if _RUST_DANGER_ACCEPT_RW_RE.search(res):
+                    res = _RUST_DANGER_ACCEPT_RW_RE.sub(r"\1false\2", res)
+                    n_list.append("Disable Rust TLS danger_accept_invalid_certs/hostnames bypass (Wave B1.2)")
+                return res, n_list
+
+            new_body, notes = _rewrite_code_spans_only(body, spans, _rw_rust)
+            return f"{new_body}{eol}", notes
+
     code, comment, eol = _split_line_and_comment(raw_line, is_properties=is_properties_file)
     if not code.strip():
         return raw_line, []
@@ -2813,6 +3251,164 @@ def _rewrite_config_line_safely(
         updated = f"{m.group(1)}{sep_pad}{m.group(2)}1{m.group(4)}"
         notes.append("Restore Node.js TLS verification (NODE_TLS_REJECT_UNAUTHORIZED=1) (REX-006)")
 
+    # 13. Wave B1.2 Enterprise Runtime Configs (Spring Boot/Tomcat, Elasticsearch/OpenSearch, Postfix)
+    m = _SPRING_SSL_DISABLED_RW_RE.match(updated)
+    if m:
+        sep_pad = " " if m.group(1).endswith(":") else ""
+        updated = f"{m.group(1)}{sep_pad}{m.group(2)}true{m.group(4)}"
+        notes.append("Enable Spring Boot server.ssl.enabled=true (Wave B1.2)")
+    m = _SPRING_SSL_ENABLED_PROTO_RW_RE.match(updated)
+    if m and _LEGACY_TLS_TOKEN_RW_RE.search(m.group(2)):
+        raw_v = m.group(2).strip()
+        repl_v = '["TLSv1.3"]' if raw_v.startswith("[") else "TLSv1.3"
+        sep_pad = " " if m.group(1).endswith(":") else ""
+        updated = f"{m.group(1)}{sep_pad}{repl_v}{m.group(3)}"
+        notes.append("Enforce Spring Boot enabled-protocols TLSv1.3 only (Wave B1.2)")
+    m = _SPRING_SSL_PROTO_RW_RE.match(updated)
+    if m:
+        sep_pad = " " if m.group(1).endswith(":") else ""
+        updated = f"{m.group(1)}{sep_pad}{m.group(2)}TLS{m.group(4)}"
+        notes.append("Upgrade Spring Boot server.ssl.protocol to TLS (with enabled-protocols TLSv1.3) (Wave B1.2)")
+    m = _ES_SECURITY_DISABLED_RW_RE.match(updated)
+    if m:
+        sep_pad = " " if m.group(1).endswith(":") else ""
+        updated = f"{m.group(1)}{sep_pad}{m.group(2)}true{m.group(4)}"
+        notes.append("Enable Elasticsearch/OpenSearch security module (Wave B1.2)")
+    m = _OS_SECURITY_DISABLED_RW_RE.match(updated)
+    if m:
+        sep_pad = " " if m.group(1).endswith(":") else ""
+        updated = f"{m.group(1)}{sep_pad}{m.group(2)}false{m.group(4)}"
+        notes.append("Re-enable OpenSearch security plugin (plugins.security.disabled: false) (Wave B1.2)")
+    m = _ES_TLS_DISABLED_RW_RE.match(updated)
+    if m:
+        sep_pad = " " if m.group(1).endswith(":") else ""
+        updated = f"{m.group(1)}{sep_pad}{m.group(2)}true{m.group(4)}"
+        notes.append("Enable Elasticsearch/OpenSearch HTTP/transport TLS (Wave B1.2)")
+    m = _ES_TLS_VERIFY_NONE_RW_RE.match(updated)
+    if m:
+        sep_pad = " " if m.group(1).endswith(":") else ""
+        updated = f"{m.group(1)}{sep_pad}{m.group(2)}full{m.group(4)}"
+        notes.append("Enforce Elasticsearch/OpenSearch verification_mode: full (Wave B1.2)")
+    m = _OS_HOSTNAME_VERIFY_OFF_RW_RE.match(updated)
+    if m:
+        sep_pad = " " if m.group(1).endswith(":") else ""
+        updated = f"{m.group(1)}{sep_pad}{m.group(2)}true{m.group(4)}"
+        notes.append("Enforce OpenSearch transport enforce_hostname_verification: true (Wave B1.2)")
+    m = _ES_TLS_PROTO_RW_RE.match(updated)
+    if m and _LEGACY_TLS_TOKEN_RW_RE.search(m.group(2)):
+        sep_pad = " " if m.group(1).endswith(":") else ""
+        updated = f'{m.group(1)}{sep_pad}["TLSv1.3"]{m.group(3)}'
+        notes.append('Restrict Elasticsearch/OpenSearch TLS protocols to ["TLSv1.3"] (Wave B1.2)')
+
+    # Nested & multiline YAML Rule 13 rewrites (Spring Boot, Elasticsearch 8.x, OpenSearch 2.x)
+    if yaml_line_events:
+        tls13_paths = yaml_paths_with_tls13 if yaml_paths_with_tls13 is not None else set()
+        for ypath, yval, is_item in yaml_line_events:
+            yval_low = yval.strip().strip("\"'").strip().lower()
+            if not is_item:
+                if ypath in {
+                    ("server", "ssl", "enabled"),
+                    ("xpack", "security", "enabled"),
+                    ("plugins", "security", "enabled"),
+                    ("xpack", "security", "http", "ssl", "enabled"),
+                    ("xpack", "security", "transport", "ssl", "enabled"),
+                    ("plugins", "security", "ssl", "http", "enabled"),
+                    ("plugins", "security", "ssl", "transport", "enabled"),
+                    ("plugins", "security", "ssl", "http", "enforce_hostname_verification"),
+                    ("plugins", "security", "ssl", "transport", "enforce_hostname_verification"),
+                } and yval_low == "false":
+                    ms = _YAML_SCALAR_FALSE_RW_RE.match(updated)
+                    if ms:
+                        sep_pad = " " if ms.group(1).endswith(":") else ""
+                        updated = f"{ms.group(1)}{sep_pad}{ms.group(2)}true{ms.group(4)}"
+                        notes.append(f"Enable {'.'.join(ypath)}: true (Wave B1.2)")
+                    elif "{" in updated and "}" in updated:
+                        leaf_k = re.escape(ypath[-1])
+                        updated = re.sub(
+                            rf"((?:['\"]?{leaf_k}['\"]?)\s*:\s*['\"]?)false(['\"]?\b)",
+                            r"\1true\2",
+                            updated,
+                            flags=re.IGNORECASE,
+                        )
+                        notes.append(f"Enable {'.'.join(ypath)}: true (Wave B1.2)")
+                elif ypath == ("plugins", "security", "disabled") and yval_low == "true":
+                    ms = _YAML_SCALAR_TRUE_RW_RE.match(updated)
+                    if ms:
+                        sep_pad = " " if ms.group(1).endswith(":") else ""
+                        updated = f"{ms.group(1)}{sep_pad}{ms.group(2)}false{ms.group(4)}"
+                        notes.append("Re-enable OpenSearch security plugin (plugins.security.disabled: false) (Wave B1.2)")
+                    elif "{" in updated and "}" in updated:
+                        updated = re.sub(
+                            r"((?:['\"]?disabled['\"]?)\s*:\s*['\"]?)true(['\"]?\b)",
+                            r"\1false\2",
+                            updated,
+                            flags=re.IGNORECASE,
+                        )
+                        notes.append("Re-enable OpenSearch security plugin (plugins.security.disabled: false) (Wave B1.2)")
+                elif ypath in {
+                    ("xpack", "security", "http", "ssl", "verification_mode"),
+                    ("xpack", "security", "transport", "ssl", "verification_mode"),
+                } and yval_low == "none":
+                    ms = _YAML_SCALAR_NONE_RW_RE.match(updated)
+                    if ms:
+                        sep_pad = " " if ms.group(1).endswith(":") else ""
+                        updated = f"{ms.group(1)}{sep_pad}{ms.group(2)}full{ms.group(4)}"
+                        notes.append(f"Enforce {'.'.join(ypath)}: full (Wave B1.2)")
+                    elif "{" in updated and "}" in updated:
+                        updated = re.sub(
+                            r"((?:['\"]?verification_mode['\"]?)\s*:\s*['\"]?)none(['\"]?\b)",
+                            r"\1full\2",
+                            updated,
+                            flags=re.IGNORECASE,
+                        )
+                        notes.append(f"Enforce {'.'.join(ypath)}: full (Wave B1.2)")
+                elif ypath == ("server", "ssl", "protocol"):
+                    ms = _YAML_SCALAR_PROTO_RW_RE.match(updated)
+                    if ms:
+                        sep_pad = " " if ms.group(1).endswith(":") else ""
+                        updated = f"{ms.group(1)}{sep_pad}{ms.group(2)}TLS{ms.group(4)}"
+                        notes.append("Upgrade nested server.ssl.protocol to TLS (Wave B1.2)")
+                    elif "{" in updated and "}" in updated:
+                        updated = re.sub(
+                            r"((?:['\"]?protocol['\"]?)\s*:\s*['\"]?)(?:SSL|SSLv[23]|TLSv1\.[012]|TLSv1)(['\"]?\b)",
+                            r"\1TLS\2",
+                            updated,
+                            flags=re.IGNORECASE,
+                        )
+                        notes.append("Upgrade nested server.ssl.protocol to TLS (Wave B1.2)")
+            else:
+                is_proto_list_path = (
+                    ypath == ("server", "ssl", "enabled-protocols")
+                    or (len(ypath) >= 4 and ypath[:3] == ("spring", "ssl", "bundle") and ypath[-1] == "enabled-protocols")
+                    or (len(ypath) == 5 and ypath[:2] == ("xpack", "security") and ypath[2] in ("http", "transport") and ypath[3:] == ("ssl", "supported_protocols"))
+                    or (len(ypath) == 5 and ypath[:3] == ("plugins", "security", "ssl") and ypath[3] in ("http", "transport") and ypath[4] == "enabled_protocols")
+                )
+                if is_proto_list_path:
+                    ml = _YAML_LIST_LEGACY_PROTO_RW_RE.match(updated)
+                    if ml:
+                        if ypath in tls13_paths:
+                            lead_sp = updated[: len(updated) - len(updated.lstrip())]
+                            updated = f"{lead_sp}# {updated.lstrip()} # removed legacy TLS protocol (Wave B1.2)"
+                            notes.append(f"Remove legacy protocol from {'.'.join(ypath)} (TLSv1.3 already active) (Wave B1.2)")
+                        else:
+                            q = ml.group(2)
+                            updated = f"{ml.group(1)}{q}TLSv1.3{ml.group(4)}"
+                            tls13_paths.add(ypath)
+                            notes.append(f"Upgrade {'.'.join(ypath)} list item to TLSv1.3 (Wave B1.2)")
+
+    m = _POSTFIX_TLS_SECURITY_NONE_RW_RE.match(updated)
+    if m:
+        updated = f"{m.group(1)}{m.group(2)}encrypt{m.group(4)}"
+        notes.append("Enforce Postfix SMTP/LMTP TLS security level (encrypt) (Wave B1.2)")
+    m = _POSTFIX_TLS_PROTOCOLS_RW_RE.match(updated)
+    if m and is_postfix_protocol_value_weak(m.group(2)):
+        updated = f"{m.group(1)}>=TLSv1.3{m.group(3)}"
+        notes.append("Enforce Postfix SMTP/LMTP TLS protocols >=TLSv1.3 (Wave B1.2)")
+    m = _POSTFIX_TLS_WEAK_CIPHERS_RW_RE.match(updated)
+    if m:
+        updated = f"{m.group(1)}{m.group(2)}high{m.group(4)}"
+        notes.append("Enforce Postfix high-grade SMTP/LMTP TLS ciphers (Wave B1.2)")
+
     return f"{updated}{trail_ws}{comment}{eol}", notes
 
 
@@ -2821,6 +3417,7 @@ _RULE_TO_STANDARD_FALLBACK: Dict[str, str] = {
     "tls-legacy-protocol": "tlsv1.2",
     "data-tier-tls-or-auth-weak": "tlsv1.2",
     "oss-runtime-tls-weak": "tlsv1.2",
+    "enterprise-runtime-tls-weak": "tlsv1.2",
     "crypto-forbidden-symmetric-cipher": "aes-256-ecb",
     "ecc-p256-standalone": "p-256",
     "ecc-binary-or-legacy-curve": "p-192",
@@ -2975,7 +3572,10 @@ def generate_industry_remediation_plan(
 
     # Generate safe dry-run unified diffs on scannable config files (never mutating disk!)
     ignore_dirs = {".git", ".venv", "__pycache__", "node_modules", "target", ".pytest_cache"}
-    config_exts = {".conf", ".cfg", ".cnf", ".ini", ".yaml", ".yml", ".toml", ".tf", ".caddyfile", ".nginx", ".properties", ".env", ".sh"}
+    config_exts = {
+        ".conf", ".cfg", ".cnf", ".cf", ".ini", ".yaml", ".yml", ".toml", ".tf",
+        ".caddyfile", ".nginx", ".properties", ".env", ".sh", ".go", ".rs",
+    }
     config_names = {"caddyfile", "sshd_config", "ssh_config", ".env", "dockerfile"}
     root_resolved = target_dir.resolve()
     dry_run_diffs: List[Dict[str, Any]] = []
@@ -3053,9 +3653,31 @@ def generate_industry_remediation_plan(
         )
         has_rabbitmq_tls13 = bool(_RABBITMQ_TLS13_PRESENT_RE.search(full_active_rw))
         has_rabbitmq_ssl_listener = bool(_RABBITMQ_SSL_LISTENER_ACTIVE_RE.search(full_active_rw))
+        is_go_file = path.suffix.lower() == ".go"
+        is_rust_file = path.suffix.lower() == ".rs"
+        c_spans_by_idx: Optional[List[List[Tuple[int, int]]]] = None
+        if is_go_file or is_rust_file:
+            no_eol_lines = [ln.rstrip("\r\n") for ln in orig_lines]
+            _, c_spans_by_idx = _scan_c_style_lines(
+                no_eol_lines,
+                mask_strings=True,
+                is_go=is_go_file,
+                is_rust=is_rust_file,
+            )
+        yaml_events_by_lineno: Dict[int, List[Tuple[Tuple[str, ...], str, bool]]] = {}
+        yaml_paths_with_tls13: set = set()
+        if path.suffix.lower() in {".yml", ".yaml"}:
+            active_for_yaml = [
+                (idx + 1, _split_line_and_comment(ln, is_properties=False)[0])
+                for idx, ln in enumerate(orig_lines)
+            ]
+            for ev_lineno, ev_path, ev_val, ev_is_item in iter_yaml_key_path_events(active_for_yaml):
+                yaml_events_by_lineno.setdefault(ev_lineno, []).append((ev_path, ev_val, ev_is_item))
+                if ev_is_item and ev_val.strip().strip("\"'").strip().lower() == "tlsv1.3":
+                    yaml_paths_with_tls13.add(ev_path)
         new_lines: List[str] = []
         applied_notes: List[str] = []
-        for line in orig_lines:
+        for idx, line in enumerate(orig_lines):
             rewritten, line_notes = _rewrite_config_line_safely(
                 line,
                 is_swanctl_file=is_swanctl,
@@ -3067,6 +3689,11 @@ def generate_industry_remediation_plan(
                 is_mysql_file=is_mysql,
                 has_rabbitmq_tls13=has_rabbitmq_tls13,
                 has_rabbitmq_ssl_listener=has_rabbitmq_ssl_listener,
+                is_go_file=is_go_file,
+                is_rust_file=is_rust_file,
+                c_code_spans=(c_spans_by_idx[idx] if c_spans_by_idx is not None else None),
+                yaml_line_events=yaml_events_by_lineno.get(idx + 1),
+                yaml_paths_with_tls13=yaml_paths_with_tls13,
             )
             new_lines.append(rewritten)
             for n in line_notes:
