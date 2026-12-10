@@ -281,6 +281,7 @@ def build_wave_report_html(
     planb12 = local_b.get("plan_b_wave_b1_2_enterprise_runtimes_audit")
     planb22 = local_b.get("plan_b_wave_b2_2_zk_ecosystem_audit")
     planb32 = local_b.get("plan_b_wave_b3_2_vpn_mesh_audit")
+    planb42 = local_b.get("plan_b_wave_b4_2_supplychain_ssh_audit")
     rust_t = local_b.get("rust_runux_crypto_fw_tests", {})
 
     b2_bench_row = ""
@@ -403,6 +404,17 @@ def build_wave_report_html(
             f"      <td>{_esc(planb32.get('p95_ms', 0))} ms</td>\n"
             f"      <td>{_esc(planb32.get('p99_ms', 0))} ms</td>\n"
             f"      <td>{_esc(planb32.get('total_findings', 0))} findings, {_esc(planb32.get('dry_run_patch_diffs_count', 0))} dry-run diffs</td>\n"
+            "    </tr>\n"
+        )
+    if isinstance(planb42, dict):
+        b2_bench_row += (
+            "    <tr>\n"
+            "      <td><strong>Plan B B4.2 Supply-Chain/SSH/Git Audit</strong></td>\n"
+            "      <td>OpenSSH Client MITM + Kyverno/Sigstore + GitLab CI + Git/GnuPG Signing</td>\n"
+            f"      <td>{_esc(planb42.get('p50_ms', 0))} ms</td>\n"
+            f"      <td>{_esc(planb42.get('p95_ms', 0))} ms</td>\n"
+            f"      <td>{_esc(planb42.get('p99_ms', 0))} ms</td>\n"
+            f"      <td>{_esc(planb42.get('total_findings', 0))} findings, {_esc(planb42.get('dry_run_patch_diffs_count', 0))} dry-run diffs</td>\n"
             "    </tr>\n"
         )
 

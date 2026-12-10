@@ -663,6 +663,42 @@ def run_local_benchmarks(iterations: int = 200) -> Dict[str, Any]:
         **_summarize_ms(b32_times_ms),
     }
 
+    # 3M. Plan B Wave B4.2 OpenSSH Client PQC, Git Signing & Kyverno/Sigstore/GitLab CI Supply-Chain Benchmark
+    b42_times_ms: List[float] = []
+    last_b42_summary: Dict[str, Any] = {}
+    with tempfile.TemporaryDirectory(prefix="socrate_bench_b42_") as td_b42:
+        root_b42 = Path(td_b42)
+        (root_b42 / "ssh_config").write_text(
+            "Host *\n  StrictHostKeyChecking no\n  UserKnownHostsFile /dev/null\n  ForwardAgent yes\n  RequiredRSASize 2048\n  HostKeyAlgorithms ssh-rsa\n",
+            encoding="utf-8",
+        )
+        (root_b42 / "kyverno_policy.yaml").write_text(
+            "apiVersion: kyverno.io/v1\nkind: ClusterPolicy\nspec:\n  validationFailureAction: Audit\n  failurePolicy: Ignore\n"
+            "  rules:\n    - name: v\n      verifyImages:\n        - verifyDigest: false\n          mutateDigest: false\n          required: false\n",
+            encoding="utf-8",
+        )
+        (root_b42 / ".gitlab-ci.yml").write_text(
+            "stages:\n  - sign\ncosign_job:\n  stage: sign\n  image: cgr.dev/chainguard/cosign:latest\n  script:\n    - cosign sign --yes $IMAGE_REF\n",
+            encoding="utf-8",
+        )
+        (root_b42 / ".gitconfig").write_text(
+            "[commit]\n  gpgSign = false\n[transfer]\n  fsckObjects = false\n[http]\n  sslVerify = false\n",
+            encoding="utf-8",
+        )
+        for _ in range(10):
+            t0 = time.perf_counter_ns()
+            b42_plan = generate_industry_remediation_plan(root_b42)
+            b42_times_ms.append((time.perf_counter_ns() - t0) / 1_000_000.0)
+            last_b42_summary = {
+                "total_findings": b42_plan["total_findings"],
+                "dry_run_patch_diffs_count": b42_plan["dry_run_patch_diffs_count"],
+                "matched_standards": [m["canonical_name"] for m in b42_plan["standard_algorithm_matches"]],
+            }
+    results["plan_b_wave_b4_2_supplychain_ssh_audit"] = {
+        **last_b42_summary,
+        **_summarize_ms(b42_times_ms),
+    }
+
     # 4. Rust `#![no_std]` `runux-crypto-fw` cargo test timing & exact count
     cargo_toml = ROOT / "patches" / "wave3" / "runux_kernel" / "Cargo.toml"
     cargo_bin = shutil.which("cargo") or (
@@ -1142,6 +1178,10 @@ def main(argv: Optional[List[str]] = None) -> int:
     b32_res = lb.get("plan_b_wave_b3_2_vpn_mesh_audit")
     if not isinstance(b32_res, dict) or int(b32_res.get("total_findings", 0)) < 10 or int(b32_res.get("dry_run_patch_diffs_count", 0)) < 3:
         print("ERROR: Wave B3.2 VPN/Mesh/Cloud-VPN local benchmark gate failed!", file=sys.stderr)
+        return 1
+    b42_res = lb.get("plan_b_wave_b4_2_supplychain_ssh_audit")
+    if not isinstance(b42_res, dict) or int(b42_res.get("total_findings", 0)) < 12 or int(b42_res.get("dry_run_patch_diffs_count", 0)) < 3:
+        print("ERROR: Wave B4.2 Supply-Chain/SSH/Git local benchmark gate failed!", file=sys.stderr)
         return 1
     rust_res = lb.get("rust_runux_crypto_fw_tests")
     if rust_res is not None and rust_res.get("passed") is False:

@@ -163,13 +163,14 @@ CONFIG_AUDIT_RULES: Sequence[Tuple[str, str, str, str, str, str]] = (
 SCANNABLE_EXTENSIONS = {
     ".py", ".go", ".ts", ".tsx", ".js", ".jsx", ".mjs", ".cjs", ".php",
     ".rs", ".sol", ".java", ".kt", ".kts", ".c", ".cpp", ".h",
-    ".conf", ".cnf", ".cf", ".cfg", ".ini", ".ovpn", ".yaml", ".yml", ".json", ".toml", ".tf", ".hcl", ".nginx",
+    ".conf", ".cnf", ".cf", ".cfg", ".ini", ".ovpn", ".gitconfig", ".yaml", ".yml", ".json", ".toml", ".tf", ".hcl", ".nginx",
     ".env", ".sh", ".txt", ".properties", ".xml", ".pem", ".key", ".crt",
 }
 
 SCANNABLE_BASENAMES = {
     "sshd_config", "ssh_config", "Dockerfile", "swanctl.conf", "openssl.cnf",
     "Makefile", "GNUmakefile", ".env", ".env.local", ".env.production",
+    ".gitconfig", "gitconfig", "gpg.conf", "gpg-agent.conf", ".gitlab-ci.yml",
 }
 
 BINARY_KEY_EXTENSIONS = {".der", ".p12", ".pfx", ".jks", ".keystore", ".kdbx", ".p8", ".pkcs8", ".pkcs12", ".bks"}
@@ -907,6 +908,7 @@ def _is_scannable_file(path: Path) -> bool:
         or name in SCANNABLE_BASENAMES
         or name.startswith("Dockerfile")
         or name.startswith(".env")
+        or (name.lower() == "config" and path.parent.name.lower() in {".ssh", "ssh"})
     )
 
 
@@ -1595,6 +1597,22 @@ def iter_yaml_key_path_events(active_lines: Sequence[Tuple[int, str]]) -> List[T
             parts.append("".join(buf))
         return parts
 
+    def _emit_flow_value(lineno: int, full_p: Tuple[str, ...], fv: str, depth: int = 0) -> None:
+        if depth > 8:
+            return
+        fv_s = fv.strip()
+        if fv_s.startswith("{") and fv_s.endswith("}"):
+            _emit_flow_map(lineno, full_p, fv_s, depth + 1)
+        elif fv_s.startswith("[") and fv_s.endswith("]") and "{" in fv_s:
+            for elem in _split_top_level_commas(fv_s[1:-1].strip()):
+                es = elem.strip()
+                if es.startswith("{") and es.endswith("}"):
+                    _emit_flow_map(lineno, full_p, es, depth + 1)
+                elif es:
+                    events.append((lineno, full_p, es, True))
+        else:
+            events.append((lineno, full_p, fv_s, False))
+
     def _emit_flow_map(lineno: int, base_path: Tuple[str, ...], raw_map: str, depth: int = 0) -> None:
         if depth > 8:
             return
@@ -1622,10 +1640,7 @@ def iter_yaml_key_path_events(active_lines: Sequence[Tuple[int, str]]) -> List[T
             if not fk_segs:
                 continue
             full_p = base_path + fk_segs
-            if fv.startswith("{") and fv.endswith("}"):
-                _emit_flow_map(lineno, full_p, fv, depth + 1)
-            else:
-                events.append((lineno, full_p, fv, False))
+            _emit_flow_value(lineno, full_p, fv, depth + 1)
 
     for lineno, act in active_lines:
         stripped = act.strip()
@@ -1640,24 +1655,25 @@ def iter_yaml_key_path_events(active_lines: Sequence[Tuple[int, str]]) -> List[T
             while stack and stack[-1][0] > ind:
                 stack.pop()
             item_text = m_list.group(2).strip()
-            # Support YAML list-of-mappings (`- tls:\n    mode: DISABLE` and `- tls: {mode: DISABLE}`)
-            m_item_kv = _YAML_KEY_VAL_RE.match(item_text)
-            if m_item_kv:
-                raw_key = m_item_kv.group(3) if m_item_kv.group(3) is not None else m_item_kv.group(4)
-                key_segs = tuple(s.strip().lower() for s in raw_key.split(".") if s.strip())
-                val = m_item_kv.group(5).strip()
-                expanded = act.expandtabs(2)
-                dash_idx = expanded.find("-")
-                key_col = dash_idx + 1
-                while key_col < len(expanded) and expanded[key_col] == " ":
-                    key_col += 1
-                base_path = _cur_path() + key_segs
-                if not val:
-                    stack.append((key_col, key_segs))
-                elif val.startswith("{") and val.endswith("}"):
-                    _emit_flow_map(lineno, base_path, val)
-                else:
-                    events.append((lineno, base_path, val, False))
+            if item_text.startswith("{") and item_text.endswith("}"):
+                _emit_flow_map(lineno, _cur_path(), item_text)
+            else:
+                # Support YAML list-of-mappings (`- tls:\n    mode: DISABLE` and `- tls: {mode: DISABLE}`)
+                m_item_kv = _YAML_KEY_VAL_RE.match(item_text)
+                if m_item_kv:
+                    raw_key = m_item_kv.group(3) if m_item_kv.group(3) is not None else m_item_kv.group(4)
+                    key_segs = tuple(s.strip().lower() for s in raw_key.split(".") if s.strip())
+                    val = m_item_kv.group(5).strip()
+                    expanded = act.expandtabs(2)
+                    dash_idx = expanded.find("-")
+                    key_col = dash_idx + 1
+                    while key_col < len(expanded) and expanded[key_col] == " ":
+                        key_col += 1
+                    base_path = _cur_path() + key_segs
+                    if not val:
+                        stack.append((key_col, key_segs))
+                    else:
+                        _emit_flow_value(lineno, base_path, val)
             if stack:
                 events.append((lineno, _cur_path(), item_text, True))
             continue
@@ -1674,10 +1690,7 @@ def iter_yaml_key_path_events(active_lines: Sequence[Tuple[int, str]]) -> List[T
         if not val:
             stack.append((ind, key_segs))
             continue
-        if val.startswith("{") and val.endswith("}"):
-            _emit_flow_map(lineno, base_path, val)
-            continue
-        events.append((lineno, base_path, val, False))
+        _emit_flow_value(lineno, base_path, val)
 
     return events
 
@@ -1762,6 +1775,107 @@ def _split_yaml_documents(active_lines: Sequence[Tuple[int, str]]) -> List[List[
     if cur:
         docs.append(cur)
     return docs
+
+
+def _extract_yaml_list_of_maps(
+    doc_lines: Sequence[Tuple[int, str]],
+    target_key: str,
+) -> List[List[Tuple[int, Tuple[str, ...], str]]]:
+    """Extract independent list-element event lists for a YAML key (handling block `-` lists, flow `[{...}]`, and single maps)."""
+    items_out: List[List[Tuple[int, Tuple[str, ...], str]]] = []
+    key_re = re.compile(rf"^([ \t]*)['\"]?{re.escape(target_key)}['\"]?\s*:\s*(.*)$", re.IGNORECASE)
+    i = 0
+    n = len(doc_lines)
+    while i < n:
+        ln, act = doc_lines[i]
+        m = key_re.match(act)
+        if not m:
+            i += 1
+            continue
+        base_ind = len(m.group(1).expandtabs(2))
+        rhs = m.group(2).strip()
+        if rhs:
+            if rhs.startswith("[") and rhs.endswith("]"):
+                # Split top-level comma elements inside `[ ... ]`
+                elems: List[str] = []
+                buf: List[str] = []
+                bd = 0
+                bk = 0
+                ins = False
+                ind_q = False
+                for ch in rhs[1:-1]:
+                    if ch == "'" and not ind_q:
+                        ins = not ins
+                    elif ch == '"' and not ins:
+                        ind_q = not ind_q
+                    elif not ins and not ind_q:
+                        if ch == "{":
+                            bd += 1
+                        elif ch == "}":
+                            bd = max(0, bd - 1)
+                        elif ch == "[":
+                            bk += 1
+                        elif ch == "]":
+                            bk = max(0, bk - 1)
+                        elif ch == "," and bd == 0 and bk == 0:
+                            elems.append("".join(buf).strip())
+                            buf = []
+                            continue
+                    buf.append(ch)
+                if buf:
+                    elems.append("".join(buf).strip())
+                for el in elems:
+                    if not el:
+                        continue
+                    evs = iter_yaml_key_path_events([(ln, f"__item__: {el}")])
+                    items_out.append([(e_ln, e_p[1:], e_v) for e_ln, e_p, e_v, _ii in evs if e_p and e_p[0] == "__item__"])
+            elif rhs.startswith("{") and rhs.endswith("}"):
+                evs = iter_yaml_key_path_events([(ln, f"__item__: {rhs}")])
+                items_out.append([(e_ln, e_p[1:], e_v) for e_ln, e_p, e_v, _ii in evs if e_p and e_p[0] == "__item__"])
+            i += 1
+            continue
+
+        # Block body following `target_key:`
+        j = i + 1
+        body: List[Tuple[int, str]] = []
+        while j < n:
+            b_ln, b_act = doc_lines[j]
+            b_exp = b_act.expandtabs(2)
+            b_ind = len(b_exp) - len(b_exp.lstrip(" "))
+            if b_ind < base_ind or (b_ind == base_ind and not b_exp.lstrip(" ").startswith("-")):
+                break
+            body.append((b_ln, b_exp))
+            j += 1
+
+        if body:
+            # Determine if this is a `- ` sequence or a single mapping
+            first_stripped = body[0][1].lstrip(" ")
+            if first_stripped.startswith("-"):
+                item_ind = len(body[0][1]) - len(first_stripped)
+                cur_slice: List[Tuple[int, str]] = []
+                for b_ln, b_exp in body:
+                    b_ind = len(b_exp) - len(b_exp.lstrip(" "))
+                    if b_ind == item_ind and b_exp.lstrip(" ").startswith("-"):
+                        if cur_slice:
+                            evs = iter_yaml_key_path_events(cur_slice)
+                            items_out.append([(e_ln, e_p, e_v) for e_ln, e_p, e_v, _ii in evs])
+                            cur_slice = []
+                        rest = b_exp[item_ind + 1 :]
+                        if rest.lstrip(" ").startswith("{") and rest.strip().endswith("}"):
+                            evs = iter_yaml_key_path_events([(b_ln, f"__item__: {rest.strip()}")])
+                            items_out.append([(e_ln, e_p[1:], e_v) for e_ln, e_p, e_v, _ii in evs if e_p and e_p[0] == "__item__"])
+                        else:
+                            cur_slice.append((b_ln, " " * (item_ind + 1) + rest))
+                    else:
+                        cur_slice.append((b_ln, b_exp))
+                if cur_slice:
+                    evs = iter_yaml_key_path_events(cur_slice)
+                    items_out.append([(e_ln, e_p, e_v) for e_ln, e_p, e_v, _ii in evs])
+            else:
+                evs = iter_yaml_key_path_events(body)
+                items_out.append([(e_ln, e_p, e_v) for e_ln, e_p, e_v, _ii in evs])
+        i = j
+    return items_out
 
 
 def audit_config_directory(target_dir: Path, ignore_dirs: Optional[Sequence[str]] = None) -> Dict[str, object]:
@@ -1952,7 +2066,8 @@ def audit_config_directory(target_dir: Path, ignore_dirs: Optional[Sequence[str]
         yaml_deny_indent: Optional[int] = None
         in_json_deny_arr = False
         is_ovpn_config_file = (
-            file_ext_l == ".ovpn"
+            file_ext_l in {".ovpn", ".gitconfig"}
+            or path.name.lower() in {".gitconfig", "gitconfig"}
             or (
                 file_ext_l in {".conf", ".cfg"}
                 and bool(
@@ -2416,8 +2531,10 @@ def audit_config_directory(target_dir: Path, ignore_dirs: Optional[Sequence[str]
                                 )
 
             # Wave B4 context-gated GitHub Actions / Supply-Chain signing workflow checks (H3: docker://, run-only, cosign attest, cmd-scoped --key)
-            is_gha_signing_ctx = path.suffix.lower() in {".yml", ".yaml"} and (
-                bool(re.search(r"^\s*jobs\s*:", full_active, re.IGNORECASE | re.MULTILINE))
+            is_gha_signing_ctx = (
+                path.suffix.lower() in {".yml", ".yaml"}
+                and "gitlab" not in path.name.lower()
+                and bool(re.search(r"^\s*jobs\s*:", full_active, re.IGNORECASE | re.MULTILINE))
                 and bool(re.search(r"\b(?:cosign|sigstore|id-token\s*:\s*write|slsa)\b", full_active, re.IGNORECASE))
             )
             if is_gha_signing_ctx:
@@ -4119,6 +4236,665 @@ def audit_config_directory(target_dir: Path, ignore_dirs: Optional[Sequence[str]
                                     matched_token="azure-vpn-weak-ipsec-policy",
                                 )
                             )
+
+            # Plan B Wave B4.2: OpenSSH Client/Server MITM, Weak HostKey/Pubkey, RequiredRSASize & CLI Bypass
+            if active_lines:
+                ssh_rel_parts = [p.lower() for p in rel.parts]
+                is_ssh_b42_cfg = (
+                    name_lower in {"ssh_config", "sshd_config"}
+                    or (name_lower == "config" and path.parent.name.lower() in {".ssh", "ssh"})
+                    or name_lower.startswith(("ssh_config", "sshd_config", "ssh-", "sshd-"))
+                    or any(part in {".ssh", "ssh", "sshd", "ssh_config.d", "sshd_config.d"} for part in ssh_rel_parts[:-1])
+                    or (
+                        ext_lower in {".conf", ".cfg"}
+                        and bool(
+                            re.search(
+                                r"^\s*(?:StrictHostKeyChecking|UserKnownHostsFile|GlobalKnownHostsFile|ForwardAgent|HostKeyAlgorithms|PubkeyAcceptedAlgorithms|PubkeyAcceptedKeyTypes|CASignatureAlgorithms|RequiredRSASize|KexAlgorithms)\b",
+                                full_active,
+                                re.IGNORECASE | re.MULTILINE,
+                            )
+                        )
+                    )
+                )
+                if is_ssh_b42_cfg:
+                    # Bare `ssh-rsa`/`ssh-dss` are already flagged P0 by `crypto-deprecated-dh-ike`; catch cert & P-256 variants without duplication
+                    _SSH_LEGACY_KEY_RE = re.compile(
+                        r"(?<![A-Za-z0-9@._-])(?:ssh-rsa-cert-v01@openssh\.com|ssh-dss-cert-v01@openssh\.com|ecdsa-sha2-nistp256|ecdsa-sha2-nistp256-cert-v01@openssh\.com)(?![A-Za-z0-9@._-])",
+                        re.IGNORECASE,
+                    )
+                    for lineno, act in active_lines:
+                        m_shkc = re.match(r"^\s*StrictHostKeyChecking(?:\s*=\s*|\s+)['\"]?([A-Za-z0-9_-]+)['\"]?\s*$", act, re.IGNORECASE)
+                        if m_shkc and m_shkc.group(1).lower() in {"no", "off"}:
+                            findings.append(
+                                AuditFinding(
+                                    rule_id="ssh-client-mitm-or-weak-policy",
+                                    severity="CRITICAL",
+                                    standard="NSA PP-26-4956 / OpenSSH / Plan B Wave B4.2",
+                                    location=f"{rel}:{lineno}",
+                                    summary=f"OpenSSH client disables host-key verification (`StrictHostKeyChecking {m_shkc.group(1)}`), enabling trivial MITM.",
+                                    remediation="Enforce `StrictHostKeyChecking yes` with `HashKnownHosts yes` and P-384 CA host certificates (`ssh_client_pqc_hybrid_p384.conf`).",
+                                    matched_token="ssh-strict-host-key-checking-disabled",
+                                )
+                            )
+                        m_ukhf = re.match(r"^\s*(UserKnownHostsFile|GlobalKnownHostsFile)(?:\s*=\s*|\s+)(.+)$", act, re.IGNORECASE)
+                        if m_ukhf:
+                            uk_val = m_ukhf.group(2).strip().strip("\"'").lower()
+                            if "/dev/null" in uk_val or uk_val == "none":
+                                findings.append(
+                                    AuditFinding(
+                                        rule_id="ssh-client-mitm-or-weak-policy",
+                                        severity="CRITICAL",
+                                        standard="NSA PP-26-4956 / OpenSSH / Plan B Wave B4.2",
+                                        location=f"{rel}:{lineno}",
+                                        summary=f"OpenSSH client discards known hosts (`{m_ukhf.group(1)} {m_ukhf.group(2).strip()}`), defeating host-key pinning.",
+                                        remediation="Remove `/dev/null` / `none` and use a verified `known_hosts` or `@cert-authority` P-384 CA (`ssh_client_pqc_hybrid_p384.conf`).",
+                                        matched_token="ssh-known-hosts-dev-null",
+                                    )
+                                )
+                        m_fa = re.match(r"^\s*ForwardAgent(?:\s*=\s*|\s+)['\"]?([A-Za-z0-9_-]+)['\"]?\s*$", act, re.IGNORECASE)
+                        if m_fa and m_fa.group(1).lower() == "yes":
+                            findings.append(
+                                AuditFinding(
+                                    rule_id="ssh-client-mitm-or-weak-policy",
+                                    severity="HIGH",
+                                    standard="OpenSSH Least Privilege / Plan B Wave B4.2",
+                                    location=f"{rel}:{lineno}",
+                                    summary="OpenSSH client enables `ForwardAgent yes`, exposing local signing keys to compromised remote hosts.",
+                                    remediation="Disable agent forwarding (`ForwardAgent no`) and use `ProxyJump` (`-J`) with short-lived P-384 certs (`ssh_client_pqc_hybrid_p384.conf`).",
+                                    matched_token="ssh-forward-agent-enabled",
+                                )
+                            )
+                        m_rsa = re.match(r"^\s*RequiredRSASize(?:\s*=\s*|\s+)['\"]?(\d+)['\"]?\s*$", act, re.IGNORECASE)
+                        if m_rsa and int(m_rsa.group(1)) < 3072:
+                            findings.append(
+                                AuditFinding(
+                                    rule_id="ssh-client-mitm-or-weak-policy",
+                                    severity="HIGH",
+                                    standard="NSA PP-26-4956 Action 2 / CNSA 2.0 / Plan B Wave B4.2",
+                                    location=f"{rel}:{lineno}",
+                                    summary=f"OpenSSH `RequiredRSASize {m_rsa.group(1)}` permits RSA keys below the 3072-bit floor.",
+                                    remediation="Enforce `RequiredRSASize 3072` (minimum) and migrate to P-384 certificates (`ssh_client_pqc_hybrid_p384.conf`).",
+                                    matched_token="ssh-weak-rsa-size",
+                                )
+                            )
+                        m_hka = re.match(
+                            r"^\s*(HostKeyAlgorithms|PubkeyAcceptedAlgorithms|PubkeyAcceptedKeyTypes|CASignatureAlgorithms)(?:\s*=\s*|\s+)(.+)$",
+                            act,
+                            re.IGNORECASE,
+                        )
+                        if m_hka:
+                            raw_list = m_hka.group(2).strip().strip("\"'").strip()
+                            # Respect OpenSSH `-` removal prefix (`-ssh-rsa` removes weak algorithms!)
+                            if not raw_list.startswith("-"):
+                                m_weak_k = _SSH_LEGACY_KEY_RE.search(raw_list)
+                                if m_weak_k:
+                                    findings.append(
+                                        AuditFinding(
+                                            rule_id="ssh-client-mitm-or-weak-policy",
+                                            severity="HIGH",
+                                            standard="NSA PP-26-4956 Action 2 / OpenSSH / Plan B Wave B4.2",
+                                            location=f"{rel}:{lineno}",
+                                            summary=f"OpenSSH `{m_hka.group(1)}` permits legacy/256-bit key algorithm (`{m_weak_k.group(0)}`).",
+                                            remediation="Restrict to P-384 and RSA-SHA2-512 certificates (`ecdsa-sha2-nistp384-cert-v01@openssh.com,ecdsa-sha2-nistp384,rsa-sha2-512`) (`ssh_client_pqc_hybrid_p384.conf`).",
+                                            matched_token="ssh-legacy-hostkey-or-pubkey-alg",
+                                        )
+                                    )
+
+                # CLI / CI / ProxyCommand / .env / .gitconfig SSH MITM bypass flags (with backslash continuation joining!)
+                if (
+                    is_ssh_b42_cfg
+                    or ext_lower in {".sh", ".yml", ".yaml", ".env", ".gitconfig"}
+                    or name_lower in {"makefile", "gnumakefile", "dockerfile", ".gitconfig", "gitconfig"}
+                    or name_lower.startswith((".env", "dockerfile"))
+                ):
+                    cli_joined: List[Tuple[int, str]] = []
+                    idx_c = 0
+                    while idx_c < len(active_lines):
+                        c_ln, c_buf = active_lines[idx_c]
+                        while c_buf.rstrip().endswith("\\") and idx_c + 1 < len(active_lines):
+                            idx_c += 1
+                            c_buf = c_buf.rstrip()[:-1] + " " + active_lines[idx_c][1].strip()
+                        cli_joined.append((c_ln, c_buf))
+                        idx_c += 1
+                    _SSH_CLI_MITM_RE = re.compile(
+                        r"(?:\b(?:ssh|scp|sftp|rsync)\b|GIT_SSH_COMMAND|ProxyCommand|sshCommand).*?(?:-o\s*['\"]?(?:StrictHostKeyChecking\s*[=\s]\s*(?:no|off)|(?:UserKnownHostsFile|GlobalKnownHostsFile)\s*[=\s]\s*(?:/dev/null|none))['\"]?)",
+                        re.IGNORECASE,
+                    )
+                    for lineno, act in cli_joined:
+                        if _SSH_CLI_MITM_RE.search(act):
+                            findings.append(
+                                AuditFinding(
+                                    rule_id="ssh-client-mitm-or-weak-policy",
+                                    severity="CRITICAL",
+                                    standard="NSA PP-26-4956 / OpenSSH CI Hygiene / Plan B Wave B4.2",
+                                    location=f"{rel}:{lineno}",
+                                    summary="SSH invocation disables host-key verification (`StrictHostKeyChecking=no` or `UserKnownHostsFile/GlobalKnownHostsFile=/dev/null`).",
+                                    remediation="Pin remote host keys or trust a P-384 `@cert-authority` CA in `known_hosts` instead of disabling host-key checks (`ssh_client_pqc_hybrid_p384.conf`).",
+                                    matched_token="ssh-cli-mitm-bypass",
+                                )
+                            )
+
+                    # HIGH-6 & L2-MEDIUM-1: Git CLI & environment MITM / unsigned commit flags
+                    if not is_ssh_b42_cfg:
+                        _GIT_SSL_ENV_RE = re.compile(r"\bGIT_SSL_NO_VERIFY\s*=\s*['\"]?(?:1|true|yes|on)['\"]?", re.IGNORECASE)
+                        _GIT_CLI_SSL_RE = re.compile(
+                            r"\bgit\b[^\n]*\s-c\s*['\"]?http\.(?:[^\s='\"]+\.)?sslVerify\s*=\s*(?:false|no|0|off)['\"]?",
+                            re.IGNORECASE,
+                        )
+                        _GIT_CLI_NOSIGN_RE = re.compile(
+                            r"\bgit\b[^\n]*(?:\s-c\s*['\"]?(?:commit|tag)\.gpgSign\s*=\s*(?:false|no|0|off)['\"]?|\b(?:commit|tag)\b[^\n]*--no-gpg-sign\b)",
+                            re.IGNORECASE,
+                        )
+                        _GIT_CLI_NOFSCK_RE = re.compile(
+                            r"\bgit\b[^\n]*\s-c\s*['\"]?(?:transfer|fetch|receive)\.fsckObjects\s*=\s*(?:false|no|0|off)['\"]?",
+                            re.IGNORECASE,
+                        )
+                        for lineno, act in cli_joined:
+                            if _GIT_SSL_ENV_RE.search(act) or _GIT_CLI_SSL_RE.search(act):
+                                findings.append(
+                                    AuditFinding(
+                                        rule_id="git-signing-policy-weak",
+                                        severity="CRITICAL",
+                                        standard="RFC 6125 / Plan B Wave B4.2 (Git Transport Security)",
+                                        location=f"{rel}:{lineno}",
+                                        summary="CI/shell command disables Git TLS certificate verification (`GIT_SSL_NO_VERIFY` or `git -c http.sslVerify=false`).",
+                                        remediation="Remove `GIT_SSL_NO_VERIFY` / `http.sslVerify=false` and configure trusted P-384 CA roots (`git_ssh_p384_signing.gitconfig`).",
+                                        matched_token="git-http-sslverify-disabled",
+                                    )
+                                )
+                            if _GIT_CLI_NOSIGN_RE.search(act):
+                                findings.append(
+                                    AuditFinding(
+                                        rule_id="git-signing-policy-weak",
+                                        severity="HIGH",
+                                        standard="SLSA v1.0 / Plan B Wave B4.2 (Git Commit Signing)",
+                                        location=f"{rel}:{lineno}",
+                                        summary="CI/shell Git invocation explicitly bypasses commit/tag signing (`--no-gpg-sign` or `gpgSign=false`).",
+                                        remediation="Remove signing bypass flags and enforce SSH P-384 signing (`git_ssh_p384_signing.gitconfig`).",
+                                        matched_token="git-commit-signing-disabled",
+                                    )
+                                )
+                            if _GIT_CLI_NOFSCK_RE.search(act):
+                                findings.append(
+                                    AuditFinding(
+                                        rule_id="git-signing-policy-weak",
+                                        severity="HIGH",
+                                        standard="SLSA v1.0 / Git Object Integrity / Plan B Wave B4.2",
+                                        location=f"{rel}:{lineno}",
+                                        summary="CI/shell Git invocation disables object integrity verification (`fsckObjects=false`).",
+                                        remediation="Enforce `fsckObjects=true` (`git_ssh_p384_signing.gitconfig`).",
+                                        matched_token="git-fsck-objects-disabled",
+                                    )
+                                )
+
+            # Plan B Wave B4.2: Container Admission Policy (Kyverno / Sigstore) & GitLab CI Supply-Chain Audit
+            if ext_lower in {".yml", ".yaml"} and active_lines:
+                _DOCKER_PINNED_SHA256_RE = re.compile(r"@sha256:[0-9a-fA-F]{64}$", re.IGNORECASE)
+                _WILDCARD_ID_RE = re.compile(r"^(?:\*|\^?\.\*\$?|\^?\.\+\$?|\^?https?://(?:\*|\.\*|\.\+)\$?)$")
+                _SHA40_GIT_RE = re.compile(r"^[0-9a-fA-F]{40}$")
+                _BARE_VAR_IMG_RE = re.compile(r"^\$(?:\{[A-Za-z_][A-Za-z0-9_]*\}|[A-Za-z_][A-Za-z0-9_]*)$")
+                _VAR_DIGEST_SUFFIX_RE = re.compile(r"@\$(?:\{[A-Za-z_][A-Za-z0-9_]*\}|[A-Za-z_][A-Za-z0-9_]*)$")
+                for doc_lines in _split_yaml_documents(active_lines):
+                    doc_events = iter_yaml_key_path_events(doc_lines)
+                    if not doc_events:
+                        continue
+                    doc_kind = ""
+                    doc_api = ""
+                    doc_has_verify_images = False
+                    for _ln, yp, yv, _ii in doc_events:
+                        yv_c = yv.strip().strip("\"'").strip().lower()
+                        if yp == ("kind",):
+                            doc_kind = yv_c
+                        elif yp == ("apiversion",):
+                            doc_api = yv_c
+                        if "verifyimages" in yp:
+                            doc_has_verify_images = True
+
+                    # 1. Kyverno ClusterPolicy / Policy (`verifyImages`)
+                    is_kyverno_verify = (
+                        ("kyverno.io" in doc_api or doc_kind in ("clusterpolicy", "policy"))
+                        and doc_has_verify_images
+                    )
+                    if is_kyverno_verify:
+                        seen_kyv: set = set()
+                        for lineno, ypath, yval, _is_item in doc_events:
+                            yv_raw = yval.strip().strip("\"'").strip()
+                            yv_l = yv_raw.lower()
+                            if (
+                                (ypath == ("spec", "validationfailureaction") and yv_l == "audit")
+                                or (
+                                    len(ypath) >= 2
+                                    and "validationfailureactionoverrides" in ypath
+                                    and ypath[-1] == "action"
+                                    and yv_l == "audit"
+                                )
+                            ):
+                                k_hit = (lineno, "kyverno-verify-images-audit-only")
+                                if k_hit not in seen_kyv:
+                                    seen_kyv.add(k_hit)
+                                    findings.append(
+                                        AuditFinding(
+                                            rule_id="supplychain-container-policy-weak",
+                                            severity="HIGH",
+                                            standard="SLSA v1.0 / Kubernetes Admission / Plan B Wave B4.2 (Kyverno)",
+                                            location=f"{rel}:{lineno}",
+                                            summary="Kyverno image-signature policy runs in non-blocking `Audit` mode (top-level or namespace override).",
+                                            remediation="Enforce `validationFailureAction: Enforce`, remove `Audit` overrides, and set `failurePolicy: Fail` (`kyverno_cosign_dual_verify_policy.yaml`).",
+                                            matched_token="kyverno-verify-images-audit-only",
+                                        )
+                                    )
+                            elif ypath == ("spec", "failurepolicy") and yv_l == "ignore":
+                                findings.append(
+                                    AuditFinding(
+                                        rule_id="supplychain-container-policy-weak",
+                                        severity="HIGH",
+                                        standard="SLSA v1.0 / Kubernetes Admission / Plan B Wave B4.2 (Kyverno)",
+                                        location=f"{rel}:{lineno}",
+                                        summary="Kyverno image-signature policy sets `failurePolicy: Ignore` (fails open on webhook timeout).",
+                                        remediation="Enforce `failurePolicy: Fail` for fail-closed admission (`kyverno_cosign_dual_verify_policy.yaml`).",
+                                        matched_token="kyverno-failure-policy-ignore",
+                                    )
+                                )
+                            elif "verifyimages" in ypath and (
+                                (ypath[-1] in ("verifydigest", "required") and yv_l == "false")
+                                or ("attestors" in ypath and ypath[-1] == "count" and yv_l == "0")
+                                or (ypath[-1] in ("attestors", "entries") and yv_raw == "[]")
+                            ):
+                                k_hit = (lineno, "kyverno-cosign-verification-weakened", ypath[-1])
+                                if k_hit not in seen_kyv:
+                                    seen_kyv.add(k_hit)
+                                    findings.append(
+                                        AuditFinding(
+                                            rule_id="supplychain-container-policy-weak",
+                                            severity="CRITICAL",
+                                            standard="SLSA v1.0 / Cosign Admission / Plan B Wave B4.2 (Kyverno)",
+                                            location=f"{rel}:{lineno}",
+                                            summary=f"Kyverno `verifyImages` disables mandatory signature/digest verification (`{ypath[-1]}: {yv_l}`).",
+                                            remediation="Enforce `verifyDigest: true`, `mutateDigest: true`, `required: true`, and `count >= 1` dual attestors (`kyverno_cosign_dual_verify_policy.yaml`).",
+                                            matched_token="kyverno-cosign-verification-weakened",
+                                        )
+                                    )
+                            elif "verifyimages" in ypath and (
+                                (ypath[-1] == "mutatedigest" and yv_l == "false")
+                                or (ypath[-1] in ("ignoretlog", "ignoresct") and yv_l == "true")
+                            ):
+                                findings.append(
+                                    AuditFinding(
+                                        rule_id="supplychain-container-policy-weak",
+                                        severity="HIGH",
+                                        standard="SLSA v1.0 / Cosign Admission / Plan B Wave B4.2 (Kyverno)",
+                                        location=f"{rel}:{lineno}",
+                                        summary=f"Kyverno `verifyImages` weakens transparency/digest enforcement (`{ypath[-1]}: {yv_l}`).",
+                                        remediation="Enforce `mutateDigest: true`, `ignoreTlog: false`, and `ignoreSCT: false` (`kyverno_cosign_dual_verify_policy.yaml`).",
+                                        matched_token="kyverno-cosign-verification-weakened",
+                                    )
+                                )
+                            elif (
+                                "verifyimages" in ypath
+                                and "keyless" in ypath
+                                and ypath[-1] in ("issuer", "subject", "issuerregexp", "subjectregexp")
+                                and _WILDCARD_ID_RE.match(yv_raw)
+                            ):
+                                k_hit = (lineno, "kyverno-cosign-wildcard-identity", ypath[-1])
+                                if k_hit not in seen_kyv:
+                                    seen_kyv.add(k_hit)
+                                    findings.append(
+                                        AuditFinding(
+                                            rule_id="supplychain-container-policy-weak",
+                                            severity="CRITICAL",
+                                            standard="SLSA v1.0 / Cosign Identity Pinning / Plan B Wave B4.2 (Kyverno)",
+                                            location=f"{rel}:{lineno}",
+                                            summary=f"Kyverno keyless attestor uses wildcard `{ypath[-1]}: {yv_raw}`, trusting arbitrary OIDC signers.",
+                                            remediation="Pin exact OIDC `issuer` and org-scoped `subjectRegExp` alongside secondary P-384 KMS key (`kyverno_cosign_dual_verify_policy.yaml`).",
+                                            matched_token="kyverno-cosign-wildcard-identity",
+                                        )
+                                    )
+
+                    # 2. Sigstore policy-controller ClusterImagePolicy (per-authority keyless identity validation!)
+                    if doc_kind == "clusterimagepolicy" or "policy.sigstore.dev" in doc_api:
+                        for lineno, ypath, yval, _is_item in doc_events:
+                            yv_raw = yval.strip().strip("\"'").strip()
+                            yv_l = yv_raw.lower()
+                            if ypath == ("spec", "mode") and yv_l == "warn":
+                                findings.append(
+                                    AuditFinding(
+                                        rule_id="supplychain-container-policy-weak",
+                                        severity="HIGH",
+                                        standard="SLSA v1.0 / Sigstore Policy Controller / Plan B Wave B4.2",
+                                        location=f"{rel}:{lineno}",
+                                        summary="Sigstore ClusterImagePolicy runs in non-blocking `spec.mode: warn`.",
+                                        remediation="Enforce `spec.mode: enforce` with dual keyless + P-384 KMS authorities (`kyverno_cosign_dual_verify_policy.yaml`).",
+                                        matched_token="sigstore-policy-warn-only",
+                                    )
+                                )
+                            elif len(ypath) >= 2 and ypath[-2:] == ("static", "action") and yv_l == "pass":
+                                findings.append(
+                                    AuditFinding(
+                                        rule_id="supplychain-container-policy-weak",
+                                        severity="CRITICAL",
+                                        standard="SLSA v1.0 / Sigstore Policy Controller / Plan B Wave B4.2",
+                                        location=f"{rel}:{lineno}",
+                                        summary="Sigstore ClusterImagePolicy configures `static.action: pass`, bypassing signature verification.",
+                                        remediation="Remove `static.action: pass` and require cryptographic OIDC + P-384 KMS verification (`kyverno_cosign_dual_verify_policy.yaml`).",
+                                        matched_token="sigstore-static-allow-all",
+                                    )
+                                )
+                            elif (
+                                "keyless" in ypath
+                                and ypath[-1] in ("issuer", "subject", "issuerregexp", "subjectregexp")
+                                and _WILDCARD_ID_RE.match(yv_raw)
+                            ):
+                                findings.append(
+                                    AuditFinding(
+                                        rule_id="supplychain-container-policy-weak",
+                                        severity="CRITICAL",
+                                        standard="SLSA v1.0 / Sigstore Policy Controller / Plan B Wave B4.2",
+                                        location=f"{rel}:{lineno}",
+                                        summary=f"Sigstore ClusterImagePolicy keyless identity uses wildcard `{ypath[-1]}: {yv_raw}`.",
+                                        remediation="Pin exact `issuer` and org-scoped `subjectRegExp` inside `keyless.identities` (`kyverno_cosign_dual_verify_policy.yaml`).",
+                                        matched_token="sigstore-wildcard-identity",
+                                    )
+                                )
+                        # L2-HIGH-2: Check EVERY `authorities[]` entry independently so valid Authority 1 cannot mask keyless Authority 2 lacking non-empty identities!
+                        for auth_evs in _extract_yaml_list_of_maps(doc_lines, "authorities"):
+                            auth_keyless_ln = 0
+                            auth_has_valid_id = False
+                            for a_ln, a_path, a_val in auth_evs:
+                                if "keyless" in a_path:
+                                    if not auth_keyless_ln:
+                                        auth_keyless_ln = a_ln
+                                    if a_path[-1] in ("issuer", "subject", "issuerregexp", "subjectregexp"):
+                                        v_id = a_val.strip().strip("\"'").strip()
+                                        if v_id and v_id != "[]":
+                                            auth_has_valid_id = True
+                            if auth_keyless_ln and not auth_has_valid_id:
+                                findings.append(
+                                    AuditFinding(
+                                        rule_id="supplychain-container-policy-weak",
+                                        severity="CRITICAL",
+                                        standard="SLSA v1.0 / Sigstore Policy Controller / Plan B Wave B4.2",
+                                        location=f"{rel}:{auth_keyless_ln}",
+                                        summary="Sigstore ClusterImagePolicy `keyless` authority omits non-empty `identities` issuer/subject constraints.",
+                                        remediation="Define explicit non-empty `identities` with pinned `issuer` and `subjectRegExp` (`kyverno_cosign_dual_verify_policy.yaml`).",
+                                        matched_token="sigstore-wildcard-identity",
+                                    )
+                                )
+
+                    # 3. GitLab CI signing/crypto pipelines (unpinned images + variable indirection + include pinning + keyless-only Cosign)
+                    doc_joined = "\n".join(a for _, a in doc_lines)
+                    is_gha_doc = (
+                        "gitlab" not in name_lower
+                        and bool(re.search(r"^\s*on\s*:", doc_joined, re.IGNORECASE | re.MULTILINE))
+                        and bool(re.search(r"\b(?:runs-on|uses)\s*:", doc_joined, re.IGNORECASE))
+                    )
+                    is_gitlab_ci_crypto = (
+                        not is_gha_doc
+                        and (
+                            "gitlab" in name_lower
+                            or (
+                                bool(re.search(r"^\s*stages\s*:", doc_joined, re.IGNORECASE | re.MULTILINE))
+                                and bool(re.search(r"^\s*script\s*:", doc_joined, re.IGNORECASE | re.MULTILINE))
+                            )
+                        )
+                        and bool(re.search(r"\b(?:cosign|sigstore|slsa|gpg|openssl|step)\b", doc_joined, re.IGNORECASE))
+                    )
+                    if is_gitlab_ci_crypto:
+                        # Collect top-level & job-level `variables:` map to resolve `$VAR` / `${VAR}` image indirection (HIGH-5)
+                        gl_vars: Dict[str, str] = {}
+                        for _ln, yp, yv, _ii in doc_events:
+                            if len(yp) >= 2 and yp[-2] == "variables":
+                                gl_vars[yp[-1].upper()] = yv.strip().strip("\"'").strip()
+
+                        def _resolve_gl_vars(val_s: str) -> str:
+                            cur_s = val_s
+                            for _ in range(3):
+                                def _sub_var(m_v: re.Match) -> str:
+                                    vn = (m_v.group(1) or m_v.group(2) or "").upper()
+                                    return gl_vars.get(vn, m_v.group(0))
+                                nxt_s = re.sub(r"\$\{([A-Za-z_][A-Za-z0-9_]*)\}|\$([A-Za-z_][A-Za-z0-9_]*)", _sub_var, cur_s)
+                                if nxt_s == cur_s:
+                                    break
+                                cur_s = nxt_s
+                            return cur_s
+
+                        # Audit GitLab CI `image:` / `image.name:` (including resolved variables & `$CI_REGISTRY/...:latest` prefixes!)
+                        for lineno, ypath, yval, _is_item in doc_events:
+                            if not ypath:
+                                continue
+                            if ypath[-1] == "image" or (len(ypath) >= 2 and ypath[-2:] == ("image", "name")):
+                                raw_img = yval.strip().strip("\"'").strip()
+                                if not raw_img or raw_img.startswith(("{", "[")):
+                                    continue
+                                resolved_img = _resolve_gl_vars(raw_img)
+                                if _BARE_VAR_IMG_RE.match(resolved_img) or _VAR_DIGEST_SUFFIX_RE.search(resolved_img):
+                                    continue
+                                if not _DOCKER_PINNED_SHA256_RE.search(resolved_img):
+                                    findings.append(
+                                        AuditFinding(
+                                            rule_id="supplychain-container-policy-weak",
+                                            severity="HIGH",
+                                            standard="SLSA v1.0 / Plan B Wave B4.2 (GitLab CI)",
+                                            location=f"{rel}:{lineno}",
+                                            summary=f"GitLab CI signing/crypto image `{resolved_img}` is not pinned to an immutable `@sha256:<64-hex>` digest.",
+                                            remediation="Pin CI signing images by immutable `@sha256:<64-hex>` digest (`gitlab_ci_cosign_p384_dual_sign.yml`).",
+                                            matched_token="gitlab-ci-unpinned-crypto-image",
+                                        )
+                                    )
+
+                        # L2-HIGH-1: Audit each GitLab CI `include:` entry independently (any key order: `ref:` before or after `project:`)
+                        for inc_evs in _extract_yaml_list_of_maps(doc_lines, "include"):
+                            inc_proj_ln = 0
+                            inc_proj_name = ""
+                            inc_proj_ref = ""
+                            for i_ln, i_path, i_val in inc_evs:
+                                v_clean = i_val.strip().strip("\"'").strip()
+                                if not i_path or not v_clean:
+                                    continue
+                                k_leaf = i_path[-1]
+                                if k_leaf == "remote":
+                                    findings.append(
+                                        AuditFinding(
+                                            rule_id="supplychain-container-policy-weak",
+                                            severity="HIGH",
+                                            standard="SLSA v1.0 / Plan B Wave B4.2 (GitLab CI Include Pinning)",
+                                            location=f"{rel}:{i_ln}",
+                                            summary=f"GitLab CI includes mutable remote template URL `{v_clean}`.",
+                                            remediation="Replace remote URL includes with SHA-pinned project includes (`ref: <40-hex-sha>`) (`gitlab_ci_cosign_p384_dual_sign.yml`).",
+                                            matched_token="gitlab-ci-unpinned-include",
+                                        )
+                                    )
+                                elif k_leaf == "component":
+                                    comp_ref = v_clean.rsplit("@", 1)[1] if "@" in v_clean else ""
+                                    if not _SHA40_GIT_RE.match(comp_ref):
+                                        findings.append(
+                                            AuditFinding(
+                                                rule_id="supplychain-container-policy-weak",
+                                                severity="HIGH",
+                                                standard="SLSA v1.0 / Plan B Wave B4.2 (GitLab CI Include Pinning)",
+                                                location=f"{rel}:{i_ln}",
+                                                summary=f"GitLab CI `include` component `{v_clean}` is not pinned to a 40-char commit SHA.",
+                                                remediation="Pin GitLab CI component to `@<40-hex-commit-sha>` (`gitlab_ci_cosign_p384_dual_sign.yml`).",
+                                                matched_token="gitlab-ci-unpinned-include",
+                                            )
+                                        )
+                                elif k_leaf == "project":
+                                    inc_proj_ln = i_ln
+                                    inc_proj_name = v_clean
+                                elif k_leaf == "ref":
+                                    inc_proj_ref = v_clean
+                            if inc_proj_ln and inc_proj_name and not _SHA40_GIT_RE.match(inc_proj_ref):
+                                findings.append(
+                                    AuditFinding(
+                                        rule_id="supplychain-container-policy-weak",
+                                        severity="HIGH",
+                                        standard="SLSA v1.0 / Plan B Wave B4.2 (GitLab CI Include Pinning)",
+                                        location=f"{rel}:{inc_proj_ln}",
+                                        summary=f"GitLab CI `include` project `{inc_proj_name}` is not pinned to a 40-char commit SHA (`ref: {inc_proj_ref or 'unset'}`).",
+                                        remediation="Pin included GitLab CI templates to an immutable 40-char commit SHA `ref` (`gitlab_ci_cosign_p384_dual_sign.yml`).",
+                                        matched_token="gitlab-ci-unpinned-include",
+                                    )
+                                )
+
+                        # Check GitLab CI Cosign commands for missing mandatory secondary P-384 KMS `--key`
+                        gl_joined_cmds: List[Tuple[int, str]] = []
+                        idx_gl = 0
+                        while idx_gl < len(doc_lines):
+                            s_ln, s_buf = doc_lines[idx_gl]
+                            while s_buf.rstrip().endswith("\\") and idx_gl + 1 < len(doc_lines):
+                                idx_gl += 1
+                                s_buf = s_buf.rstrip()[:-1] + " " + doc_lines[idx_gl][1].strip()
+                            gl_joined_cmds.append((s_ln, s_buf))
+                            idx_gl += 1
+                        _GL_COSIGN_RE = re.compile(r"\bcosign\s+(?:sign(?:-blob)?|attest)\b", re.IGNORECASE)
+                        _GL_KEY_RE = re.compile(
+                            r"(?:^|\s)(?:--key(?:\s+|=)|-k\s+)(?:\"[^\"]+\"|'[^']+'|(?![\"'])(?!$)[^\s\"';&|]+)"
+                        )
+                        gl_subcmds: List[Tuple[int, str]] = []
+                        for gln, gcmd in gl_joined_cmds:
+                            for subc in re.split(r"\s*(?:&&|\|\||;)\s*", gcmd):
+                                if _GL_COSIGN_RE.search(subc):
+                                    gl_subcmds.append((gln, subc))
+                        if gl_subcmds and not any(_GL_KEY_RE.search(subc) for _, subc in gl_subcmds):
+                            for cln in sorted({ln for ln, _ in gl_subcmds}):
+                                findings.append(
+                                    AuditFinding(
+                                        rule_id="supplychain-cosign-missing-secondary-kms",
+                                        severity="MEDIUM",
+                                        standard="Plan B Wave B4.2 Fail-Closed Dual Signing (GitLab CI)",
+                                        location=f"{rel}:{cln}",
+                                        summary="GitLab CI Cosign keyless OIDC signing/attestation has no secondary P-384 HSM/KMS signature (`--key`).",
+                                        remediation="Enforce fail-closed dual signing (Sigstore OIDC + mandatory P-384 KMS `--key`) (`gitlab_ci_cosign_p384_dual_sign.yml`).",
+                                        matched_token="cosign-keyless-only",
+                                    )
+                                )
+
+            # Plan B Wave B4.2: Git Commit/Tag Signing & GnuPG Weak Crypto Policy
+            if active_lines and (
+                ext_lower in {".gitconfig", ".conf", ".cfg", ".ini"}
+                or name_lower in {".gitconfig", "gitconfig", "gpg.conf", "gpg-agent.conf"}
+            ):
+                git_is_ctx = (
+                    ext_lower == ".gitconfig"
+                    or name_lower in {".gitconfig", "gitconfig"}
+                    or bool(
+                        re.search(
+                            r"^\s*\[(?:commit|tag|gpg(?:\s+\"[^\"]+\")?|transfer|fetch|receive)\]\s*$",
+                            full_active,
+                            re.IGNORECASE | re.MULTILINE,
+                        )
+                    )
+                    or (
+                        bool(re.search(r"^\s*\[http(?:\s+\"[^\"]+\")?\]\s*$", full_active, re.IGNORECASE | re.MULTILINE))
+                        and bool(re.search(r"\bsslverify\s*=", full_active, re.IGNORECASE))
+                    )
+                )
+                if git_is_ctx:
+                    git_sec = ""
+                    for lineno, act in active_lines:
+                        # Strip inline `;` outside quotes
+                        in_q_g = False
+                        cut_g = len(act)
+                        for idx_g, ch_g in enumerate(act):
+                            if ch_g == '"':
+                                in_q_g = not in_q_g
+                            elif ch_g == ";" and not in_q_g:
+                                cut_g = idx_g
+                                break
+                        gline = act[:cut_g].strip()
+                        if not gline:
+                            continue
+                        m_gsec = re.match(r"^\[\s*([A-Za-z0-9_-]+)(?:\s+\"[^\"]*\")?\s*\]$", gline)
+                        if m_gsec:
+                            git_sec = m_gsec.group(1).lower()
+                            continue
+                        m_gkv = re.match(r"^([A-Za-z0-9_-]+)\s*=\s*(.+)$", gline)
+                        if not m_gkv:
+                            continue
+                        gk = m_gkv.group(1).lower()
+                        gv = m_gkv.group(2).strip().strip("\"'").strip().lower()
+                        if git_sec in ("commit", "tag") and gk == "gpgsign" and gv in {"false", "no", "0", "off"}:
+                            findings.append(
+                                AuditFinding(
+                                    rule_id="git-signing-policy-weak",
+                                    severity="HIGH",
+                                    standard="SLSA v1.0 / Plan B Wave B4.2 (Git Commit Signing)",
+                                    location=f"{rel}:{lineno}",
+                                    summary=f"Git `[{git_sec}]` explicitly disables commit/tag signing (`gpgSign = {gv}`).",
+                                    remediation="Enable `gpgSign = true` with SSH P-384 signing (`gpg.format = ssh`) and `allowedSignersFile` (`git_ssh_p384_signing.gitconfig`).",
+                                    matched_token="git-commit-signing-disabled",
+                                )
+                            )
+                        elif git_sec in ("transfer", "fetch", "receive", "core") and gk == "fsckobjects" and gv in {"false", "no", "0", "off"}:
+                            findings.append(
+                                AuditFinding(
+                                    rule_id="git-signing-policy-weak",
+                                    severity="HIGH",
+                                    standard="SLSA v1.0 / Git Object Integrity / Plan B Wave B4.2",
+                                    location=f"{rel}:{lineno}",
+                                    summary=f"Git `[{git_sec}]` disables object integrity verification (`fsckObjects = {gv}`).",
+                                    remediation="Enforce `fsckObjects = true` across `[transfer]`, `[fetch]`, and `[receive]` (`git_ssh_p384_signing.gitconfig`).",
+                                    matched_token="git-fsck-objects-disabled",
+                                )
+                            )
+                        elif git_sec == "http" and gk == "sslverify" and gv in {"false", "no", "0", "off"}:
+                            findings.append(
+                                AuditFinding(
+                                    rule_id="git-signing-policy-weak",
+                                    severity="CRITICAL",
+                                    standard="RFC 6125 / Plan B Wave B4.2 (Git Transport Security)",
+                                    location=f"{rel}:{lineno}",
+                                    summary=f"Git `[http]` disables TLS certificate verification (`sslVerify = {gv}`), enabling MITM.",
+                                    remediation="Remove `sslVerify = false` and enforce TLS 1.3 + P-384 trusted CA verification (`git_ssh_p384_signing.gitconfig`).",
+                                    matched_token="git-http-sslverify-disabled",
+                                )
+                            )
+
+                # GnuPG weak digest/cipher preferences (`gpg.conf`, incl. RFC 4880 H1/H2/H3/H11 & S1..S4/S7/S11 codes!)
+                is_gpg_conf = name_lower in {"gpg.conf", "gpg-agent.conf"} or bool(
+                    re.search(
+                        r"^\s*(?:personal-digest-preferences|cert-digest-algo|digest-algo|s2k-digest-algo|personal-cipher-preferences|cipher-algo|s2k-cipher-algo)\b",
+                        full_active,
+                        re.IGNORECASE | re.MULTILINE,
+                    )
+                )
+                if is_gpg_conf:
+                    for lineno, act in active_lines:
+                        parts = act.strip().split()
+                        if len(parts) < 2:
+                            continue
+                        gdir = parts[0].lower()
+                        gvals = [p.strip("\"',").upper().replace("-", "") for p in parts[1:]]
+                        if gdir in ("personal-digest-preferences", "cert-digest-algo", "digest-algo", "s2k-digest-algo"):
+                            weak_d = [v for v in gvals if v in {"MD5", "SHA1", "RIPEMD160", "SHA224", "H1", "H2", "H3", "H11"}]
+                            if weak_d:
+                                findings.append(
+                                    AuditFinding(
+                                        rule_id="git-signing-policy-weak",
+                                        severity="HIGH",
+                                        standard="NSA PP-26-4956 Action 2 / GnuPG / Plan B Wave B4.2",
+                                        location=f"{rel}:{lineno}",
+                                        summary=f"GnuPG `{gdir}` permits weak hash digest {weak_d}.",
+                                        remediation="Restrict GnuPG digests to `SHA512 SHA384` or migrate Git signing to SSH P-384 (`git_ssh_p384_signing.gitconfig`).",
+                                        matched_token="gpg-weak-digest-algo",
+                                    )
+                                )
+                        elif gdir in ("personal-cipher-preferences", "cipher-algo", "s2k-cipher-algo"):
+                            weak_c = [
+                                v for v in gvals
+                                if v in {"3DES", "CAST5", "IDEA", "BLOWFISH", "AES", "AES128", "CAMELLIA128", "S1", "S2", "S3", "S4", "S7", "S11"}
+                            ]
+                            if weak_c:
+                                findings.append(
+                                    AuditFinding(
+                                        rule_id="git-signing-policy-weak",
+                                        severity="HIGH",
+                                        standard="NSA PP-26-4956 Action 2 / GnuPG / Plan B Wave B4.2",
+                                        location=f"{rel}:{lineno}",
+                                        summary=f"GnuPG `{gdir}` permits legacy/128-bit cipher {weak_c}.",
+                                        remediation="Restrict GnuPG ciphers to `AES256` or migrate Git signing to SSH P-384 (`git_ssh_p384_signing.gitconfig`).",
+                                        matched_token="gpg-weak-cipher-algo",
+                                    )
+                                )
 
     # REX-002: Apply audited `.cryptoshieldignore` & inline suppressions (NEVER suppressing secret/key-leak rules!)
     active_findings: List[AuditFinding] = []
