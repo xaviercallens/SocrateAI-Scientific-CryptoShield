@@ -1,0 +1,17 @@
+# Plan B [P0.4 / Wave B2.4] — Plonky3 / WHIR Hash-Based STARK & FRI Soundness Policy
+# Epistemic basis: VERIFIED_MATH / PEER_REVIEWED (Ben-Sasson FRI / Johnson bound, ethSTARK, Plonky3/WHIR).
+# Enforces >=124-bit conjectured and >=100-bit proven Johnson-bound FRI soundness with 124-bit extension field & 256-bit hash.
+apiVersion: zk.socrateai.org/v1
+kind: Plonky3FriWhirSecurityPolicy
+metadata:
+  name: prod-plonky3-whir-stark-floor
+spec:
+  field_profile: KoalaBear_Ext4_124b
+  hash_commitment: BLAKE3_256
+  log_blowup_min: 3
+  num_queries_min: 56
+  pow_grinding_bits_min: 16
+  extension_field_bits_min: 124
+  min_conjectured_bits: 124
+  min_proven_johnson_bits: 100
+  forbid_pairing_snark_wrapper: true

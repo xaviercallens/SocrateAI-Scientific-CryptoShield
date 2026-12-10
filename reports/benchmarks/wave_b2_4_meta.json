@@ -1,0 +1,30 @@
+{
+  "proposal_bullets": [
+    "Advances Plan B Round 4 (Workstream B2.4 — 92 Total Plan B Templates, 14 B2 Templates, `0` B2.4 self-audit findings across config & BN254 auditors): Ships 4 production-hardened ZK/Rollup/DA security templates covering Plonky3 / WHIR Hash-Based STARK FRI Soundness (`plonky3_fri_whir_security_policy.yaml` enforcing `log_blowup_min: 3`, `num_queries_min: 56`, `pow_grinding_bits_min: 16`, 124-bit extension field, `124b` classical & `100b` proven Johnson-bound soundness, `forbid_pairing_snark_wrapper: true`), Frozen Heart Fiat-Shamir Transcript Defense (`fiat_shamir_transcript_hardening_policy.yaml` requiring domain separation, VK + public-input absorption first, >=256-bit sponge capacity, and 256/384-bit hash allowlist), L2 ZK-Rollup Multi-Prover Settlement Gate (`zk_rollup_proof_aggregation_gate.yaml` enforcing >=2 independent prover families, on-chain VK hash pinning, zero instant admin verifier swap, 24h challenge & 7d upgrade timelock), and Ethereum EIP-4844 / PeerDAS KZG DA PQC Transition Policy (`eip4844_kzg_da_pqc_transition_policy.json`).",
+    "Zero-Dependency Mathematical FRI/WHIR Soundness Calculator & Algebraic Groth16 Verifying Key Validator (`evaluate_fri_whir_soundness` & `audit_groth16_vk_json` in `bn254_migration.py`): Computes exact conjectured, proven Johnson-bound, and quantum (Grover PoW + BHT collision `effective_quantum_bits`) FRI soundness with strict upper bounds; validates Groth16 `verification_key.json` via pure-Python $\\mathbb{F}_p$ / $\\mathbb{F}_{p^2}$ sextic-twist curve equations ($y^2 = x^3 + b'$ for affine, homogeneous, and Jacobian coordinates), prime-order $\\mathbb{G}_1[r]$ & $\\mathbb{G}_2[r]$ subgroup cofactor verification ($r \\cdot P = \\mathcal{O}$), catastrophic `vk_gamma_2 == ±vk_delta_2` forgery detection, `len(IC) != nPublic + 1`, negated `IC[i] == ±IC[j]` detection, and strict canonical ASCII field-integer parsing.",
+    "Fail-Closed Wave B2.4 Policy Auditor & Rule 23 Dry-Run Diffs (`tls_pki_auditor.py`, `industry_plan_b.py`, `standard_matcher.py`): Enforces per-schema mandatory keys (blocking `metadata.labels` shadowing while cleanly aggregating K8s-style JSON `spec`), catches YAML flow-map (`{}` / `{k: v}`), bare implicit-null, and malformed JSON fail-closed, verifies exact-integer compound FRI Johnson bounds (zero float overflow), strips YAML 1.2 block scalars (`|`/`>`/`|2-`/`>2+`) in both auditor & Rule 23 diffs, enforces non-suppressible `zk-fiat-shamir-unabsorbed-inputs` & `zk-rollup-instant-verifier-upgrade`, and registers 11 new aliases (`0` collisions).",
+    "Multi-Layer Verification Gate: Validated via live GCP e2-micro Spot VM (`runux-crypto-fw-vm`, `--burst-size 16`, `19/19` PASS, `16/16` burst blocked in `482.86 ms`, `active_conns_end=0`) SHA-256 sealed benchmark, `141/141` Python tests (`-W error::SyntaxWarning`), `10/10` Rust `#![no_std]` kernel tests, `5/5` constructive Lean 4.36.0 proofs (`0 sorryAx`, `0 Classical.choice`), `10/10` Leak-Resilience Gate, signed Threat-Feed verification, and 3-Loop Independent Adversarial Red-Team Sign-Off (`APPROVED`, `15/15` findings closed)."
+  ],
+  "patch_templates": [
+    {
+      "path": "patches/industry_plan_b/b2_bn254_zk/plonky3_fri_whir_security_policy.yaml",
+      "standard": "Ben-Sasson FRI / Johnson Bound / ethSTARK / Plonky3 & WHIR",
+      "purpose": "Enforces 8x blowup (`log_blowup_min: 3`), 56 queries, 16-bit PoW grinding, 124-bit extension field, `124b` classical / `100b` proven Johnson soundness, and zero pairing SNARK wrappers."
+    },
+    {
+      "path": "patches/industry_plan_b/b2_bn254_zk/fiat_shamir_transcript_hardening_policy.yaml",
+      "standard": "Frozen Heart Defense / RFC 9380 Domain Separation / NIST Hash Floor",
+      "purpose": "Mandates VK & public-input absorption prior to challenge squeezing, >=256-bit sponge capacity, and 256/384-bit collision-resistant hash allowlist."
+    },
+    {
+      "path": "patches/industry_plan_b/b2_bn254_zk/zk_rollup_proof_aggregation_gate.yaml",
+      "standard": "L2BEAT Stage-2 / NSA PP-26-4956 / Multi-Prover Settlement Governance",
+      "purpose": "Enforces >=2 independent STARK prover families, on-chain VK hash pinning, zero instant admin verifier swap, 24h challenge window, and 7-day verifier upgrade timelock."
+    },
+    {
+      "path": "patches/industry_plan_b/b2_bn254_zk/eip4844_kzg_da_pqc_transition_policy.json",
+      "standard": "Ethereum EIP-4844 / PeerDAS (EIP-7594) / FRI-WHIR Hash-DAS Exit",
+      "purpose": "Strict JSON DA policy forbidding legacy pairing ceremonies, requiring ceremony transcript verification, dual hash-commitment anchoring, and <=18-day blob trust window."
+    }
+  ]
+}

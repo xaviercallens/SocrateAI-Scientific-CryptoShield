@@ -6446,6 +6446,83 @@ peer-transport-security:
 """
 
 # ---------------------------------------------------------------------------
+# Plan B Round 4 — Wave B2.4: Plonky3/WHIR FRI Soundness, Fiat-Shamir
+# Transcript Hardening, ZK-Rollup Multi-Prover Gate & EIP-4844 KZG DA Transition
+# ---------------------------------------------------------------------------
+
+PLONKY3_FRI_WHIR_SECURITY_POLICY_YAML = """# Plan B [P0.4 / Wave B2.4] — Plonky3 / WHIR Hash-Based STARK & FRI Soundness Policy
+# Epistemic basis: VERIFIED_MATH / PEER_REVIEWED (Ben-Sasson FRI / Johnson bound, ethSTARK, Plonky3/WHIR).
+# Enforces >=124-bit conjectured and >=100-bit proven Johnson-bound FRI soundness with 124-bit extension field & 256-bit hash.
+apiVersion: zk.socrateai.org/v1
+kind: Plonky3FriWhirSecurityPolicy
+metadata:
+  name: prod-plonky3-whir-stark-floor
+spec:
+  field_profile: KoalaBear_Ext4_124b
+  hash_commitment: BLAKE3_256
+  log_blowup_min: 3
+  num_queries_min: 56
+  pow_grinding_bits_min: 16
+  extension_field_bits_min: 124
+  min_conjectured_bits: 124
+  min_proven_johnson_bits: 100
+  forbid_pairing_snark_wrapper: true
+"""
+
+FIAT_SHAMIR_TRANSCRIPT_HARDENING_POLICY_YAML = """# Plan B [P0.4 / Wave B2.4] — Frozen Heart Defense: Fiat-Shamir Transcript Integrity Policy
+# Epistemic basis: VERIFIED_MATH / OFFICIAL_POLICY (Frozen Heart disclosure, RFC 9380 domain separation).
+# Prevents forged ZK proofs from unabsorbed public inputs, missing VK absorption, or weak/truncated transcript sponges.
+apiVersion: zk.socrateai.org/v1
+kind: FiatShamirTranscriptPolicy
+metadata:
+  name: prod-fiat-shamir-transcript-guard
+spec:
+  require_domain_separation_tag: true
+  absorb_vk_and_public_inputs_first: true
+  forbid_unabsorbed_public_inputs: true
+  forbid_legacy_or_truncated_hash: true
+  sponge_capacity_bits_min: 256
+  hash_function_allowlist:
+    - BLAKE3
+    - SHA3-256
+    - SHA-384
+    - POSEIDON2-256
+"""
+
+ZK_ROLLUP_PROOF_AGGREGATION_GATE_YAML = """# Plan B [P0.4 / Wave B2.4] — L2 ZK-Rollup Multi-Prover Diversity & Verifier Timelock Settlement Policy
+# Epistemic basis: OFFICIAL_POLICY / OPERATIONAL_GOVERNANCE (NSA PP-26-4956, L2BEAT Stage-2 defense-in-depth).
+# Eliminates single-prover pairing trust and instant admin verifier-swap risk via multi-prover quorum + 7-day timelock.
+apiVersion: zk.socrateai.org/v1
+kind: ZkRollupSettlementGatePolicy
+metadata:
+  name: prod-l2-multi-prover-settlement-gate
+spec:
+  require_multi_prover_diversity: true
+  min_independent_prover_families: 2
+  forbid_single_pairing_settlement: true
+  require_onchain_vk_hash_pinning: true
+  forbid_instant_admin_verifier_upgrade: true
+  challenge_window_seconds_min: 86400
+  require_timelock_verifier_upgrade_seconds_min: 604800
+  approved_prover_families:
+    - SP1_COMPRESSED_STARK
+    - RISC0_SUCCINCT_STARK
+    - PLONKY3_WHIR_STARK
+"""
+
+EIP4844_KZG_DA_PQC_TRANSITION_POLICY_JSON = """{
+  "schema": "socrateai.eip4844_kzg_da_pqc_transition_policy/v1",
+  "epistemic_tag": "OFFICIAL_POLICY / PEER_REVIEWED",
+  "da_commitment_scheme": "EIP-4844-KZG-INTERIM",
+  "pqc_da_migration_target": "FRI-WHIR-HASH-DAS",
+  "forbid_legacy_pairing_ceremony": true,
+  "require_ceremony_transcript_verification": true,
+  "require_da_hash_commitment_dual_anchor": true,
+  "max_blob_finality_trust_window_days": 18
+}
+"""
+
+# ---------------------------------------------------------------------------
 # Industry Patch Kit Generator (`patches/industry_plan_b/`)
 # ---------------------------------------------------------------------------
 
@@ -6493,6 +6570,10 @@ def generate_industry_plan_b_kit(out_dir: Path) -> Dict[str, Any]:
         "b2_bn254_zk/risc0_stark_verifier_policy.rs": RISC0_STARK_VERIFIER_POLICY_RS,
         "b2_bn254_zk/noir_barretenberg_migration_policy.yaml": NOIR_BARRETENBERG_MIGRATION_POLICY_YAML,
         "b2_bn254_zk/cairo_stwo_stark_settlement_verifier.cairo": CAIRO_STWO_STARK_SETTLEMENT_VERIFIER_CAIRO,
+        "b2_bn254_zk/plonky3_fri_whir_security_policy.yaml": PLONKY3_FRI_WHIR_SECURITY_POLICY_YAML,
+        "b2_bn254_zk/fiat_shamir_transcript_hardening_policy.yaml": FIAT_SHAMIR_TRANSCRIPT_HARDENING_POLICY_YAML,
+        "b2_bn254_zk/zk_rollup_proof_aggregation_gate.yaml": ZK_ROLLUP_PROOF_AGGREGATION_GATE_YAML,
+        "b2_bn254_zk/eip4844_kzg_da_pqc_transition_policy.json": EIP4844_KZG_DA_PQC_TRANSITION_POLICY_JSON,
         "b3_vpn_ipsec/libreswan_rfc8784_ppk.conf": LIBRESWAN_RFC8784_PPK_CONF,
         "b3_vpn_ipsec/strongswan_rfc8784_ppk_swanctl.conf": STRONGSWAN_RFC8784_PPK_SWANCTL_CONF,
         "b3_vpn_ipsec/rosenpass_wireguard_hybrid.toml": ROSENPASS_WIREGUARD_HYBRID_TOML,
@@ -6552,7 +6633,7 @@ def generate_industry_plan_b_kit(out_dir: Path) -> Dict[str, Any]:
         written.append(rel)
 
     manifest = {
-        "kit_version": "2.21.0-planb-wave-b1-edge-certmgr-gateway-etcd",
+        "kit_version": "2.22.0-planb-wave-b2-zk-rollup-kzg-fiat-shamir",
         "scope": "Plan B General Industry Quick-Win Non-PQC & Hybrid Protection Suite (Workstreams B1-B6)",
         "epistemic_basis": "OFFICIAL_POLICY (Chrome 164 Mar 15 2027, NSA PP-26-4956, NIST IR 8547, RFC 8784, RFC 8725, RFC 10024, EIP-2537, BIP-360 P2MR)",
         "workstreams": {
@@ -6596,6 +6677,10 @@ def generate_industry_plan_b_kit(out_dir: Path) -> Dict[str, Any]:
                 "RISC Zero Native Succinct STARK Receipt Policy Gate & Dev-Mode Guard (Rust)",
                 "Aztec Noir / Barretenberg & zkVM Pairing-Exit FRI Security Policy YAML",
                 "Starknet / Cairo 2.x Native Stwo Hash-Based STARK Settlement Gate (Cairo)",
+                "Plonky3 / WHIR Hash-Based STARK & FRI Soundness Policy YAML",
+                "Frozen Heart Defense: Fiat-Shamir Transcript Integrity Policy YAML",
+                "L2 ZK-Rollup Multi-Prover Diversity & Verifier Timelock Settlement Policy YAML",
+                "Ethereum EIP-4844 / PeerDAS KZG DA & FRI-WHIR PQC Transition Policy JSON",
             ],
             "B3_P1_VPN_IPsec": [
                 "Libreswan RFC 8784 Mandatory PPK",
@@ -6952,6 +7037,7 @@ _RULE_TO_WORKSTREAM: Dict[str, Tuple[str, str, str]] = {
     "zkvm-bn254-wrapper-downgrade": ("B2", "P0", "Switch SP1/RISC0/Cairo off BN254 Groth16/PLONK wrappers onto native compressed/succinct/Stwo STARK (`sp1_hash_stark_prover_policy.rs`, `risc0_stark_verifier_policy.rs`, `cairo_stwo_stark_settlement_verifier.cairo`)"),
     "zkvm-dev-mode-or-weak-fri": ("B2", "P0", "Disable `RISC0_DEV_MODE`/`SP1_PROVER=mock`/FakeReceipt bypasses and enforce >=100-bit FRI security floor (`noir_barretenberg_migration_policy.yaml`)"),
     "zkvm-stark-wrapper-or-devmode": ("B2", "P0", "Eliminate zkVM BN254 SNARK wrappers, dev/mock prover bypasses, and sub-100-bit FRI configs (Wave B2.3 templates)"),
+    "zk-fri-fiatshamir-rollup-weak": ("B2", "P0", "Enforce >=118b Plonky3/WHIR FRI soundness (`plonky3_fri_whir_security_policy.yaml`), Fiat-Shamir domain separation & input absorption (`fiat_shamir_transcript_hardening_policy.yaml`), multi-prover ZK-Rollup timelock (`zk_rollup_proof_aggregation_gate.yaml`), and EIP-4844 KZG DA dual-anchor (`eip4844_kzg_da_pqc_transition_policy.json`)"),
     # B3 [P1] VPN / IKE / DH / Service Mesh
     "crypto-deprecated-dh-ike": ("B3", "P1", "Strip IKE groups 22-24 & MODP<=2048/ffdhe2048; enable RFC 8784 mandatory PPK / WireGuard PSK"),
     "vpn-wireguard-missing-psk": ("B3", "P1", "Add mandatory 256-bit PresharedKey per WireGuard [Peer] and rotate via Rosenpass (`wireguard_hardened_psk.conf`)"),
@@ -7176,6 +7262,8 @@ def _rewrite_config_line_safely(
     is_json_file: bool = False,
     is_otel_file: bool = False,
     is_gov_b63_policy_file: bool = False,
+    is_zk_b24_policy_file: bool = False,
+    in_yaml_block_scalar: bool = False,
     cloudflare_res_type: str = "",
     cloudflare_setting_id: str = "",
     yaml_doc_is_certmgr: bool = False,
@@ -8547,9 +8635,9 @@ def _rewrite_config_line_safely(
                 updated = f"{cf_lead}{cf_body}"
                 notes.append(f'Enable Cloudflare zone_setting {cloudflare_setting_id} = "on" (Wave B1.4)')
 
-    # Rule 20 & 21 (Wave B5.3 / B6.3): Custody & Governance Attestation Policy safe dry-run boolean guardrails
+    # Rule 20, 21 & 23 (Wave B5.3 / B6.3 / B2.4): Custody, Governance & ZK Rollup/FRI/KZG Policy safe dry-run boolean guardrails
     # Strictly string-aware for JSON (never mutates JSON string values!) and line-anchored for YAML!
-    if is_custody_policy_file or is_gov_b63_policy_file:
+    if is_custody_policy_file or is_gov_b63_policy_file or is_zk_b24_policy_file:
         _CUSTODY_SET_FALSE_KEYS = frozenset({
             "key_extractable",
             "allow_raw_hash_blind_signing",
@@ -8582,6 +8670,21 @@ def _rewrite_config_line_safely(
                 "require_signed_cbom_attestation",
                 "forbid_unverified_waivers",
             }) if is_gov_b63_policy_file else frozenset()
+        ) | (
+            frozenset({
+                "forbid_pairing_snark_wrapper",
+                "require_domain_separation_tag",
+                "absorb_vk_and_public_inputs_first",
+                "forbid_unabsorbed_public_inputs",
+                "forbid_legacy_or_truncated_hash",
+                "require_multi_prover_diversity",
+                "forbid_single_pairing_settlement",
+                "require_onchain_vk_hash_pinning",
+                "forbid_instant_admin_verifier_upgrade",
+                "forbid_legacy_pairing_ceremony",
+                "require_ceremony_transcript_verification",
+                "require_da_hash_commitment_dual_anchor",
+            }) if is_zk_b24_policy_file else frozenset()
         )
         if is_json_file:
             # Walk JSON tokens on the line so string VALUES like `"notes": "Never set allow_delegatecall: true"` are NEVER mutated!
@@ -8631,12 +8734,14 @@ def _rewrite_config_line_safely(
                     pos_j += 1
             if changed_f or changed_t:
                 updated = "".join(out_chunks)
+                _pol_tag = "ZK/FRI/Rollup/KZG policy (Wave B2.4)" if is_zk_b24_policy_file else "custody/governance policy (Wave B5.3/B6.3)"
                 if changed_f:
-                    notes.append("Harden custody/governance policy guardrail to fail-closed false (Wave B5.3/B6.3)")
+                    notes.append(f"Harden {_pol_tag} guardrail to fail-closed false")
                 if changed_t:
-                    notes.append("Harden custody/governance policy guardrail to fail-closed true (Wave B5.3/B6.3)")
-        else:
-            # YAML: strictly line-start anchored so prose values like `description: "Never set key_extractable: true"` are NEVER mutated!
+                    notes.append(f"Harden {_pol_tag} guardrail to fail-closed true")
+        elif not in_yaml_block_scalar:
+            # YAML: strictly line-start anchored & outside `|`/`>` block scalars so doc prose is NEVER mutated!
+            _pol_tag = "ZK/FRI/Rollup/KZG policy (Wave B2.4)" if is_zk_b24_policy_file else "custody/governance policy (Wave B5.3/B6.3)"
             if _CUSTODY_SET_FALSE_KEYS:
                 _cf_yaml = re.compile(
                     r'^(\s*(?:-\s+)?(?:"(?:' + "|".join(sorted(_CUSTODY_SET_FALSE_KEYS)) + r')"|\'(?:' + "|".join(sorted(_CUSTODY_SET_FALSE_KEYS)) + r')\'|(?:' + "|".join(sorted(_CUSTODY_SET_FALSE_KEYS)) + r'))\s*:\s*)(?:true|yes|on)(\s*)$',
@@ -8647,7 +8752,7 @@ def _rewrite_config_line_safely(
                 m_cfy = None
             if m_cfy:
                 updated = f"{m_cfy.group(1)}false{m_cfy.group(2)}"
-                notes.append("Harden custody/governance policy guardrail to fail-closed false (Wave B5.3/B6.3)")
+                notes.append(f"Harden {_pol_tag} guardrail to fail-closed false")
             elif _CUSTODY_SET_TRUE_KEYS:
                 _ct_yaml = re.compile(
                     r'^(\s*(?:-\s+)?(?:"(?:' + "|".join(sorted(_CUSTODY_SET_TRUE_KEYS)) + r')"|\'(?:' + "|".join(sorted(_CUSTODY_SET_TRUE_KEYS)) + r')\'|(?:' + "|".join(sorted(_CUSTODY_SET_TRUE_KEYS)) + r'))\s*:\s*)(?:false|no|off)(\s*)$',
@@ -8656,7 +8761,7 @@ def _rewrite_config_line_safely(
                 m_cty = _ct_yaml.match(updated)
                 if m_cty:
                     updated = f"{m_cty.group(1)}true{m_cty.group(2)}"
-                    notes.append("Harden custody/governance policy guardrail to fail-closed true (Wave B5.3/B6.3)")
+                    notes.append(f"Harden {_pol_tag} guardrail to fail-closed true")
 
     return f"{updated}{trail_ws}{comment}{eol}", notes
 
@@ -8684,6 +8789,7 @@ _RULE_TO_STANDARD_FALLBACK: Dict[str, str] = {
     "zkvm-bn254-wrapper-downgrade": "bn254",
     "zkvm-dev-mode-or-weak-fri": "risc0-dev-mode",
     "zkvm-stark-wrapper-or-devmode": "bn254",
+    "zk-fri-fiatshamir-rollup-weak": "zk-fiat-shamir-unabsorbed-inputs",
     "crypto-deprecated-dh-ike": "modp2048",
     "vpn-wireguard-missing-psk": "wireguard-no-psk",
     "vpn-openvpn-weak-crypto": "openvpn-cbc",
@@ -8897,8 +9003,17 @@ def generate_industry_remediation_plan(
                 )
             )
         )
-        # Keep `.json` scoped strictly to Wave B5.3 custody & Wave B6.3 governance attestation policies!
-        if is_json_file and not (is_custody_policy_file or is_gov_b63_policy_file):
+        is_zk_b24_policy_file = (
+            path.suffix.lower() in {".yaml", ".yml", ".json"}
+            and bool(
+                re.search(
+                    r"\b(?:Plonky3FriWhirSecurityPolicy|FiatShamirTranscriptPolicy|ZkRollupSettlementGatePolicy|eip4844_kzg_da_pqc_transition_policy|log_blowup_min|num_queries_min|pow_grinding_bits_min|extension_field_bits_min|min_conjectured_bits|min_proven_johnson_bits|forbid_pairing_snark_wrapper|require_domain_separation_tag|absorb_vk_and_public_inputs_first|forbid_unabsorbed_public_inputs|forbid_legacy_or_truncated_hash|sponge_capacity_bits_min|hash_function_allowlist|require_multi_prover_diversity|min_independent_prover_families|forbid_single_pairing_settlement|require_onchain_vk_hash_pinning|forbid_instant_admin_verifier_upgrade|challenge_window_seconds_min|require_timelock_verifier_upgrade_seconds_min|forbid_legacy_pairing_ceremony|require_ceremony_transcript_verification|require_da_hash_commitment_dual_anchor|max_blob_finality_trust_window_days)\b",
+                    custody_probe_text,
+                )
+            )
+        )
+        # Keep `.json` scoped strictly to Wave B5.3 custody, Wave B6.3 governance & Wave B2.4 ZK DA policies!
+        if is_json_file and not (is_custody_policy_file or is_gov_b63_policy_file or is_zk_b24_policy_file):
             continue
         is_swanctl = path.name.lower() == "swanctl.conf" or (
             bool(re.search(r"\bconnections\s*\{", full_orig, re.IGNORECASE))
@@ -9008,11 +9123,27 @@ def generate_industry_remediation_plan(
         yaml_doc_certmgr_alg_by_lineno: Dict[int, str] = {}
         yaml_doc_is_gateway_api_by_lineno: Dict[int, bool] = {}
         yaml_doc_is_etcd_by_lineno: Dict[int, bool] = {}
+        yaml_block_scalar_lines: set = set()
         if path.suffix.lower() in {".yml", ".yaml"}:
             active_for_yaml = [
                 (idx + 1, _split_line_and_comment(ln, is_properties=False)[0])
                 for idx, ln in enumerate(orig_lines)
             ]
+            # RT-B24-H5: Identify YAML block-scalar (`|` / `>`) body lines so prose inside annotations/docs is NEVER mutated!
+            bs_indent: Optional[int] = None
+            for ln_no, ln_act in active_for_yaml:
+                stripped_bs = ln_act.strip()
+                if bs_indent is not None:
+                    if not stripped_bs:
+                        yaml_block_scalar_lines.add(ln_no)
+                        continue
+                    cur_ind_bs = len(ln_act) - len(ln_act.lstrip(" \t"))
+                    if cur_ind_bs > bs_indent:
+                        yaml_block_scalar_lines.add(ln_no)
+                        continue
+                    bs_indent = None
+                if re.match(r"^\s*[^:#]+:\s*[|>](?:[+-]\d*|\d+[+-]?)?\s*$", ln_act):
+                    bs_indent = len(ln_act) - len(ln_act.lstrip(" \t"))
             # Split per YAML document (`---` / `...`) so `kind:` never leaks across documents
             doc_slices: List[List[Tuple[int, str]]] = []
             cur_doc: List[Tuple[int, str]] = []
@@ -9406,6 +9537,8 @@ def generate_industry_remediation_plan(
                 is_json_file=is_json_file,
                 is_otel_file=yaml_doc_is_otel_by_lineno.get(idx + 1, False),
                 is_gov_b63_policy_file=is_gov_b63_policy_file,
+                is_zk_b24_policy_file=is_zk_b24_policy_file,
+                in_yaml_block_scalar=((idx + 1) in yaml_block_scalar_lines),
                 cloudflare_res_type=line_hcl_res,
                 cloudflare_setting_id=cf_setting_id_by_lineno.get(idx + 1, ""),
                 yaml_doc_is_certmgr=yaml_doc_is_certmgr_by_lineno.get(idx + 1, False),

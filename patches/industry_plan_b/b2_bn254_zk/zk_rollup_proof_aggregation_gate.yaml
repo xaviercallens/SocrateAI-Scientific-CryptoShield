@@ -1,0 +1,19 @@
+# Plan B [P0.4 / Wave B2.4] — L2 ZK-Rollup Multi-Prover Diversity & Verifier Timelock Settlement Policy
+# Epistemic basis: OFFICIAL_POLICY / OPERATIONAL_GOVERNANCE (NSA PP-26-4956, L2BEAT Stage-2 defense-in-depth).
+# Eliminates single-prover pairing trust and instant admin verifier-swap risk via multi-prover quorum + 7-day timelock.
+apiVersion: zk.socrateai.org/v1
+kind: ZkRollupSettlementGatePolicy
+metadata:
+  name: prod-l2-multi-prover-settlement-gate
+spec:
+  require_multi_prover_diversity: true
+  min_independent_prover_families: 2
+  forbid_single_pairing_settlement: true
+  require_onchain_vk_hash_pinning: true
+  forbid_instant_admin_verifier_upgrade: true
+  challenge_window_seconds_min: 86400
+  require_timelock_verifier_upgrade_seconds_min: 604800
+  approved_prover_families:
+    - SP1_COMPRESSED_STARK
+    - RISC0_SUCCINCT_STARK
+    - PLONKY3_WHIR_STARK

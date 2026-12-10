@@ -1425,3 +1425,489 @@ def write_bn254_wave2_templates(out_dir: Path) -> List[str]:
     sol_path.write_text(EIP2537_VERIFIER_SOLIDITY, encoding="utf-8")
     chk_path.write_text(json.dumps(build_stark_migration_checklist(), indent=2) + "\n", encoding="utf-8")
     return ["p0_bn254_migration/EIP2537BLS12381Verifier.sol", "p0_bn254_migration/stark_migration_checklist.json"]
+
+
+# ---------------------------------------------------------------------------
+# Plan B Round 4 — Wave B2.4: Deterministic FRI/WHIR Soundness Calculator &
+# Zero-Dependency Groth16 Verifying Key (`verification_key.json`) Auditor
+# ---------------------------------------------------------------------------
+
+_BN254_FP_PRIME = 21888242871839275222246405745257275088696311157297823662689037894645226208583
+_BN254_FR_ORDER = 21888242871839275222246405745257275088548364400416034343698204186575808495617
+# BN254 sextic twist parameter b' = 3 / (9 + u) mod p in Fp2 = Fp[u]/(u^2 + 1)
+_BN254_G2_B_PRIME = (
+    19485874751759354771024239261021720505790618469301721065564631296452457478373,
+    266929791119991161246907387137283842545076965332900288569378510910307636690,
+)
+_BLS12_381_FP_PRIME = 4002409555221667393417789825735904156556882819939007885332058136124031650490837864442687629129015664037894272559787
+_BLS12_381_FR_ORDER = 52435875175126190479447740508185965837690552500527637822603658699938581184513
+# BLS12-381 sextic twist parameter b' = 4 * (1 + u) = (4, 4) in Fp2 = Fp[u]/(u^2 + 1)
+_BLS12_381_G2_B_PRIME = (4, 4)
+_CANONICAL_FIELD_INT_RE = re.compile(r"^(?:0|[1-9][0-9]*|0[xX][0-9a-fA-F]+)$")
+
+
+def evaluate_fri_whir_soundness(
+    *,
+    log_blowup: int,
+    num_queries: int,
+    pow_bits: int = 0,
+    extension_field_bits: int = 124,
+    hash_bits: int = 256,
+    min_classical_bits: float = 100.0,
+    min_proven_johnson_bits: float = 80.0,
+) -> Dict[str, Any]:
+    """Compute conjectured & proven (Johnson-bound) FRI/WHIR/STARK soundness bits (VERIFIED_MATH / PEER_REVIEWED).
+
+    Applies standard Reed-Solomon proximity gap bounds (Ben-Sasson et al. FRI, ethSTARK, Plonky3/WHIR):
+      - Conjectured query + grinding soundness: `num_queries * log_blowup + pow_bits`
+      - Proven Johnson-bound query + grinding soundness: `num_queries * (0.5 * log_blowup) + pow_bits`
+      - Effective classical soundness: `min(conjectured_query_bits, extension_field_bits, hash_bits / 2)`
+      - Effective quantum-query (Grover PoW + BHT collision) floor estimate:
+        `min(num_queries * log_blowup + 0.5 * pow_bits, extension_field_bits, hash_bits / 3)`
+    Fail-closed validates all numeric inputs (bounded ranges, rejecting booleans, negative values, NaN/Inf, inverted floors).
+    """
+    for name, val, lo, hi in (
+        ("log_blowup", log_blowup, 1, 32),
+        ("num_queries", num_queries, 1, 100_000),
+        ("pow_bits", pow_bits, 0, 256),
+        ("extension_field_bits", extension_field_bits, 1, 4096),
+        ("hash_bits", hash_bits, 64, 4096),
+    ):
+        if isinstance(val, bool) or not isinstance(val, int) or not (lo <= val <= hi):
+            raise ValueError(f"{name} must be an integer in [{lo}, {hi}], got {val!r}")
+    for name, val in (
+        ("min_classical_bits", min_classical_bits),
+        ("min_proven_johnson_bits", min_proven_johnson_bits),
+    ):
+        if isinstance(val, bool) or not isinstance(val, (int, float)) or not math.isfinite(float(val)) or float(val) <= 0:
+            raise ValueError(f"{name} must be a positive finite number, got {val!r}")
+    if float(min_proven_johnson_bits) > float(min_classical_bits):
+        raise ValueError(
+            f"min_proven_johnson_bits ({min_proven_johnson_bits}) cannot exceed min_classical_bits ({min_classical_bits})"
+        )
+
+    conjectured_query_bits = float(num_queries * log_blowup + pow_bits)
+    proven_johnson_query_bits = float(num_queries * 0.5 * log_blowup + pow_bits)
+    quantum_query_bits = float(num_queries * log_blowup + 0.5 * pow_bits)
+    hash_collision_bits = float(hash_bits) / 2.0
+    hash_quantum_bht_bits = round(float(hash_bits) / 3.0, 2)
+
+    effective_classical_bits = min(conjectured_query_bits, float(extension_field_bits), hash_collision_bits)
+    effective_proven_bits = min(proven_johnson_query_bits, float(extension_field_bits), hash_collision_bits)
+    effective_quantum_bits = min(quantum_query_bits, float(extension_field_bits), float(hash_bits) / 3.0)
+
+    violations: List[str] = []
+    if log_blowup < 2:
+        violations.append(f"log_blowup={log_blowup} (< 2; blowup factor {1 << log_blowup}x is too narrow for production FRI/WHIR)")
+    if extension_field_bits < 100:
+        violations.append(
+            f"extension_field_bits={extension_field_bits} (< 100; Schwartz-Zippel / interactive challenge field is breakable)"
+        )
+    if hash_bits < 256:
+        violations.append(f"hash_bits={hash_bits} (< 256; Merkle commitment collision resistance {hash_collision_bits:.1f}b < 128b)")
+    if effective_classical_bits < float(min_classical_bits):
+        violations.append(
+            f"effective_classical_bits={effective_classical_bits:.2f} < min_classical_bits={float(min_classical_bits):.2f}"
+        )
+    if effective_proven_bits < float(min_proven_johnson_bits):
+        violations.append(
+            f"effective_proven_johnson_bits={effective_proven_bits:.2f} < min_proven_johnson_bits={float(min_proven_johnson_bits):.2f}"
+        )
+
+    return {
+        "epistemic_tag": "VERIFIED_MATH / PEER_REVIEWED",
+        "blowup_factor": 1 << log_blowup,
+        "log_blowup": log_blowup,
+        "num_queries": num_queries,
+        "pow_bits": pow_bits,
+        "extension_field_bits": extension_field_bits,
+        "hash_bits": hash_bits,
+        "conjectured_query_bits": round(conjectured_query_bits, 2),
+        "proven_johnson_query_bits": round(proven_johnson_query_bits, 2),
+        "hash_collision_bits": round(hash_collision_bits, 2),
+        "hash_quantum_bht_bits": hash_quantum_bht_bits,
+        "effective_classical_bits": round(effective_classical_bits, 2),
+        "effective_proven_johnson_bits": round(effective_proven_bits, 2),
+        "effective_quantum_bits": round(effective_quantum_bits, 2),
+        "verdict": "PASS" if not violations else "FAIL",
+        "violations": violations,
+    }
+
+
+def _parse_field_int(raw: Any, prime: int) -> Optional[int]:
+    """Parse a canonical ASCII non-negative base-field integer in `[0, prime - 1]` (rejecting bools, signs, underscores, Unicode, huge strings)."""
+    if isinstance(raw, bool):
+        return None
+    if isinstance(raw, int):
+        return raw if 0 <= raw < prime else None
+    if isinstance(raw, str):
+        s = raw.strip()
+        if not s or len(s) > 200 or not _CANONICAL_FIELD_INT_RE.match(s):
+            return None
+        try:
+            v = int(s, 16) if s.lower().startswith("0x") else int(s, 10)
+        except ValueError:
+            return None
+        return v if 0 <= v < prime else None
+    return None
+
+
+def _g1_jac_double(pt: Optional[Tuple[int, int, int]], p: int) -> Optional[Tuple[int, int, int]]:
+    if pt is None:
+        return None
+    x, y, z = pt
+    if y == 0:
+        return None
+    y2 = (y * y) % p
+    s = (4 * x * y2) % p
+    m = (3 * x * x) % p
+    x3 = (m * m - 2 * s) % p
+    y3 = (m * (s - x3) - 8 * y2 * y2) % p
+    z3 = (2 * y * z) % p
+    return (x3, y3, z3)
+
+
+def _g1_jac_add(
+    p1: Optional[Tuple[int, int, int]],
+    p2: Optional[Tuple[int, int, int]],
+    p: int,
+) -> Optional[Tuple[int, int, int]]:
+    if p1 is None:
+        return p2
+    if p2 is None:
+        return p1
+    x1, y1, z1 = p1
+    x2, y2, z2 = p2
+    z1z1 = (z1 * z1) % p
+    z2z2 = (z2 * z2) % p
+    u1 = (x1 * z2z2) % p
+    u2 = (x2 * z1z1) % p
+    s1 = (y1 * z2 * z2z2) % p
+    s2 = (y2 * z1 * z1z1) % p
+    if u1 == u2:
+        if s1 != s2:
+            return None
+        return _g1_jac_double(p1, p)
+    h = (u2 - u1) % p
+    r = (s2 - s1) % p
+    h2 = (h * h) % p
+    h3 = (h * h2) % p
+    u1h2 = (u1 * h2) % p
+    x3 = (r * r - h3 - 2 * u1h2) % p
+    y3 = (r * (u1h2 - x3) - s1 * h3) % p
+    z3 = (h * z1 * z2) % p
+    return (x3, y3, z3)
+
+
+def _g1_is_in_subgroup_r(aff: Tuple[int, int], order_r: int, p: int) -> bool:
+    """Verify `r * P == O` on y^2 = x^3 + b (a = 0) via Jacobian double-and-add."""
+    res: Optional[Tuple[int, int, int]] = None
+    acc: Optional[Tuple[int, int, int]] = (aff[0], aff[1], 1)
+    k = order_r
+    while k > 0:
+        if k & 1:
+            res = _g1_jac_add(res, acc, p)
+        acc = _g1_jac_double(acc, p)
+        k >>= 1
+    return res is None
+
+
+def _fp2_add(a: Tuple[int, int], b: Tuple[int, int], p: int) -> Tuple[int, int]:
+    return ((a[0] + b[0]) % p, (a[1] + b[1]) % p)
+
+
+def _fp2_sub(a: Tuple[int, int], b: Tuple[int, int], p: int) -> Tuple[int, int]:
+    return ((a[0] - b[0]) % p, (a[1] - b[1]) % p)
+
+
+def _fp2_mul(a: Tuple[int, int], b: Tuple[int, int], p: int) -> Tuple[int, int]:
+    return ((a[0] * b[0] - a[1] * b[1]) % p, (a[0] * b[1] + a[1] * b[0]) % p)
+
+
+def _fp2_sq(a: Tuple[int, int], p: int) -> Tuple[int, int]:
+    return ((a[0] * a[0] - a[1] * a[1]) % p, (2 * a[0] * a[1]) % p)
+
+
+def _fp2_inv(a: Tuple[int, int], p: int) -> Optional[Tuple[int, int]]:
+    denom = (a[0] * a[0] + a[1] * a[1]) % p
+    if denom == 0:
+        return None
+    d_inv = pow(denom, -1, p)
+    return ((a[0] * d_inv) % p, (-a[1] * d_inv) % p)
+
+
+def _g2_jac_double(
+    pt: Optional[Tuple[Tuple[int, int], Tuple[int, int], Tuple[int, int]]],
+    p: int,
+) -> Optional[Tuple[Tuple[int, int], Tuple[int, int], Tuple[int, int]]]:
+    if pt is None:
+        return None
+    x, y, z = pt
+    if y == (0, 0):
+        return None
+    y2 = _fp2_sq(y, p)
+    xy2 = _fp2_mul(x, y2, p)
+    s = ((4 * xy2[0]) % p, (4 * xy2[1]) % p)
+    x2 = _fp2_sq(x, p)
+    m = ((3 * x2[0]) % p, (3 * x2[1]) % p)
+    x3 = _fp2_sub(_fp2_sq(m, p), ((2 * s[0]) % p, (2 * s[1]) % p), p)
+    y4 = _fp2_sq(y2, p)
+    y3 = _fp2_sub(_fp2_mul(m, _fp2_sub(s, x3, p), p), ((8 * y4[0]) % p, (8 * y4[1]) % p), p)
+    yz = _fp2_mul(y, z, p)
+    z3 = ((2 * yz[0]) % p, (2 * yz[1]) % p)
+    return (x3, y3, z3)
+
+
+def _g2_jac_add(
+    p1: Optional[Tuple[Tuple[int, int], Tuple[int, int], Tuple[int, int]]],
+    p2: Optional[Tuple[Tuple[int, int], Tuple[int, int], Tuple[int, int]]],
+    p: int,
+) -> Optional[Tuple[Tuple[int, int], Tuple[int, int], Tuple[int, int]]]:
+    if p1 is None:
+        return p2
+    if p2 is None:
+        return p1
+    x1, y1, z1 = p1
+    x2, y2, z2 = p2
+    z1z1 = _fp2_sq(z1, p)
+    z2z2 = _fp2_sq(z2, p)
+    u1 = _fp2_mul(x1, z2z2, p)
+    u2 = _fp2_mul(x2, z1z1, p)
+    s1 = _fp2_mul(y1, _fp2_mul(z2, z2z2, p), p)
+    s2 = _fp2_mul(y2, _fp2_mul(z1, z1z1, p), p)
+    if u1 == u2:
+        if s1 != s2:
+            return None
+        return _g2_jac_double(p1, p)
+    h = _fp2_sub(u2, u1, p)
+    r = _fp2_sub(s2, s1, p)
+    h2 = _fp2_sq(h, p)
+    h3 = _fp2_mul(h, h2, p)
+    u1h2 = _fp2_mul(u1, h2, p)
+    x3 = _fp2_sub(_fp2_sub(_fp2_sq(r, p), h3, p), ((2 * u1h2[0]) % p, (2 * u1h2[1]) % p), p)
+    y3 = _fp2_sub(_fp2_mul(r, _fp2_sub(u1h2, x3, p), p), _fp2_mul(s1, h3, p), p)
+    z3 = _fp2_mul(h, _fp2_mul(z1, z2, p), p)
+    return (x3, y3, z3)
+
+
+def _g2_is_in_subgroup_r(aff: Tuple[Tuple[int, int], Tuple[int, int]], order_r: int, p: int) -> bool:
+    """Verify `r * P == O` on the sextic twist E'(Fp2): y^2 = x^3 + b' via Jacobian double-and-add."""
+    res: Optional[Tuple[Tuple[int, int], Tuple[int, int], Tuple[int, int]]] = None
+    acc: Optional[Tuple[Tuple[int, int], Tuple[int, int], Tuple[int, int]]] = (aff[0], aff[1], (1, 0))
+    k = order_r
+    while k > 0:
+        if k & 1:
+            res = _g2_jac_add(res, acc, p)
+        acc = _g2_jac_double(acc, p)
+        k >>= 1
+    return res is None
+
+
+def _check_g1_point(
+    pt: Any,
+    prime: int,
+    b_coeff: int,
+    subgroup_order: Optional[int] = None,
+) -> Tuple[Optional[Tuple[int, int]], Optional[str]]:
+    """Validate a Groth16 G1 point `[X, Y]` or `[X, Y, Z]` (curve equation + prime-order subgroup G1[r])."""
+    if not isinstance(pt, (list, tuple)) or len(pt) not in (2, 3):
+        return None, "malformed G1 point structure (expected 2 or 3 coordinates)"
+    x = _parse_field_int(pt[0], prime)
+    y = _parse_field_int(pt[1], prime)
+    z = _parse_field_int(pt[2], prime) if len(pt) == 3 else 1
+    if x is None or y is None or z is None:
+        return None, "G1 coordinate out of canonical field range [0, p-1] or non-canonical integer"
+    if z == 0 or (x == 0 and y == 0):
+        return None, "G1 point is point-at-infinity or (0, 0) (degenerate pairing!)"
+    aff: Optional[Tuple[int, int]] = None
+    if z == 1:
+        if (y * y - (x * x * x + b_coeff)) % prime != 0:
+            return None, "G1 point does not satisfy curve equation y^2 = x^3 + b (mod p)"
+        aff = (x, y)
+    elif (y * y * z - (x * x * x + b_coeff * pow(z, 3, prime))) % prime == 0:
+        z_inv = pow(z, -1, prime)
+        aff = ((x * z_inv) % prime, (y * z_inv) % prime)
+    elif (y * y - (x * x * x + b_coeff * pow(z, 6, prime))) % prime == 0:
+        z_inv = pow(z, -1, prime)
+        z_inv2 = (z_inv * z_inv) % prime
+        z_inv3 = (z_inv2 * z_inv) % prime
+        aff = ((x * z_inv2) % prime, (y * z_inv3) % prime)
+    else:
+        return None, "G1 projective point does not satisfy curve equation"
+    if subgroup_order is not None and not _g1_is_in_subgroup_r(aff, subgroup_order, prime):
+        return None, "G1 point is NOT in prime-order subgroup G1[r] (small-subgroup / torsion point!)"
+    return aff, None
+
+
+def _check_g2_point(
+    pt: Any,
+    prime: int,
+    b2_coeff: Tuple[int, int],
+    subgroup_order: int,
+) -> Tuple[Optional[Tuple[int, int, int, int]], Optional[str]]:
+    """Validate a Groth16 G2 point over Fp2: curve equation (affine/homogeneous/Jacobian) + G2[r] subgroup."""
+    if not isinstance(pt, (list, tuple)) or len(pt) not in (2, 3):
+        return None, "malformed G2 point structure (expected 2 or 3 Fp2 coordinates)"
+    coords: List[Tuple[int, int]] = []
+    for pair in pt:
+        if not isinstance(pair, (list, tuple)) or len(pair) != 2:
+            return None, "G2 coordinate must be a 2-element Fp2 pair"
+        c0 = _parse_field_int(pair[0], prime)
+        c1 = _parse_field_int(pair[1], prime)
+        if c0 is None or c1 is None:
+            return None, "G2 Fp2 coordinate out of canonical field range [0, p-1] or non-canonical integer"
+        coords.append((c0, c1))
+    x = coords[0]
+    y = coords[1]
+    z = coords[2] if len(coords) == 3 else (1, 0)
+    if z == (0, 0) or (x == (0, 0) and y == (0, 0)):
+        return None, "G2 point is point-at-infinity or zero (degenerate pairing!)"
+
+    aff_x: Optional[Tuple[int, int]] = None
+    aff_y: Optional[Tuple[int, int]] = None
+    if z == (1, 0):
+        lhs = _fp2_sq(y, prime)
+        rhs = _fp2_add(_fp2_mul(_fp2_sq(x, prime), x, prime), b2_coeff, prime)
+        if lhs != rhs:
+            return None, "G2 point does not satisfy twisted curve equation y^2 = x^3 + b' over Fp2"
+        aff_x, aff_y = x, y
+    else:
+        z_inv = _fp2_inv(z, prime)
+        if z_inv is None:
+            return None, "G2 projective Z has zero norm in Fp2"
+        # Check homogeneous projective: Y^2 * Z == X^3 + b' * Z^3 -> (X/Z, Y/Z)
+        z2 = _fp2_sq(z, prime)
+        z3 = _fp2_mul(z2, z, prime)
+        x3 = _fp2_mul(_fp2_sq(x, prime), x, prime)
+        y2 = _fp2_sq(y, prime)
+        if _fp2_mul(y2, z, prime) == _fp2_add(x3, _fp2_mul(b2_coeff, z3, prime), prime):
+            aff_x = _fp2_mul(x, z_inv, prime)
+            aff_y = _fp2_mul(y, z_inv, prime)
+        else:
+            # Check Jacobian projective: Y^2 == X^3 + b' * Z^6 -> (X/Z^2, Y/Z^3)
+            z6 = _fp2_sq(z3, prime)
+            if y2 == _fp2_add(x3, _fp2_mul(b2_coeff, z6, prime), prime):
+                zi2 = _fp2_sq(z_inv, prime)
+                zi3 = _fp2_mul(zi2, z_inv, prime)
+                aff_x = _fp2_mul(x, zi2, prime)
+                aff_y = _fp2_mul(y, zi3, prime)
+            else:
+                return None, "G2 projective point does not satisfy twisted curve equation (neither homogeneous nor Jacobian)"
+
+    if not _g2_is_in_subgroup_r((aff_x, aff_y), subgroup_order, prime):
+        return None, "G2 point is NOT in prime-order subgroup G2[r] (small-subgroup / torsion point!)"
+    return (aff_x[0], aff_x[1], aff_y[0], aff_y[1]), None
+
+
+def audit_groth16_vk_json(vk_doc: Dict[str, Any]) -> Dict[str, Any]:
+    """Fail-closed cryptographic validator for snarkjs / Circom / gnark Groth16 `verification_key.json`.
+
+    Detects:
+      - Deprecated BN254 (`bn128`/`bn254`) pairing exposure (Botrel ePrint 2026/2831: 95.4b STNFS)
+      - Catastrophic `vk_gamma_2 == ±vk_delta_2` trusted-setup forgery condition (affine/homogeneous/Jacobian invariant!)
+      - Off-curve, small-subgroup/torsion (non-G1[r]/G2[r]), or point-at-infinity points in `vk_alpha_1`, `vk_beta_2`, `vk_gamma_2`, `vk_delta_2`, `IC`
+      - `len(IC) != nPublic + 1` underconstrained public-input mismatch
+      - Duplicate or negated (`IC[i] == ±IC[j]`) points inside `IC`
+    """
+    findings: List[Dict[str, str]] = []
+
+    def _add(sev: str, tok: str, summary: str, rem: str, epistemic: str = "VERIFIED_MATH") -> None:
+        findings.append({
+            "rule_id": "zk-fri-fiatshamir-rollup-weak",
+            "severity": sev,
+            "matched_token": tok,
+            "summary": summary,
+            "remediation": rem,
+            "epistemic_tier": epistemic,
+        })
+
+    if not isinstance(vk_doc, dict):
+        _add("CRITICAL", "groth16-vk-degenerate-point", "Groth16 verification key must be a JSON object.", "Supply a valid Groth16 verification_key.json.")
+        return {"epistemic_tag": "VERIFIED_MATH / PEER_REVIEWED", "verdict": "REJECT_CRITICAL_ZK_RISK", "finding_count": len(findings), "findings": findings}
+
+    proto = str(vk_doc.get("protocol", "") or "").strip().lower()
+    if proto != "groth16":
+        _add("HIGH", "groth16-vk-degenerate-point", f"Unexpected or missing verifying key protocol `{vk_doc.get('protocol')!r}` (expected `groth16`).", "Verify circuit protocol metadata before deployment.")
+
+    curve_raw = str(vk_doc.get("curve", "") or "").strip().lower()
+    if curve_raw in ("bn128", "bn254", "alt_bn128", "altbn128", "bn256"):
+        prime, b_coeff, b2_coeff, g1_order, g2_order = _BN254_FP_PRIME, 3, _BN254_G2_B_PRIME, None, _BN254_FR_ORDER
+        _add(
+            "CRITICAL",
+            "bn254",
+            f"Groth16 verifying key targets deprecated BN254 (`curve: {curve_raw}`, ~95.4b classical STNFS per Botrel ePrint 2026/2831).",
+            "Migrate to EIP-2537 BLS12-381 (`bls12381`) interim or hash-based STARK/FRI (`plonky3_fri_whir_security_policy.yaml`).",
+            epistemic="PEER_REVIEWED",
+        )
+    elif curve_raw in ("bls12381", "bls12_381", "bls12-381"):
+        prime, b_coeff, b2_coeff, g1_order, g2_order = _BLS12_381_FP_PRIME, 4, _BLS12_381_G2_B_PRIME, _BLS12_381_FR_ORDER, _BLS12_381_FR_ORDER
+    else:
+        _add("CRITICAL", "groth16-vk-degenerate-point", f"Unsupported or missing Groth16 curve `{vk_doc.get('curve')!r}`.", "Declare `bls12381` (interim EIP-2537) or migrate to hash-based STARK.")
+        return {"epistemic_tag": "VERIFIED_MATH / PEER_REVIEWED", "verdict": "REJECT_CRITICAL_ZK_RISK", "finding_count": len(findings), "findings": findings}
+
+    # Check G1 vk_alpha_1 (curve equation + prime-order subgroup G1[r])
+    _a1, a1_err = _check_g1_point(vk_doc.get("vk_alpha_1"), prime, b_coeff, g1_order)
+    if a1_err is not None:
+        _add("CRITICAL", "groth16-vk-degenerate-point", f"Invalid `vk_alpha_1`: {a1_err}.", "Re-run trusted setup / ceremony transcript verification.")
+
+    # Check G2 points (sextic-twist curve equation + prime-order subgroup G2[r])
+    _b2, b2_err = _check_g2_point(vk_doc.get("vk_beta_2"), prime, b2_coeff, g2_order)
+    if b2_err is not None:
+        _add("CRITICAL", "groth16-vk-degenerate-point", f"Invalid `vk_beta_2`: {b2_err}.", "Re-run trusted setup / ceremony transcript verification.")
+    g2, g2_err = _check_g2_point(vk_doc.get("vk_gamma_2"), prime, b2_coeff, g2_order)
+    if g2_err is not None:
+        _add("CRITICAL", "groth16-vk-degenerate-point", f"Invalid `vk_gamma_2`: {g2_err}.", "Re-run trusted setup / ceremony transcript verification.")
+    d2, d2_err = _check_g2_point(vk_doc.get("vk_delta_2"), prime, b2_coeff, g2_order)
+    if d2_err is not None:
+        _add("CRITICAL", "groth16-vk-degenerate-point", f"Invalid `vk_delta_2`: {d2_err}.", "Re-run trusted setup / ceremony transcript verification.")
+
+    # Catastrophic gamma == ±delta check (invariant across affine, homogeneous, and Jacobian representations!)
+    if g2 is not None and d2 is not None:
+        neg_d2 = (d2[0], d2[1], (-d2[2]) % prime, (-d2[3]) % prime)
+        if g2 == d2 or g2 == neg_d2:
+            _add(
+                "CRITICAL",
+                "groth16-vk-gamma-equals-delta",
+                "Catastrophic Groth16 verifying key vulnerability: `vk_gamma_2 == ±vk_delta_2` (trivial arbitrary proof forgery!).",
+                "Reject verifying key immediately and execute an audited Phase-2 MPC ceremony.",
+            )
+
+    # Validate nPublic & IC length + point validity + subgroup + uniqueness (incl. negated ±P!)
+    n_pub = vk_doc.get("nPublic")
+    ic_list = vk_doc.get("IC")
+    if isinstance(n_pub, bool) or not isinstance(n_pub, int) or n_pub < 0:
+        _add("CRITICAL", "groth16-vk-ic-length-mismatch", f"Invalid `nPublic` count (`{n_pub!r}`, must be non-negative int).", "Export a complete Groth16 verifying key.")
+    if not isinstance(ic_list, list) or len(ic_list) == 0:
+        _add("CRITICAL", "groth16-vk-ic-length-mismatch", "Groth16 verifying key missing non-empty `IC` G1 array.", "Export a complete Groth16 verifying key.")
+    else:
+        if isinstance(n_pub, int) and not isinstance(n_pub, bool) and n_pub >= 0 and len(ic_list) != n_pub + 1:
+            _add(
+                "CRITICAL",
+                "groth16-vk-ic-length-mismatch",
+                f"Groth16 `len(IC)={len(ic_list)}` does not equal `nPublic + 1 = {n_pub + 1}` (public input truncation/mismatch).",
+                "Re-export verifying key matching exact circuit public inputs.",
+            )
+        seen_ic: set = set()
+        for idx_ic, pt_ic in enumerate(ic_list):
+            norm_ic, ic_err = _check_g1_point(pt_ic, prime, b_coeff, g1_order)
+            if ic_err is not None:
+                _add("CRITICAL", "groth16-vk-degenerate-point", f"Invalid `IC[{idx_ic}]`: {ic_err}.", "Reject verifying key and regenerate from verified ceremony.")
+            else:
+                neg_ic = (norm_ic[0], (-norm_ic[1]) % prime)
+                if norm_ic in seen_ic or neg_ic in seen_ic:
+                    _add("HIGH", "groth16-vk-duplicate-ic", f"Duplicate or negated G1 point in `IC[{idx_ic}]` (`IC[i] == ±IC[j]` — public input aliasing/cancellation).", "Inspect circuit constraints for unused/aliased public signals.")
+                else:
+                    seen_ic.add(norm_ic)
+
+    has_crit = any(f["severity"] == "CRITICAL" for f in findings)
+    has_high = any(f["severity"] == "HIGH" for f in findings)
+    verdict = "REJECT_CRITICAL_ZK_RISK" if has_crit else ("WARN_HIGH_ZK_RISK" if has_high else "PASS_INTERIM_BLS12_381")
+    return {
+        "epistemic_tag": "VERIFIED_MATH / PEER_REVIEWED",
+        "curve": curve_raw,
+        "protocol": proto,
+        "verdict": verdict,
+        "finding_count": len(findings),
+        "findings": findings,
+    }
+

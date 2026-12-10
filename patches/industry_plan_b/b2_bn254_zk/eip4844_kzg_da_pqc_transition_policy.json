@@ -1,0 +1,10 @@
+{
+  "schema": "socrateai.eip4844_kzg_da_pqc_transition_policy/v1",
+  "epistemic_tag": "OFFICIAL_POLICY / PEER_REVIEWED",
+  "da_commitment_scheme": "EIP-4844-KZG-INTERIM",
+  "pqc_da_migration_target": "FRI-WHIR-HASH-DAS",
+  "forbid_legacy_pairing_ceremony": true,
+  "require_ceremony_transcript_verification": true,
+  "require_da_hash_commitment_dual_anchor": true,
+  "max_blob_finality_trust_window_days": 18
+}
