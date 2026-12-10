@@ -283,6 +283,7 @@ def build_wave_report_html(
     planb32 = local_b.get("plan_b_wave_b3_2_vpn_mesh_audit")
     planb42 = local_b.get("plan_b_wave_b4_2_supplychain_ssh_audit")
     planb52 = local_b.get("plan_b_wave_b5_2_custody_descriptors_aa_audit")
+    planb62 = local_b.get("plan_b_wave_b6_2_cbom_diff_sarif_governance")
     rust_t = local_b.get("rust_runux_crypto_fw_tests", {})
 
     b2_bench_row = ""
@@ -427,6 +428,17 @@ def build_wave_report_html(
             f"      <td>{_esc(planb52.get('p95_ms', 0))} ms</td>\n"
             f"      <td>{_esc(planb52.get('p99_ms', 0))} ms</td>\n"
             f"      <td>{_esc(planb52.get('descriptor_findings', 0))} desc + {_esc(planb52.get('config_findings', 0))} cfg findings ({_esc(planb52.get('descriptor_posture', 'N/A'))})</td>\n"
+            "    </tr>\n"
+        )
+    if isinstance(planb62, dict):
+        b2_bench_row += (
+            "    <tr>\n"
+            "      <td><strong>Plan B B6.2 CBOM Drift / SARIF / OPA</strong></td>\n"
+            "      <td>CycloneDX 1.6 CBOM Diff + OASIS SARIF v2.1.0 + OPA/K8s Governance Audit</td>\n"
+            f"      <td>{_esc(planb62.get('p50_ms', 0))} ms</td>\n"
+            f"      <td>{_esc(planb62.get('p95_ms', 0))} ms</td>\n"
+            f"      <td>{_esc(planb62.get('p99_ms', 0))} ms</td>\n"
+            f"      <td>up={_esc(planb62.get('upgrade_diff_verdict', 'N/A'))}, reg={_esc(planb62.get('regression_diff_verdict', 'N/A'))}, {_esc(planb62.get('sarif_results', 0))} SARIF / {_esc(planb62.get('governance_config_findings', 0))} gov findings</td>\n"
             "    </tr>\n"
         )
 

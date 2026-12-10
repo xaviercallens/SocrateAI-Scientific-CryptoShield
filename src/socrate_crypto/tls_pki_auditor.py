@@ -164,7 +164,7 @@ CONFIG_AUDIT_RULES: Sequence[Tuple[str, str, str, str, str, str]] = (
 SCANNABLE_EXTENSIONS = {
     ".py", ".go", ".ts", ".tsx", ".js", ".jsx", ".mjs", ".cjs", ".php",
     ".rs", ".sol", ".java", ".kt", ".kts", ".c", ".cpp", ".h",
-    ".conf", ".cnf", ".cf", ".cfg", ".ini", ".ovpn", ".gitconfig", ".desc", ".yaml", ".yml", ".json", ".toml", ".tf", ".hcl", ".nginx",
+    ".conf", ".cnf", ".cf", ".cfg", ".ini", ".ovpn", ".gitconfig", ".desc", ".rego", ".yaml", ".yml", ".json", ".toml", ".tf", ".hcl", ".nginx",
     ".env", ".sh", ".txt", ".properties", ".xml", ".pem", ".key", ".crt",
 }
 
@@ -5165,6 +5165,249 @@ def audit_config_directory(target_dir: Path, ignore_dirs: Optional[Sequence[str]
                                         matched_token="eth-eip7702-delegation-custody-risk",
                                     )
                                 )
+
+                # Plan B Wave B6.2: CBOM Governance Policy, OPA/Rego Gate & K8s Fleet Audit SecurityContext Rules
+                if ext_lower in {".json", ".yaml", ".yml", ".toml"}:
+                    has_cbom_gov_ctx = bool(
+                        re.search(
+                            r"(?:max_forbidden|maxForbidden|max_deprecated_deadline|maxDeprecatedDeadline|"
+                            r"min_pqc_or_interim_ratio|minPqcOrInterimRatio|max_ratio_drop|maxRatioDrop|"
+                            r"cbom[-_]?governance|cbom[-_]?policy|cbom[-_]?gate|chrome_164|pqc_gate)",
+                            str(rel) + "\n" + full_active,
+                            re.IGNORECASE,
+                        )
+                    )
+                    if has_cbom_gov_ctx:
+                        for lineno, act in active_lines:
+                            for m_forb in re.finditer(
+                                r"['\"]?(?:max_forbidden|maxForbidden)['\"]?\s*[:=]\s*['\"]?([^,}\]\s'\"]+)['\"]?",
+                                act,
+                                re.IGNORECASE,
+                            ):
+                                val_s = m_forb.group(1).strip()
+                                if val_s != "0":
+                                    findings.append(
+                                        AuditFinding(
+                                            rule_id="governance-cbom-policy-weak",
+                                            severity="HIGH",
+                                            standard="NSA PP-26-4956 / Plan B Wave B6.2 (CBOM Governance Policy)",
+                                            location=f"{rel}:{lineno}",
+                                            summary=f"CBOM governance policy sets `max_forbidden: {val_s}` (must be strictly integer `0` fail-closed).",
+                                            remediation="Set `max_forbidden: 0` in `cbom_governance_policy.json` / `opa_cbom_pqc_gate.rego`.",
+                                            matched_token="cbom-policy-fail-open",
+                                        )
+                                    )
+                            for m_depr in re.finditer(
+                                r"['\"]?(?:max_deprecated_deadline|maxDeprecatedDeadline)['\"]?\s*[:=]\s*['\"]?([^,}\]\s'\"]+)['\"]?",
+                                act,
+                                re.IGNORECASE,
+                            ):
+                                val_s = m_depr.group(1).strip()
+                                if val_s != "0":
+                                    findings.append(
+                                        AuditFinding(
+                                            rule_id="governance-cbom-policy-weak",
+                                            severity="HIGH",
+                                            standard="Chrome 164 (Mar 15 2027) / Plan B Wave B6.2 (CBOM Governance Policy)",
+                                            location=f"{rel}:{lineno}",
+                                            summary=f"CBOM governance policy permits Chrome 164 / deprecated deadline algorithms (`max_deprecated_deadline: {val_s}`).",
+                                            remediation="Enforce `max_deprecated_deadline: 0` to freeze P-256/RSA-2048 regressions (`cbom_governance_policy.json`).",
+                                            matched_token="cbom-policy-fail-open",
+                                        )
+                                    )
+                            for m_rat in re.finditer(
+                                r"['\"]?(?:min_pqc_or_interim_ratio|minPqcOrInterimRatio)['\"]?\s*[:=]\s*['\"]?(-?\d+(?:\.\d+)?|null)['\"]?",
+                                act,
+                                re.IGNORECASE,
+                            ):
+                                r_raw = m_rat.group(1).strip().lower()
+                                bad_ratio = r_raw == "null"
+                                if not bad_ratio:
+                                    try:
+                                        r_f = float(r_raw)
+                                        bad_ratio = (r_f <= 0.0) or (r_f > 1.0)
+                                    except ValueError:
+                                        bad_ratio = True
+                                if bad_ratio:
+                                    findings.append(
+                                        AuditFinding(
+                                            rule_id="governance-cbom-policy-weak",
+                                            severity="HIGH",
+                                            standard="NSA PP-26-4956 / Plan B Wave B6.2 (CBOM Readiness Floor)",
+                                            location=f"{rel}:{lineno}",
+                                            summary=f"CBOM governance policy sets invalid or disabled `min_pqc_or_interim_ratio: {m_rat.group(1)}`.",
+                                            remediation="Enforce a positive PQC/Interim readiness floor in `(0.0, 1.0]` (e.g. `0.90`).",
+                                            matched_token="cbom-policy-fail-open",
+                                        )
+                                    )
+                            for m_drop in re.finditer(
+                                r"['\"]?(?:max_ratio_drop|maxRatioDrop)['\"]?\s*[:=]\s*['\"]?(-?\d+(?:\.\d+)?|null)['\"]?",
+                                act,
+                                re.IGNORECASE,
+                            ):
+                                d_raw = m_drop.group(1).strip().lower()
+                                bad_drop = d_raw == "null"
+                                if not bad_drop:
+                                    try:
+                                        bad_drop = float(d_raw) != 0.0
+                                    except ValueError:
+                                        bad_drop = True
+                                if bad_drop:
+                                    findings.append(
+                                        AuditFinding(
+                                            rule_id="governance-cbom-policy-weak",
+                                            severity="HIGH",
+                                            standard="NSA PP-26-4956 / Plan B Wave B6.2 (CBOM Drift Ratchet)",
+                                            location=f"{rel}:{lineno}",
+                                            summary=f"CBOM drift policy permits readiness regression (`max_ratio_drop: {m_drop.group(1)}`).",
+                                            remediation="Set `max_ratio_drop: 0.0` to enforce a strict non-regressing cryptographic ratchet.",
+                                            matched_token="cbom-policy-fail-open",
+                                        )
+                                    )
+                            for _m_fo in re.finditer(
+                                r"['\"]?(?:allow_unknown|allowUnknown|allow_empty|allowEmpty|fail_open|failOpen)['\"]?\s*[:=]\s*['\"]?(?:true|yes|on|1)['\"]?\b",
+                                act,
+                                re.IGNORECASE,
+                            ):
+                                findings.append(
+                                    AuditFinding(
+                                        rule_id="governance-cbom-policy-weak",
+                                        severity="HIGH",
+                                        standard="NSA PP-26-4956 / Plan B Wave B6.2 (Fail-Closed CBOM Gate)",
+                                        location=f"{rel}:{lineno}",
+                                        summary="CBOM governance policy enables fail-open bypass (`allow_unknown` / `allow_empty` / `fail_open: true`).",
+                                        remediation="Set `allow_unknown: false`, `allow_empty: false`, and `fail_open: false` (`cbom_governance_policy.json`).",
+                                        matched_token="cbom-policy-fail-open",
+                                    )
+                                )
+                            for _m_enf in re.finditer(
+                                r"['\"]?(?:enforcement|enforcement_mode|enforcementMode|gate_mode|gateMode)['\"]?\s*[:=]\s*['\"]?(?:audit|warn|advisory|monitor|shadow|dry[_-]?run|report[_-]?only|log[_-]?only|soft|disabled|off|permissive)['\"]?\b",
+                                act,
+                                re.IGNORECASE,
+                            ):
+                                findings.append(
+                                    AuditFinding(
+                                        rule_id="governance-cbom-policy-weak",
+                                        severity="HIGH",
+                                        standard="NSA PP-26-4956 / Plan B Wave B6.2 (CBOM Gate Enforcement)",
+                                        location=f"{rel}:{lineno}",
+                                        summary="CBOM governance gate is downgraded to non-blocking audit/warn/advisory/disabled mode.",
+                                        remediation="Enforce blocking CI/CD CBOM gate mode (`github_actions_cbom_diff_sarif.yml`).",
+                                        matched_token="cbom-policy-fail-open",
+                                    )
+                                )
+
+                if ext_lower == ".rego":
+                    has_rego_crypto_ctx = bool(
+                        re.search(
+                            r"(?:cbom|cyclonedx|cryptoshield|pqc|tls|cipher|ecc|pp26|cnsa|crypto)",
+                            str(rel) + "\n" + full_active,
+                            re.IGNORECASE,
+                        )
+                    )
+                    if has_rego_crypto_ctx:
+                        rego_flagged_lines: set[int] = set()
+                        for lineno, act in active_lines:
+                            if re.search(
+                                r"(?<![A-Za-z0-9_])default\s+(?:allow|pass|compliant|permit)\s*:?=\s*true\b"
+                                r"|^\s*(?:allow|pass|compliant|permit)\s*(?:if\s*)?\{\s*true\s*\}"
+                                r"|^\s*(?:allow|pass|compliant|permit)\s*:?=\s*true\b"
+                                r"|^\s*(?:default\s+)?deny\s*:?=\s*(?:set\(\s*\)|\[\s*\])",
+                                act,
+                                re.IGNORECASE,
+                            ):
+                                rego_flagged_lines.add(lineno)
+                                findings.append(
+                                    AuditFinding(
+                                        rule_id="governance-cbom-policy-weak",
+                                        severity="HIGH",
+                                        standard="OPA/Rego Fail-Closed Governance / Plan B Wave B6.2",
+                                        location=f"{rel}:{lineno}",
+                                        summary="OPA/Rego cryptographic policy allows unconditionally or hardcodes empty `deny` (fail-open).",
+                                        remediation="Use `default allow := false` and explicit `deny contains msg` rules (`opa_cbom_pqc_gate.rego`).",
+                                        matched_token="opa-cbom-default-allow",
+                                    )
+                                )
+                        # Multi-line Rego blocks: `allow if {\n    true\n}` or `default allow :=\n    true`
+                        if not rego_flagged_lines:
+                            m_ml_rego = re.search(
+                                r"(?:^|\n)\s*(?:(?:allow|pass|compliant|permit)\s*(?:if\s*)?\{\s*true\s*\}|default\s+(?:allow|pass|compliant|permit)\s*:?=\s*\n\s*true\b)",
+                                full_active,
+                                re.IGNORECASE,
+                            )
+                            if m_ml_rego:
+                                findings.append(
+                                    AuditFinding(
+                                        rule_id="governance-cbom-policy-weak",
+                                        severity="HIGH",
+                                        standard="OPA/Rego Fail-Closed Governance / Plan B Wave B6.2",
+                                        location=f"{rel}:1",
+                                        summary="OPA/Rego cryptographic policy contains a multi-line unconditional allow block (fail-open).",
+                                        remediation="Use `default allow := false` and explicit `deny contains msg` rules (`opa_cbom_pqc_gate.rego`).",
+                                        matched_token="opa-cbom-default-allow",
+                                    )
+                                )
+
+                if ext_lower in {".yaml", ".yml"}:
+                    has_k8s_audit_ctx = (
+                        bool(re.search(r"\bkind\s*:\s*(?:CronJob|Job|Deployment|DaemonSet|Pod)\b", full_active))
+                        and bool(re.search(r"(?:cryptoshield|cbom|socrate[-_]crypto)", str(rel) + "\n" + full_active, re.IGNORECASE))
+                    )
+                    if has_k8s_audit_ctx:
+                        k8s_sc_found = bool(re.search(r"\bsecurityContext\s*:", full_active))
+                        k8s_finding_emitted = False
+                        for lineno, act in active_lines:
+                            if re.search(
+                                r"['\"]?(?:privileged|allowPrivilegeEscalation|hostPID|hostNetwork|hostIPC|automountServiceAccountToken)['\"]?\s*:\s*['\"]?(?:true|yes)['\"]?\b"
+                                r"|['\"]?(?:runAsNonRoot|readOnlyRootFilesystem)['\"]?\s*:\s*['\"]?(?:false|no)['\"]?\b"
+                                r"|['\"]?runAsUser['\"]?\s*:\s*['\"]?0['\"]?(?!\d)"
+                                r"|['\"]?type['\"]?\s*:\s*['\"]?Unconfined['\"]?\b"
+                                r"|['\"]?add['\"]?\s*:\s*\[[^\]]*(?:SYS_ADMIN|NET_ADMIN|DAC_OVERRIDE|SYS_PTRACE|ALL)[^\]]*\]",
+                                act,
+                                re.IGNORECASE,
+                            ):
+                                k8s_finding_emitted = True
+                                findings.append(
+                                    AuditFinding(
+                                        rule_id="governance-cbom-policy-weak",
+                                        severity="HIGH",
+                                        standard="Kubernetes Pod Security Standards (Restricted) / Plan B Wave B6.2",
+                                        location=f"{rel}:{lineno}",
+                                        summary="Kubernetes CryptoShield/CBOM audit workload weakens Restricted Pod Security Standards (`privileged`/host namespace/root UID 0/dangerous capabilities/Unconfined seccomp/automount token).",
+                                        remediation="Enforce Restricted Pod SecurityContext (`runAsNonRoot: true`, `readOnlyRootFilesystem: true`, `allowPrivilegeEscalation: false`, `capabilities.drop: [ALL]`, `seccompProfile: RuntimeDefault`) (`k8s_cronjob_cbom_fleet_audit.yaml`).",
+                                        matched_token="k8s-cbom-audit-privileged",
+                                    )
+                                )
+                        # Detect multi-line `capabilities:\n  add:\n    - NET_BIND_SERVICE\n    - SYS_ADMIN` (any bullet!)
+                        if re.search(
+                            r"capabilities\s*:[\s\S]{0,240}?\badd\s*:\s*(?:\n\s*-\s*[^\n]+)*?\n\s*-\s*['\"]?(?:SYS_ADMIN|NET_ADMIN|DAC_OVERRIDE|SYS_PTRACE|ALL)['\"]?\b",
+                            full_active,
+                            re.IGNORECASE,
+                        ):
+                            k8s_finding_emitted = True
+                            findings.append(
+                                AuditFinding(
+                                    rule_id="governance-cbom-policy-weak",
+                                    severity="HIGH",
+                                    standard="Kubernetes Pod Security Standards (Restricted) / Plan B Wave B6.2",
+                                    location=f"{rel}:1",
+                                    summary="Kubernetes CryptoShield/CBOM audit workload adds elevated Linux capabilities (`capabilities.add`).",
+                                    remediation="Drop ALL capabilities (`capabilities.drop: [ALL]`) and add none (`k8s_cronjob_cbom_fleet_audit.yaml`).",
+                                    matched_token="k8s-cbom-audit-privileged",
+                                )
+                            )
+                        if not k8s_sc_found and not k8s_finding_emitted:
+                            findings.append(
+                                AuditFinding(
+                                    rule_id="governance-cbom-policy-weak",
+                                    severity="HIGH",
+                                    standard="Kubernetes Pod Security Standards (Restricted) / Plan B Wave B6.2",
+                                    location=f"{rel}:1",
+                                    summary="Kubernetes CryptoShield/CBOM audit workload omits `securityContext` (fails Restricted PSS).",
+                                    remediation="Define explicit pod and container `securityContext` (`k8s_cronjob_cbom_fleet_audit.yaml`).",
+                                    matched_token="k8s-cbom-audit-privileged",
+                                )
+                            )
 
     # REX-002: Apply audited `.cryptoshieldignore` & inline suppressions (NEVER suppressing secret/key-leak rules!)
     active_findings: List[AuditFinding] = []

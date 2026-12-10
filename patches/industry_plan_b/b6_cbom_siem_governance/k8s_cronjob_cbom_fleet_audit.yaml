@@ -1,0 +1,86 @@
+# Plan B [P1.4 / Wave B6.2] — Hardened Kubernetes CronJob for Scheduled CBOM Governance & SIEM Export
+# Epistemic basis: OFFICIAL_POLICY (Kubernetes Restricted Pod Security Standards + NSA PP-26-4956).
+# Uses `subPath: fleet_cbom.json` so Kubernetes bind-mounts a regular file (avoiding `..data` symlinks rejected by O_NOFOLLOW).
+# Replace the container image digest placeholder with your signed internal CryptoShield image digest before apply.
+apiVersion: batch/v1
+kind: CronJob
+metadata:
+  name: cryptoshield-cbom-fleet-audit
+  namespace: security-governance
+  labels:
+    app.kubernetes.io/name: socrateai-cryptoshield
+    app.kubernetes.io/component: cbom-governance-audit
+spec:
+  schedule: "0 */6 * * *"
+  concurrencyPolicy: Forbid
+  successfulJobsHistoryLimit: 3
+  failedJobsHistoryLimit: 3
+  jobTemplate:
+    spec:
+      backoffLimit: 1
+      activeDeadlineSeconds: 300
+      template:
+        metadata:
+          labels:
+            app.kubernetes.io/name: socrateai-cryptoshield
+        spec:
+          restartPolicy: Never
+          automountServiceAccountToken: false
+          securityContext:
+            runAsNonRoot: true
+            runAsUser: 65532
+            runAsGroup: 65532
+            fsGroup: 65532
+            seccompProfile:
+              type: RuntimeDefault
+          containers:
+            - name: cbom-gate
+              # PLACEHOLDER: Replace digest with your Cosign dual-signed CryptoShield container digest
+              image: ghcr.io/your-org/socrateai-cryptoshield@sha256:0000000000000000000000000000000000000000000000000000000000000000
+              imagePullPolicy: IfNotPresent
+              command: ["python3", "-m", "socrate_crypto.cli"]
+              args:
+                - "siem-export"
+                - "--cbom"
+                - "/etc/cryptoshield/cbom/fleet_cbom.json"
+                - "--gate"
+                - "--max-forbidden"
+                - "0"
+                - "--max-deprecated"
+                - "0"
+                - "--min-readiness"
+                - "0.90"
+                - "--format"
+                - "prometheus"
+                - "--out"
+                - "/var/run/cryptoshield/metrics.prom"
+              securityContext:
+                allowPrivilegeEscalation: false
+                readOnlyRootFilesystem: true
+                runAsNonRoot: true
+                capabilities:
+                  drop:
+                    - "ALL"
+              resources:
+                requests:
+                  cpu: "50m"
+                  memory: "64Mi"
+                limits:
+                  cpu: "250m"
+                  memory: "128Mi"
+              volumeMounts:
+                - name: cbom-input
+                  mountPath: /etc/cryptoshield/cbom/fleet_cbom.json
+                  subPath: fleet_cbom.json
+                  readOnly: true
+                - name: metrics-out
+                  mountPath: /var/run/cryptoshield
+          volumes:
+            - name: cbom-input
+              configMap:
+                name: fleet-cbom-snapshot
+                defaultMode: 0444
+                optional: false
+            - name: metrics-out
+              emptyDir:
+                sizeLimit: 16Mi

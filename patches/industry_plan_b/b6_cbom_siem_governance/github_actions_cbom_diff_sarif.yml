@@ -1,0 +1,79 @@
+# Plan B [P1.4 / Wave B6.2] — Fail-Closed GitHub Actions CBOM Drift Gate & SARIF v2.1.0 Code Scanning
+# Epistemic basis: OFFICIAL_POLICY (NSA PP-26-4956, Chrome 164 Mar 15 2027, OASIS SARIF v2.1.0).
+# Pin every Action to its verified full 40-char commit SHA before enabling in production.
+name: CryptoShield CBOM Drift Gate & SARIF Scan
+
+on:
+  pull_request:
+    branches: ["main"]
+  push:
+    branches: ["main"]
+
+permissions:
+  contents: read
+  security-events: write
+
+jobs:
+  cbom-drift-and-sarif:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout repository (SHA-pinned, no persisted credentials)
+        # PLACEHOLDER: Replace with your verified commit SHA for actions/checkout v4
+        uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          persist-credentials: false
+          fetch-depth: 0
+
+      - name: Set up Python 3.11 (SHA-pinned)
+        # PLACEHOLDER: Replace with your verified commit SHA for actions/setup-python v5
+        uses: actions/setup-python@a26af69be951a213d495a4c3e4e4022e16d87065
+        with:
+          python-version: "3.11"
+
+      - name: Export zero-PII OASIS SARIF v2.1.0 cryptographic findings
+        run: |
+          set -euo pipefail
+          PYTHONPATH=src python3 -m socrate_crypto.cli siem-export \
+            --dir . \
+            --format sarif \
+            --out cryptoshield-findings.sarif
+
+      - name: Absolute Fail-Closed CBOM Governance Gate on candidate CBOM
+        run: |
+          set -euo pipefail
+          test -f cbom/candidate_cbom.json
+          PYTHONPATH=src python3 -m socrate_crypto.cli siem-export \
+            --cbom cbom/candidate_cbom.json \
+            --gate \
+            --max-forbidden 0 \
+            --max-deprecated 0 \
+            --min-readiness 0.90 \
+            --out cbom-gate-report.json
+
+      - name: Fail-closed CBOM Drift Gate against protected base-branch baseline
+        run: |
+          set -euo pipefail
+          TMP_BASELINE=""
+          trap 'rm -f "${TMP_BASELINE:-}"' EXIT
+          if [ "${GITHUB_EVENT_NAME:-}" = "pull_request" ] && [ -n "${GITHUB_BASE_REF:-}" ]; then
+            TMP_BASELINE="$(mktemp)"
+            git show "origin/${GITHUB_BASE_REF}:cbom/baseline_cbom.json" > "$TMP_BASELINE"
+            BASELINE_PATH="$TMP_BASELINE"
+          else
+            BASELINE_PATH="cbom/baseline_cbom.json"
+          fi
+          test -f "$BASELINE_PATH"
+          test -f cbom/candidate_cbom.json
+          PYTHONPATH=src python3 -m socrate_crypto.cli cbom-diff \
+            --baseline "$BASELINE_PATH" \
+            --candidate cbom/candidate_cbom.json \
+            --max-ratio-drop 0.0 \
+            --out cbom-diff-report.json
+
+      - name: Upload SARIF v2.1.0 to GitHub Code Scanning (SHA-pinned, skip fork PRs without write token)
+        if: always() && (github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository)
+        # PLACEHOLDER: Replace with your verified commit SHA for github/codeql-action/upload-sarif v3
+        uses: github/codeql-action/upload-sarif@2d92b76c45b91eb80fc44c74ce3fce0ee94e8f9d
+        with:
+          sarif_file: cryptoshield-findings.sarif
+          category: socrateai-cryptoshield

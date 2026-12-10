@@ -31,6 +31,9 @@ import math
 import os
 import re
 import tempfile
+import urllib.parse
+from collections import Counter
+from fractions import Fraction
 from pathlib import Path
 from typing import Any, Dict, List, Optional, Sequence, Tuple
 
@@ -78,11 +81,13 @@ _SIEM_REDACT_PATTERNS: Tuple[Tuple[re.Pattern[str], str], ...] = (
     (re.compile(r"\b(?:ssh-(?:ed25519|rsa|dss)|ecdsa-sha2-nistp(?:256|384|521))\s+[A-Za-z0-9+/=]{16,}", re.IGNORECASE), "<REDACTED_KEY>"),
     (re.compile(r"(?<![A-Za-z0-9_-])eyJ[A-Za-z0-9_-]{8,}\.eyJ[A-Za-z0-9_-]{8,}\.[A-Za-z0-9_-]*(?![A-Za-z0-9_-])"), "<REDACTED_JWT>"),
     (re.compile(r"(?<![A-Za-z0-9])(?:AKIA|ASIA)[0-9A-Z]{16}(?![0-9A-Z])"), "<REDACTED_TOKEN>"),
-    (re.compile(r"(?<![A-Za-z0-9])ghp_[A-Za-z0-9]{20,}(?![A-Za-z0-9])"), "<REDACTED_TOKEN>"),
+    (re.compile(r"(?<![A-Za-z0-9])gh[pousr]_[A-Za-z0-9]{20,}(?![A-Za-z0-9])"), "<REDACTED_TOKEN>"),
     (re.compile(r"(?<![A-Za-z0-9])github_pat_[A-Za-z0-9_]{20,}(?![A-Za-z0-9_])"), "<REDACTED_TOKEN>"),
     (re.compile(r"(?<![A-Za-z0-9])sk_(?:live|test)_[A-Za-z0-9]{16,}(?![A-Za-z0-9])"), "<REDACTED_TOKEN>"),
     (re.compile(r"(?<![A-Za-z0-9])sk-[A-Za-z0-9]{20,}(?![A-Za-z0-9])"), "<REDACTED_TOKEN>"),
     (re.compile(r"(?<![A-Za-z0-9])xox[baprs]-[A-Za-z0-9-]{10,}(?![A-Za-z0-9-])", re.IGNORECASE), "<REDACTED_TOKEN>"),
+    (re.compile(r"(?<![1-9A-HJ-NP-Za-km-z])[xyzXYZtuvTUV]prv[1-9A-HJ-NP-Za-km-z]{80,120}(?![1-9A-HJ-NP-Za-km-z])"), "<REDACTED_KEY>"),
+    (re.compile(r"(?<![1-9A-HJ-NP-Za-km-z])(?:5[HJK][1-9A-HJ-NP-Za-km-z]{49}|[KLc][1-9A-HJ-NP-Za-km-z]{51}|9[1-9A-HJ-NP-Za-km-z]{50})(?![1-9A-HJ-NP-Za-km-z])"), "<REDACTED_KEY>"),
     (re.compile(r"\bbearer\s+[A-Za-z0-9._+/=-]{16,}", re.IGNORECASE), "<REDACTED_TOKEN>"),
     (re.compile(r"(?<![0-9A-Fa-f])[0-9A-Fa-f]{64,}(?![0-9A-Fa-f])"), "<REDACTED_HEX>"),
     (re.compile(r"\b[A-Za-z0-9._%+-]+@[A-Za-z0-9.-]+\.[A-Za-z]{2,}\b"), "<REDACTED_EMAIL>"),
@@ -605,4 +610,382 @@ def evaluate_cbom_governance_file(
         min_pqc_or_interim_ratio=min_pqc_or_interim_ratio,
         allow_unknown=allow_unknown,
         allow_empty=allow_empty,
+    )
+
+
+# ---------------------------------------------------------------------------
+# Plan B Wave B6.2 — OASIS SARIF v2.1.0 Exporter & CBOM Drift/Regression Gate
+# ---------------------------------------------------------------------------
+
+SARIF_SCHEMA_URL = "https://json.schemastore.org/sarif-2.1.0.json"
+
+_SARIF_LEVEL_MAP: Dict[str, str] = {
+    "CRITICAL": "error",
+    "HIGH": "error",
+    "MEDIUM": "warning",
+    "LOW": "note",
+    "INFO": "note",
+}
+
+_STATUS_RISK_ORDER: Dict[str, int] = {
+    "FORBIDDEN": 5,
+    "UNMATCHED": 4,
+    "DEPRECATED_DEADLINE": 3,
+    "AT_RISK_HNDL": 2,
+    "INTERIM_OK": 1,
+    "COMMERCIAL_PQC_COMPLIANT": 0,
+    "CNSA_2_0_COMPLIANT": 0,
+}
+
+
+def _parse_sarif_location(location_raw: Any) -> Tuple[str, int]:
+    """Parse `rel/path:line` into a strict RFC 3986 relative, zero-PII SARIF artifact URI and 1-based line number."""
+    loc = _scrub_siem_text(location_raw, default="unknown", max_len=240)
+    # Iteratively URL-decode up to 3 rounds so `%2e%2e` or double-encoded traversal cannot slip past
+    for _ in range(3):
+        dec = urllib.parse.unquote(loc)
+        if dec == loc:
+            break
+        loc = dec
+    loc = loc.replace("\\", "/")
+    uri = loc
+    line_num = 1
+    m_line = re.search(r":(-?\d+)$", loc)
+    if m_line:
+        uri = loc[: m_line.start()] or "unknown"
+        parsed_ln = int(m_line.group(1))
+        line_num = parsed_ln if parsed_ln >= 1 else 1
+    # Strip any nested URI schemes (`file://`, `https://`, etc.), leading slashes, and Windows drive prefixes (`C:/`, `D:/`)
+    for _ in range(4):
+        stripped = re.sub(r"^[A-Za-z][A-Za-z0-9+.-]*:(?://)?", "", uri).lstrip("/")
+        if stripped == uri:
+            break
+        uri = stripped
+    # Strip query strings and fragments
+    uri = uri.split("?", 1)[0].split("#", 1)[0]
+    raw_parts = [p.strip() for p in uri.lstrip("/").split("/") if p.strip() not in ("", ".")]
+    safe_parts: List[str] = []
+    for seg in raw_parts:
+        if seg == ".." or (".." in seg and seg.strip(".") == ""):
+            continue
+        if re.fullmatch(r"[A-Za-z]:", seg):
+            continue
+        if seg.startswith("<") and seg.endswith(">"):
+            # Drop `<HOME>` / `<REDACTED_*>` synthetic path-prefix markers rather than emitting illegal `<`/`>` in RFC 3986 URI
+            continue
+        # Remove any remaining angle brackets or control chars before strict RFC 3986 percent-encoding
+        cleaned_seg = re.sub(r"[<>\"`]", "", seg)
+        if cleaned_seg and cleaned_seg not in (".", ".."):
+            safe_parts.append(urllib.parse.quote(cleaned_seg, safe="-._~"))
+    safe_uri = "/".join(safe_parts) if safe_parts else "unknown"
+    return safe_uri, line_num
+
+
+def export_findings_to_sarif(
+    findings: Sequence[Dict[str, Any]],
+    *,
+    tool_version: str = "2.14.0",
+) -> Dict[str, Any]:
+    """Export audit findings as strict OASIS SARIF v2.1.0 JSON (zero PII, masked secrets, GitHub Code Scanning ready)."""
+    if not isinstance(findings, (list, tuple)):
+        raise ValueError("findings must be a sequence of finding objects")
+    if len(findings) > MAX_EXPORT_FINDINGS:
+        raise ValueError(f"findings count ({len(findings)}) exceeds hard cap of {MAX_EXPORT_FINDINGS}")
+
+    rules_by_id: Dict[str, Dict[str, Any]] = {}
+    results: List[Dict[str, Any]] = []
+    occ_counts: Dict[Tuple[str, str, int, str], int] = {}
+
+    for item in findings:
+        if not isinstance(item, dict):
+            raise ValueError("Every finding entry must be a dict")
+        rule_id_raw = "unknown-rule" if item.get("rule_id") is None else str(item.get("rule_id"))
+        rule_id = _scrub_siem_text(rule_id_raw, default="unknown-rule", max_len=96)
+        sev_raw = "MEDIUM" if item.get("severity") is None else str(item.get("severity"))
+        sev_u = sev_raw.strip().upper()
+        sarif_level = _SARIF_LEVEL_MAP.get(sev_u, "warning")
+        summary = _scrub_siem_text(item.get("summary"), default="Cryptographic policy finding", max_len=320)
+        standard = _scrub_siem_text(item.get("standard"), default="NSA PP-26-4956", max_len=180)
+        remediation = _scrub_siem_text(item.get("remediation"), default="Remediate cryptographic finding per Plan B.", max_len=360)
+        token_src = "<REDACTED_SECRET>" if rule_id_raw.strip().lower().startswith("sec-") else item.get("matched_token")
+        token = _scrub_siem_text(token_src, default="", max_len=120)
+        uri, line_num = _parse_sarif_location(item.get("location"))
+
+        if rule_id not in rules_by_id:
+            rules_by_id[rule_id] = {
+                "id": rule_id,
+                "name": re.sub(r"[^A-Za-z0-9]+", "", rule_id.title()) or "CryptoPolicyRule",
+                "shortDescription": {"text": f"SocrateAI CryptoShield rule `{rule_id}` ({standard})"},
+                "fullDescription": {"text": remediation},
+                "defaultConfiguration": {"level": sarif_level},
+                "properties": {
+                    "tags": ["security", "cryptography", "pqc", "plan-b"],
+                    "standard": standard,
+                    "epistemic_tag": B6_EPISTEMIC_TAG,
+                },
+            }
+
+        tok_hash = hashlib.sha256(token.encode("utf-8")).hexdigest()[:16]
+        fp_key = (rule_id, uri, line_num, tok_hash)
+        occ = occ_counts.get(fp_key, 0)
+        occ_counts[fp_key] = occ + 1
+        fp_seed = json.dumps([rule_id, uri, line_num, tok_hash, occ], separators=(",", ":"), ensure_ascii=True)
+        fingerprint = hashlib.sha256(fp_seed.encode("utf-8")).hexdigest()[:32]
+
+        results.append(
+            {
+                "ruleId": rule_id,
+                "level": sarif_level,
+                "message": {"text": f"{summary} Remediation: {remediation}"},
+                "locations": [
+                    {
+                        "physicalLocation": {
+                            "artifactLocation": {"uri": uri},
+                            "region": {"startLine": line_num},
+                        }
+                    }
+                ],
+                "partialFingerprints": {
+                    "primaryLocationLineHash": fingerprint,
+                },
+                "properties": {
+                    "severity": sev_u if sev_u in _SARIF_LEVEL_MAP else "MEDIUM",
+                    "standard": standard,
+                    "matched_token": token,
+                    "epistemic_tag": B6_EPISTEMIC_TAG,
+                },
+            }
+        )
+
+    return {
+        "$schema": SARIF_SCHEMA_URL,
+        "version": "2.1.0",
+        "runs": [
+            {
+                "tool": {
+                    "driver": {
+                        "name": "SocrateAI CryptoShield",
+                        "version": _scrub_siem_text(tool_version, default="2.14.0", max_len=32),
+                        "informationUri": "https://github.com/xaviercallens/SocrateAI-Scientific-CryptoShield",
+                        "rules": list(rules_by_id.values()),
+                    }
+                },
+                "results": results,
+                "properties": {
+                    "epistemic_tag": B6_EPISTEMIC_TAG,
+                },
+            }
+        ],
+    }
+
+
+def _extract_cbom_multiset(cbom_doc: Dict[str, Any]) -> Tuple[Counter[Tuple[str, str]], Counter[str]]:
+    """Return `(matched_multiset[(matched_standard, status)], unmatched_multiset[scrubbed_name])` for a CBOM."""
+    matched_report = match_cbom_to_plan_b(cbom_doc)
+    matched_counter: Counter[Tuple[str, str]] = Counter()
+    for a in matched_report.get("matches", []):
+        raw_std = a.get("matched_standard") or a.get("canonical_name")
+        if not isinstance(raw_std, str) or not raw_std.strip():
+            raise ValueError(f"Malformed CBOM match entry missing 'matched_standard': {a!r}")
+        cname = _scrub_siem_text(raw_std, default="", max_len=96)
+        if not cname:
+            raise ValueError(f"Malformed CBOM match entry with empty sanitized standard name: {a!r}")
+        st = str(a.get("current_status", "")).strip().upper()
+        if st not in _STATUS_RISK_ORDER:
+            raise ValueError(f"Unrecognized CBOM asset current_status: {st!r}")
+        matched_counter[(cname, st)] += 1
+    unmatched_counter: Counter[str] = Counter()
+    for u in matched_report.get("unmapped_components", []):
+        unmatched_counter[_scrub_siem_text(u, default="unknown", max_len=120)] += 1
+    return matched_counter, unmatched_counter
+
+
+def diff_cbom_governance_snapshots(
+    baseline_cbom: Dict[str, Any],
+    candidate_cbom: Dict[str, Any],
+    *,
+    allow_unknown: bool = False,
+    allow_empty: bool = False,
+    max_ratio_drop: float = 0.0,
+) -> Dict[str, Any]:
+    """Compare a candidate CycloneDX 1.6 CBOM against a baseline CBOM to detect cryptographic regressions fail-closed."""
+    ratio_tol = _validate_ratio(max_ratio_drop, "max_ratio_drop")
+    if not isinstance(allow_unknown, bool):
+        raise ValueError("allow_unknown must be a boolean")
+    if not isinstance(allow_empty, bool):
+        raise ValueError("allow_empty must be a boolean")
+
+    # Validate structure & compute full governance metrics for both snapshots
+    base_eval = evaluate_cbom_governance_gate(
+        baseline_cbom,
+        max_forbidden=MAX_EXPORT_FINDINGS,
+        max_deprecated_deadline=MAX_EXPORT_FINDINGS,
+        allow_unknown=True,
+        allow_empty=True,
+    )
+    cand_eval = evaluate_cbom_governance_gate(
+        candidate_cbom,
+        max_forbidden=MAX_EXPORT_FINDINGS,
+        max_deprecated_deadline=MAX_EXPORT_FINDINGS,
+        allow_unknown=True,
+        allow_empty=True,
+    )
+
+    base_matched, base_unmatched = _extract_cbom_multiset(baseline_cbom)
+    cand_matched, cand_unmatched = _extract_cbom_multiset(candidate_cbom)
+
+    added_matched = cand_matched - base_matched
+    removed_matched = base_matched - cand_matched
+    added_unmatched = cand_unmatched - base_unmatched
+    removed_unmatched = base_unmatched - cand_unmatched
+
+    newly_introduced_regressive: List[Dict[str, Any]] = []
+    newly_introduced_compliant: List[Dict[str, Any]] = []
+    for (cname, st), delta in sorted(added_matched.items(), key=lambda kv: (-_STATUS_RISK_ORDER.get(kv[0][1], 0), kv[0][0])):
+        entry = {"canonical_name": cname, "status": st, "delta_count": delta}
+        if st in ("FORBIDDEN", "DEPRECATED_DEADLINE", "AT_RISK_HNDL"):
+            newly_introduced_regressive.append(entry)
+        else:
+            newly_introduced_compliant.append(entry)
+    for uname, delta in sorted(added_unmatched.items()):
+        newly_introduced_regressive.append({"canonical_name": uname, "status": "UNMATCHED", "delta_count": delta})
+
+    retired_legacy: List[Dict[str, Any]] = []
+    removed_compliant: List[Dict[str, Any]] = []
+    for (cname, st), delta in sorted(removed_matched.items(), key=lambda kv: (-_STATUS_RISK_ORDER.get(kv[0][1], 0), kv[0][0])):
+        entry = {"canonical_name": cname, "status": st, "delta_count": delta}
+        if st in ("FORBIDDEN", "DEPRECATED_DEADLINE", "AT_RISK_HNDL"):
+            retired_legacy.append(entry)
+        else:
+            removed_compliant.append(entry)
+    for uname, delta in sorted(removed_unmatched.items()):
+        retired_legacy.append({"canonical_name": uname, "status": "UNMATCHED", "delta_count": delta})
+
+    bc = base_eval["counts"]
+    cc = cand_eval["counts"]
+    base_ratio = float(base_eval["pqc_or_interim_ratio"])
+    cand_ratio = float(cand_eval["pqc_or_interim_ratio"])
+    ratio_delta = round(cand_ratio - base_ratio, 4)
+
+    regressions: List[str] = []
+    if cc["total_crypto_assets"] == 0 and not allow_empty:
+        regressions.append("Candidate CBOM is empty (0 cryptographic-asset components); rejected fail-closed (allow_empty=False).")
+    if bc["total_crypto_assets"] == 0 and not allow_empty:
+        regressions.append("Baseline CBOM is empty (0 cryptographic-asset components); rejected fail-closed (allow_empty=False).")
+
+    new_forb = sum(d for (_, st), d in added_matched.items() if st == "FORBIDDEN")
+    new_depr = sum(d for (_, st), d in added_matched.items() if st == "DEPRECATED_DEADLINE")
+    new_hndl = sum(d for (_, st), d in added_matched.items() if st == "AT_RISK_HNDL")
+    new_unm = sum(added_unmatched.values())
+
+    if new_forb > 0:
+        regressions.append(f"Candidate introduced {new_forb} new FORBIDDEN cryptographic asset(s).")
+    if new_depr > 0:
+        regressions.append(f"Candidate introduced {new_depr} new DEPRECATED_DEADLINE asset(s) (e.g. Chrome 164 P-256 / RSA-2048).")
+    if new_hndl > 0:
+        regressions.append(f"Candidate introduced {new_hndl} new AT_RISK_HNDL cryptographic asset(s).")
+    if new_unm > 0 and not allow_unknown:
+        regressions.append(f"Candidate introduced {new_unm} unrecognized cryptographic asset(s) (allow_unknown=False).")
+    # HIGH-1: Block silent PQC -> classical INTERIM_OK downgrade or deletion of PQC-compliant assets
+    if cc["pqc_compliant_count"] < bc["pqc_compliant_count"]:
+        regressions.append(
+            f"PQC-compliant asset count regressed from {bc['pqc_compliant_count']} to {cc['pqc_compliant_count']} "
+            "(downgrade from PQC to classical INTERIM_OK or removal of PQC assets is forbidden fail-closed)."
+        )
+    if cc["total_crypto_assets"] > 0 and bc["total_crypto_assets"] > 0:
+        # Exact rational Fraction check (LOW-1): zero IEEE-754 float drift on readiness & PQC-only ratios
+        tol_frac = Fraction(str(ratio_tol))
+        base_ok_frac = Fraction(bc["interim_ok_count"] + bc["pqc_compliant_count"], bc["total_crypto_assets"])
+        cand_ok_frac = Fraction(cc["interim_ok_count"] + cc["pqc_compliant_count"], cc["total_crypto_assets"])
+        ok_drop = base_ok_frac - cand_ok_frac
+        if ok_drop > tol_frac:
+            regressions.append(
+                f"PQC/Interim readiness ratio regressed from {base_ratio:.4f} to {cand_ratio:.4f} "
+                f"(exact drop={float(ok_drop):.6f} > max_ratio_drop={ratio_tol:.4f})."
+            )
+        base_pqc_frac = Fraction(bc["pqc_compliant_count"], bc["total_crypto_assets"])
+        cand_pqc_frac = Fraction(cc["pqc_compliant_count"], cc["total_crypto_assets"])
+        pqc_drop = base_pqc_frac - cand_pqc_frac
+        if pqc_drop > tol_frac:
+            regressions.append(
+                f"PQC-only readiness ratio regressed from {float(base_pqc_frac):.4f} to {float(cand_pqc_frac):.4f} "
+                f"(exact drop={float(pqc_drop):.6f} > max_ratio_drop={ratio_tol:.4f})."
+            )
+
+    verdict = "PASS" if not regressions else "FAIL"
+    report: Dict[str, Any] = {
+        "schema_version": SIEM_SCHEMA_VERSION,
+        "gate": "SocrateAI-PlanB-WaveB6.2-CBOM-Drift-Regression-Diff",
+        "epistemic_tag": B6_EPISTEMIC_TAG,
+        "evaluated_utc": dt.datetime.now(dt.timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ"),
+        "regression_verdict": verdict,
+        "exit_code": 0 if verdict == "PASS" else 1,
+        "policy": {
+            "allow_unknown": allow_unknown,
+            "allow_empty": allow_empty,
+            "max_ratio_drop": ratio_tol,
+        },
+        "baseline_summary": {
+            "counts": bc,
+            "pqc_or_interim_ratio": base_ratio,
+            "pqc_only_ratio": (
+                ((bc["pqc_compliant_count"] * 10000) // bc["total_crypto_assets"]) / 10000.0
+                if bc["total_crypto_assets"] > 0
+                else 0.0
+            ),
+        },
+        "candidate_summary": {
+            "counts": cc,
+            "pqc_or_interim_ratio": cand_ratio,
+            "pqc_only_ratio": (
+                ((cc["pqc_compliant_count"] * 10000) // cc["total_crypto_assets"]) / 10000.0
+                if cc["total_crypto_assets"] > 0
+                else 0.0
+            ),
+        },
+        "deltas": {
+            "total_crypto_assets_delta": cc["total_crypto_assets"] - bc["total_crypto_assets"],
+            "forbidden_delta": cc["forbidden_count"] - bc["forbidden_count"],
+            "deprecated_deadline_delta": cc["deprecated_deadline_count"] - bc["deprecated_deadline_count"],
+            "at_risk_hndl_delta": cc["at_risk_hndl_count"] - bc["at_risk_hndl_count"],
+            "interim_ok_delta": cc["interim_ok_count"] - bc["interim_ok_count"],
+            "pqc_compliant_delta": cc["pqc_compliant_count"] - bc["pqc_compliant_count"],
+            "unmatched_delta": cc["unmatched_count"] - bc["unmatched_count"],
+            "pqc_or_interim_ratio_delta": ratio_delta,
+        },
+        "newly_introduced_regressive": newly_introduced_regressive[:100],
+        "newly_introduced_regressive_truncated": len(newly_introduced_regressive) > 100,
+        "newly_introduced_compliant": newly_introduced_compliant[:100],
+        "newly_introduced_compliant_truncated": len(newly_introduced_compliant) > 100,
+        "retired_legacy_assets": retired_legacy[:100],
+        "retired_legacy_assets_truncated": len(retired_legacy) > 100,
+        "removed_compliant_assets": removed_compliant[:100],
+        "removed_compliant_assets_truncated": len(removed_compliant) > 100,
+        "regressions": regressions,
+    }
+    report["integrity_sha256"] = _canonical_sha256(report)
+    return report
+
+
+def diff_cbom_governance_files(
+    baseline_path: Path,
+    candidate_path: Path,
+    *,
+    allow_unknown: bool = False,
+    allow_empty: bool = False,
+    max_ratio_drop: float = 0.0,
+) -> Dict[str, Any]:
+    """Load baseline and candidate CycloneDX 1.6 CBOM JSONs fail-closed (symlink refusal, 4 MiB cap, strict JSON) and diff."""
+    bp = Path(baseline_path)
+    cp = Path(candidate_path)
+    reject_symlink_components(bp)
+    reject_symlink_components(cp)
+    base_doc = strict_json_loads(read_regular_file_bounded(bp, MAX_CBOM_BYTES).decode("utf-8"))
+    cand_doc = strict_json_loads(read_regular_file_bounded(cp, MAX_CBOM_BYTES).decode("utf-8"))
+    return diff_cbom_governance_snapshots(
+        base_doc,
+        cand_doc,
+        allow_unknown=allow_unknown,
+        allow_empty=allow_empty,
+        max_ratio_drop=max_ratio_drop,
     )

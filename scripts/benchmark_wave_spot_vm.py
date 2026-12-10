@@ -752,6 +752,75 @@ def run_local_benchmarks(iterations: int = 200) -> Dict[str, Any]:
         **_summarize_ms(b52_times_ms),
     }
 
+    # 3O. Plan B Wave B6.2 CBOM Drift/Regression Diff, OASIS SARIF v2.1.0 & OPA/K8s Governance Audit Benchmark
+    from socrate_crypto.siem_governance import diff_cbom_governance_snapshots, export_findings_to_sarif
+
+    b62_times_ms: List[float] = []
+    last_b62_summary: Dict[str, Any] = {}
+    b62_base_cbom = {
+        "bomFormat": "CycloneDX",
+        "specVersion": "1.6",
+        "components": [
+            {"type": "cryptographic-asset", "name": "TLS 1.3"},
+            {"type": "cryptographic-asset", "name": "secp384r1"},
+            {"type": "cryptographic-asset", "name": "X25519MLKEM768"},
+        ],
+    }
+    b62_upgrade_cbom = {
+        "bomFormat": "CycloneDX",
+        "specVersion": "1.6",
+        "components": [
+            {"type": "cryptographic-asset", "name": "TLS 1.3"},
+            {"type": "cryptographic-asset", "name": "secp384r1"},
+            {"type": "cryptographic-asset", "name": "X25519MLKEM768"},
+            {"type": "cryptographic-asset", "name": "ML-DSA-87"},
+        ],
+    }
+    b62_regress_cbom = {
+        "bomFormat": "CycloneDX",
+        "specVersion": "1.6",
+        "components": [
+            {"type": "cryptographic-asset", "name": "TLS 1.3"},
+            {"type": "cryptographic-asset", "name": "secp256r1"},
+            {"type": "cryptographic-asset", "name": "AES-256-ECB"},
+        ],
+    }
+    with tempfile.TemporaryDirectory(prefix="socrate_bench_b62_") as td_b62:
+        root_b62 = Path(td_b62)
+        (root_b62 / "cbom_governance_policy.json").write_text(
+            '{"max_forbidden": 1, "max_deprecated_deadline": 2, "allow_unknown": true, "allow_empty": true, "enforcement": "warn"}\n',
+            encoding="utf-8",
+        )
+        (root_b62 / "cbom_gate.rego").write_text(
+            "package socrateai.cbom\ndefault allow := true\n",
+            encoding="utf-8",
+        )
+        (root_b62 / "cbom_cronjob.yaml").write_text(
+            "apiVersion: batch/v1\nkind: CronJob\nmetadata:\n  name: cryptoshield-cbom-audit\n"
+            "spec:\n  jobTemplate:\n    spec:\n      template:\n        spec:\n          containers:\n"
+            "            - name: audit\n              securityContext:\n                privileged: true\n                runAsNonRoot: false\n",
+            encoding="utf-8",
+        )
+        for _ in range(15):
+            t0 = time.perf_counter_ns()
+            d_pass = diff_cbom_governance_snapshots(b62_base_cbom, b62_upgrade_cbom)
+            d_fail = diff_cbom_governance_snapshots(b62_base_cbom, b62_regress_cbom)
+            b62_plan = generate_industry_remediation_plan(root_b62)
+            sarif_doc = export_findings_to_sarif(sample_findings)
+            b62_times_ms.append((time.perf_counter_ns() - t0) / 1_000_000.0)
+            last_b62_summary = {
+                "upgrade_diff_verdict": d_pass["regression_verdict"],
+                "regression_diff_verdict": d_fail["regression_verdict"],
+                "regression_reasons": len(d_fail["regressions"]),
+                "sarif_results": len(sarif_doc["runs"][0]["results"]),
+                "sarif_version": sarif_doc["version"],
+                "governance_config_findings": b62_plan["total_findings"],
+            }
+    results["plan_b_wave_b6_2_cbom_diff_sarif_governance"] = {
+        **last_b62_summary,
+        **_summarize_ms(b62_times_ms),
+    }
+
     # 4. Rust `#![no_std]` `runux-crypto-fw` cargo test timing & exact count
     cargo_toml = ROOT / "patches" / "wave3" / "runux_kernel" / "Cargo.toml"
     cargo_bin = shutil.which("cargo") or (
@@ -1244,6 +1313,16 @@ def main(argv: Optional[List[str]] = None) -> int:
         or int(b52_res.get("config_findings", 0)) < 8
     ):
         print("ERROR: Wave B5.2 BIP-380 Descriptor & EIP-7702/ERC-4337 Custody local benchmark gate failed!", file=sys.stderr)
+        return 1
+    b62_res = lb.get("plan_b_wave_b6_2_cbom_diff_sarif_governance")
+    if (
+        not isinstance(b62_res, dict)
+        or b62_res.get("upgrade_diff_verdict") != "PASS"
+        or b62_res.get("regression_diff_verdict") != "FAIL"
+        or int(b62_res.get("sarif_results", 0)) != 2
+        or int(b62_res.get("governance_config_findings", 0)) < 7
+    ):
+        print("ERROR: Wave B6.2 CBOM Diff / SARIF / OPA Governance local benchmark gate failed!", file=sys.stderr)
         return 1
     rust_res = lb.get("rust_runux_crypto_fw_tests")
     if rust_res is not None and rust_res.get("passed") is False:

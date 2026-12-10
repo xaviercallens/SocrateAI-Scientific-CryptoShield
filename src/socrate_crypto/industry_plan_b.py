@@ -3603,6 +3603,500 @@ spec:
   guard_contract_reference: "patches/industry_plan_b/b5_secp256k1_custody/eth_erc4337_commit_reveal_guard.sol"
 """
 
+OPA_CBOM_PQC_GATE_REGO = """# Plan B [P1.4 / Wave B6.2] — Open Policy Agent (Rego v1) Fail-Closed CycloneDX 1.6 CBOM Gate
+# Epistemic basis: OFFICIAL_POLICY (NSA PP-26-4956, CNSA 2.0, NIST IR 8547, RFC 10024, Chrome 164 Mar 15 2027).
+# Enforces a strict ALLOWLIST over CycloneDX 1.6 cryptographic components & `cryptoProperties` (fail-closed `default allow := false`).
+# Usage with Conftest / OPA:
+#   opa eval --fail-defined -d opa_cbom_pqc_gate.rego -i cbom.json "data.socrateai.cbom.deny[_]"
+#   opa eval --fail         -d opa_cbom_pqc_gate.rego -i cbom.json "data.socrateai.cbom.allow"
+#   conftest test cbom.json -p opa_cbom_pqc_gate.rego
+package socrateai.cbom
+
+import rego.v1
+
+default allow := false
+
+# Strict interim + PQC allowlist (rejects all legacy/forbidden/Chrome-164-P256/unknown algorithms fail-closed)
+allowed_crypto_assets := {
+    "tls 1.3",
+    "tls-1.3",
+    "tlsv1.3",
+    "secp384r1",
+    "p-384",
+    "nist-p384",
+    "ecdsa-p384",
+    "secp521r1",
+    "p-521",
+    "nist-p521",
+    "aes-256-gcm",
+    "aes-256-gcm-siv",
+    "chacha20-poly1305",
+    "sha-384",
+    "sha-512",
+    "sha3-384",
+    "sha3-512",
+    "rsa-3072",
+    "rsa-4096",
+    "x25519mlkem768",
+    "secp384r1mlkem1024",
+    "ml-kem-768",
+    "ml-kem-1024",
+    "ml-dsa-65",
+    "ml-dsa-87",
+    "slh-dsa",
+    "slh-dsa-sha2-256s",
+    "mlkem768x25519-sha256",
+    "rfc8784-ppk",
+    "rosenpass",
+}
+
+allowed_oids := {
+    "1.3.132.0.34",
+    "1.3.132.0.35",
+    "2.16.840.1.101.3.4.1.46",
+    "2.16.840.1.101.3.4.2.2",
+    "2.16.840.1.101.3.4.2.3",
+    "2.16.840.1.101.3.4.4.2",
+    "2.16.840.1.101.3.4.4.3",
+    "2.16.840.1.101.3.4.3.18",
+    "2.16.840.1.101.3.4.3.19",
+}
+
+allowed_modes := {"gcm", "gcm-siv", "aead"}
+allowed_tls_ciphers := {"tls_aes_256_gcm_sha384", "tls_chacha20_poly1305_sha256"}
+allowed_key_states := {"pre-activation", "active"}
+
+is_crypto_component(c) if {
+    is_object(c)
+    t := object.get(c, "type", null)
+    is_string(t)
+    trim_space(lower(t)) == "cryptographic-asset"
+}
+
+is_crypto_component(c) if {
+    is_object(c)
+    object.get(c, "cryptoProperties", null) != null
+}
+
+crypto_components := [c |
+    is_object(input)
+    comps := object.get(input, "components", null)
+    is_array(comps)
+    some c in comps
+    is_crypto_component(c)
+]
+
+# 1. Top-level & structural CycloneDX 1.6 validation (fail-closed on malformed types)
+deny contains msg if {
+    not is_object(input)
+    msg := "CBOM input must be a JSON object."
+}
+
+deny contains msg if {
+    is_object(input)
+    object.get(input, "bomFormat", "") != "CycloneDX"
+    msg := sprintf("Unsupported CBOM bomFormat %q (expected CycloneDX).", [object.get(input, "bomFormat", "")])
+}
+
+deny contains msg if {
+    is_object(input)
+    object.get(input, "specVersion", "") != "1.6"
+    msg := sprintf("Unsupported CycloneDX specVersion %q (expected 1.6).", [object.get(input, "specVersion", "")])
+}
+
+deny contains msg if {
+    is_object(input)
+    not is_array(object.get(input, "components", null))
+    msg := "CBOM 'components' must be a JSON array."
+}
+
+deny contains msg if {
+    is_object(input)
+    comps := object.get(input, "components", null)
+    is_array(comps)
+    some i, c in comps
+    not is_object(c)
+    msg := sprintf("CBOM component[%d] must be a JSON object.", [i])
+}
+
+deny contains msg if {
+    is_object(input)
+    comps := object.get(input, "components", null)
+    is_array(comps)
+    some i, c in comps
+    is_object(c)
+    t := object.get(c, "type", null)
+    not _nonempty_string(t)
+    msg := sprintf("CBOM component[%d].type must be a non-empty string (CycloneDX 1.6 required).", [i])
+}
+
+_nonempty_string(v) if {
+    is_string(v)
+    trim_space(v) != ""
+}
+
+deny contains msg if {
+    is_object(input)
+    is_array(object.get(input, "components", null))
+    count(crypto_components) == 0
+    msg := "Empty CBOM (0 cryptographic-asset components) rejected fail-closed."
+}
+
+# 2. Strict component name validation (explicitly rejects null / non-string names so Rego never aborts undefined)
+deny contains msg if {
+    some c in crypto_components
+    not is_string(object.get(c, "name", null))
+    msg := "CBOM cryptographic component missing string 'name' (rejected fail-closed)."
+}
+
+deny contains msg if {
+    some c in crypto_components
+    raw_name := object.get(c, "name", null)
+    is_string(raw_name)
+    not trim_space(lower(raw_name)) in allowed_crypto_assets
+    msg := sprintf("Disallowed or non-allowlisted CBOM cryptographic asset %q (NSA PP-26-4956 / Chrome 164 freeze).", [raw_name])
+}
+
+# 3. Deep CycloneDX 1.6 `cryptoProperties` inspection (OID, curve, mode, TLS version/ciphers, key state)
+deny contains msg if {
+    some c in crypto_components
+    cp := object.get(c, "cryptoProperties", null)
+    cp != null
+    not is_object(cp)
+    msg := "CBOM 'cryptoProperties' must be a JSON object."
+}
+
+deny contains msg if {
+    some c in crypto_components
+    cp := object.get(c, "cryptoProperties", {})
+    is_object(cp)
+    some subkey in {"algorithmProperties", "protocolProperties", "relatedCryptoMaterialProperties"}
+    sub := object.get(cp, subkey, null)
+    sub != null
+    not is_object(sub)
+    msg := sprintf("CBOM cryptoProperties.%s must be a JSON object.", [subkey])
+}
+
+deny contains msg if {
+    some c in crypto_components
+    cp := object.get(c, "cryptoProperties", {})
+    is_object(cp)
+    pp := object.get(cp, "protocolProperties", {})
+    is_object(pp)
+    suites := object.get(pp, "cipherSuites", null)
+    suites != null
+    not is_array(suites)
+    msg := "CBOM protocolProperties.cipherSuites must be a JSON array."
+}
+
+deny contains msg if {
+    some c in crypto_components
+    cp := object.get(c, "cryptoProperties", {})
+    is_object(cp)
+    oid := object.get(cp, "oid", null)
+    oid != null
+    not _valid_oid(oid)
+    msg := sprintf("Non-allowlisted CBOM cryptoProperties.oid %v.", [oid])
+}
+
+_valid_oid(oid) if {
+    is_string(oid)
+    trim_space(oid) in allowed_oids
+}
+
+deny contains msg if {
+    some c in crypto_components
+    cp := object.get(c, "cryptoProperties", {})
+    is_object(cp)
+    ap := object.get(cp, "algorithmProperties", null)
+    ap != null
+    is_object(ap)
+    curve := object.get(ap, "curve", null)
+    curve != null
+    not _valid_curve(curve)
+    msg := sprintf("Non-allowlisted CBOM algorithmProperties.curve %v.", [curve])
+}
+
+_valid_curve(curve) if {
+    is_string(curve)
+    trim_space(lower(curve)) in allowed_crypto_assets
+}
+
+deny contains msg if {
+    some c in crypto_components
+    cp := object.get(c, "cryptoProperties", {})
+    is_object(cp)
+    ap := object.get(cp, "algorithmProperties", null)
+    ap != null
+    is_object(ap)
+    mode := object.get(ap, "mode", null)
+    mode != null
+    not _valid_mode(mode)
+    msg := sprintf("Non-allowlisted CBOM algorithmProperties.mode %v (require AEAD GCM/GCM-SIV).", [mode])
+}
+
+_valid_mode(mode) if {
+    is_string(mode)
+    trim_space(lower(mode)) in allowed_modes
+}
+
+deny contains msg if {
+    some c in crypto_components
+    cp := object.get(c, "cryptoProperties", {})
+    is_object(cp)
+    pp := object.get(cp, "protocolProperties", null)
+    pp != null
+    is_object(pp)
+    not _nonempty_string(object.get(pp, "type", null))
+    msg := "CBOM protocolProperties.type must be a non-empty string."
+}
+
+deny contains msg if {
+    some c in crypto_components
+    cp := object.get(c, "cryptoProperties", {})
+    is_object(cp)
+    pp := object.get(cp, "protocolProperties", null)
+    pp != null
+    is_object(pp)
+    ptype := object.get(pp, "type", null)
+    is_string(ptype)
+    trim_space(lower(ptype)) == "ssl"
+    msg := "Forbidden SSL protocol detected in CBOM protocolProperties (NSA PP-26-4956 Action 2)."
+}
+
+deny contains msg if {
+    some c in crypto_components
+    cp := object.get(c, "cryptoProperties", {})
+    is_object(cp)
+    pp := object.get(cp, "protocolProperties", null)
+    pp != null
+    is_object(pp)
+    ptype := object.get(pp, "type", null)
+    is_string(ptype)
+    trim_space(lower(ptype)) in {"tls", "dtls"}
+    pver := object.get(pp, "version", null)
+    not _valid_tls13_version(pver)
+    msg := sprintf("Non-TLS-1.3 protocolProperties.version %v (NSA PP-26-4956 Action 2).", [pver])
+}
+
+_valid_tls13_version(v) if {
+    is_string(v)
+    trim_space(lower(v)) in {"1.3", "tls 1.3", "tlsv1.3", "tls-1.3"}
+}
+
+deny contains msg if {
+    some c in crypto_components
+    cp := object.get(c, "cryptoProperties", {})
+    is_object(cp)
+    pp := object.get(cp, "protocolProperties", null)
+    pp != null
+    is_object(pp)
+    suites := object.get(pp, "cipherSuites", [])
+    is_array(suites)
+    some cs in suites
+    not _valid_cipher_suite(cs)
+    msg := sprintf("Non-allowlisted TLS cipherSuite entry %v in protocolProperties.", [cs])
+}
+
+_valid_cipher_suite(cs) if {
+    is_object(cs)
+    cname := object.get(cs, "name", null)
+    is_string(cname)
+    trim_space(lower(cname)) in allowed_tls_ciphers
+}
+
+deny contains msg if {
+    some c in crypto_components
+    cp := object.get(c, "cryptoProperties", {})
+    is_object(cp)
+    rcmp := object.get(cp, "relatedCryptoMaterialProperties", null)
+    rcmp != null
+    is_object(rcmp)
+    kstate := object.get(rcmp, "state", null)
+    kstate != null
+    not _valid_key_state(kstate)
+    msg := sprintf("Unsafe relatedCryptoMaterialProperties.state %v (compromised/deactivated key).", [kstate])
+}
+
+_valid_key_state(s) if {
+    is_string(s)
+    trim_space(lower(s)) in allowed_key_states
+}
+
+allow if {
+    count(deny) == 0
+}
+"""
+
+GITHUB_ACTIONS_CBOM_DIFF_SARIF_YML = """# Plan B [P1.4 / Wave B6.2] — Fail-Closed GitHub Actions CBOM Drift Gate & SARIF v2.1.0 Code Scanning
+# Epistemic basis: OFFICIAL_POLICY (NSA PP-26-4956, Chrome 164 Mar 15 2027, OASIS SARIF v2.1.0).
+# Pin every Action to its verified full 40-char commit SHA before enabling in production.
+name: CryptoShield CBOM Drift Gate & SARIF Scan
+
+on:
+  pull_request:
+    branches: ["main"]
+  push:
+    branches: ["main"]
+
+permissions:
+  contents: read
+  security-events: write
+
+jobs:
+  cbom-drift-and-sarif:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout repository (SHA-pinned, no persisted credentials)
+        # PLACEHOLDER: Replace with your verified commit SHA for actions/checkout v4
+        uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          persist-credentials: false
+          fetch-depth: 0
+
+      - name: Set up Python 3.11 (SHA-pinned)
+        # PLACEHOLDER: Replace with your verified commit SHA for actions/setup-python v5
+        uses: actions/setup-python@a26af69be951a213d495a4c3e4e4022e16d87065
+        with:
+          python-version: "3.11"
+
+      - name: Export zero-PII OASIS SARIF v2.1.0 cryptographic findings
+        run: |
+          set -euo pipefail
+          PYTHONPATH=src python3 -m socrate_crypto.cli siem-export \\
+            --dir . \\
+            --format sarif \\
+            --out cryptoshield-findings.sarif
+
+      - name: Absolute Fail-Closed CBOM Governance Gate on candidate CBOM
+        run: |
+          set -euo pipefail
+          test -f cbom/candidate_cbom.json
+          PYTHONPATH=src python3 -m socrate_crypto.cli siem-export \\
+            --cbom cbom/candidate_cbom.json \\
+            --gate \\
+            --max-forbidden 0 \\
+            --max-deprecated 0 \\
+            --min-readiness 0.90 \\
+            --out cbom-gate-report.json
+
+      - name: Fail-closed CBOM Drift Gate against protected base-branch baseline
+        run: |
+          set -euo pipefail
+          TMP_BASELINE=""
+          trap 'rm -f "${TMP_BASELINE:-}"' EXIT
+          if [ "${GITHUB_EVENT_NAME:-}" = "pull_request" ] && [ -n "${GITHUB_BASE_REF:-}" ]; then
+            TMP_BASELINE="$(mktemp)"
+            git show "origin/${GITHUB_BASE_REF}:cbom/baseline_cbom.json" > "$TMP_BASELINE"
+            BASELINE_PATH="$TMP_BASELINE"
+          else
+            BASELINE_PATH="cbom/baseline_cbom.json"
+          fi
+          test -f "$BASELINE_PATH"
+          test -f cbom/candidate_cbom.json
+          PYTHONPATH=src python3 -m socrate_crypto.cli cbom-diff \\
+            --baseline "$BASELINE_PATH" \\
+            --candidate cbom/candidate_cbom.json \\
+            --max-ratio-drop 0.0 \\
+            --out cbom-diff-report.json
+
+      - name: Upload SARIF v2.1.0 to GitHub Code Scanning (SHA-pinned, skip fork PRs without write token)
+        if: always() && (github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository)
+        # PLACEHOLDER: Replace with your verified commit SHA for github/codeql-action/upload-sarif v3
+        uses: github/codeql-action/upload-sarif@2d92b76c45b91eb80fc44c74ce3fce0ee94e8f9d
+        with:
+          sarif_file: cryptoshield-findings.sarif
+          category: socrateai-cryptoshield
+"""
+
+K8S_CRONJOB_CBOM_FLEET_AUDIT_YAML = """# Plan B [P1.4 / Wave B6.2] — Hardened Kubernetes CronJob for Scheduled CBOM Governance & SIEM Export
+# Epistemic basis: OFFICIAL_POLICY (Kubernetes Restricted Pod Security Standards + NSA PP-26-4956).
+# Uses `subPath: fleet_cbom.json` so Kubernetes bind-mounts a regular file (avoiding `..data` symlinks rejected by O_NOFOLLOW).
+# Replace the container image digest placeholder with your signed internal CryptoShield image digest before apply.
+apiVersion: batch/v1
+kind: CronJob
+metadata:
+  name: cryptoshield-cbom-fleet-audit
+  namespace: security-governance
+  labels:
+    app.kubernetes.io/name: socrateai-cryptoshield
+    app.kubernetes.io/component: cbom-governance-audit
+spec:
+  schedule: "0 */6 * * *"
+  concurrencyPolicy: Forbid
+  successfulJobsHistoryLimit: 3
+  failedJobsHistoryLimit: 3
+  jobTemplate:
+    spec:
+      backoffLimit: 1
+      activeDeadlineSeconds: 300
+      template:
+        metadata:
+          labels:
+            app.kubernetes.io/name: socrateai-cryptoshield
+        spec:
+          restartPolicy: Never
+          automountServiceAccountToken: false
+          securityContext:
+            runAsNonRoot: true
+            runAsUser: 65532
+            runAsGroup: 65532
+            fsGroup: 65532
+            seccompProfile:
+              type: RuntimeDefault
+          containers:
+            - name: cbom-gate
+              # PLACEHOLDER: Replace digest with your Cosign dual-signed CryptoShield container digest
+              image: ghcr.io/your-org/socrateai-cryptoshield@sha256:0000000000000000000000000000000000000000000000000000000000000000
+              imagePullPolicy: IfNotPresent
+              command: ["python3", "-m", "socrate_crypto.cli"]
+              args:
+                - "siem-export"
+                - "--cbom"
+                - "/etc/cryptoshield/cbom/fleet_cbom.json"
+                - "--gate"
+                - "--max-forbidden"
+                - "0"
+                - "--max-deprecated"
+                - "0"
+                - "--min-readiness"
+                - "0.90"
+                - "--format"
+                - "prometheus"
+                - "--out"
+                - "/var/run/cryptoshield/metrics.prom"
+              securityContext:
+                allowPrivilegeEscalation: false
+                readOnlyRootFilesystem: true
+                runAsNonRoot: true
+                capabilities:
+                  drop:
+                    - "ALL"
+              resources:
+                requests:
+                  cpu: "50m"
+                  memory: "64Mi"
+                limits:
+                  cpu: "250m"
+                  memory: "128Mi"
+              volumeMounts:
+                - name: cbom-input
+                  mountPath: /etc/cryptoshield/cbom/fleet_cbom.json
+                  subPath: fleet_cbom.json
+                  readOnly: true
+                - name: metrics-out
+                  mountPath: /var/run/cryptoshield
+          volumes:
+            - name: cbom-input
+              configMap:
+                name: fleet-cbom-snapshot
+                defaultMode: 0444
+                optional: false
+            - name: metrics-out
+              emptyDir:
+                sizeLimit: 16Mi
+"""
+
 # ---------------------------------------------------------------------------
 # Industry Patch Kit Generator (`patches/industry_plan_b/`)
 # ---------------------------------------------------------------------------
@@ -3667,6 +4161,9 @@ def generate_industry_plan_b_kit(out_dir: Path) -> Dict[str, Any]:
         "b6_cbom_siem_governance/splunk_sentinel_cryptoshield_cef_rules.yaml": SPLUNK_SENTINEL_CRYPTOSHIELD_CEF_RULES_YAML,
         "b6_cbom_siem_governance/cbom_governance_policy.json": CBOM_GOVERNANCE_POLICY_JSON,
         "b6_cbom_siem_governance/fleet_cbom_governance_gate.sh": FLEET_CBOM_GOVERNANCE_GATE_SH,
+        "b6_cbom_siem_governance/opa_cbom_pqc_gate.rego": OPA_CBOM_PQC_GATE_REGO,
+        "b6_cbom_siem_governance/github_actions_cbom_diff_sarif.yml": GITHUB_ACTIONS_CBOM_DIFF_SARIF_YML,
+        "b6_cbom_siem_governance/k8s_cronjob_cbom_fleet_audit.yaml": K8S_CRONJOB_CBOM_FLEET_AUDIT_YAML,
     }
 
     written: List[str] = []
@@ -3679,7 +4176,7 @@ def generate_industry_plan_b_kit(out_dir: Path) -> Dict[str, Any]:
         written.append(rel)
 
     manifest = {
-        "kit_version": "2.13.0-planb-wave-b5-custody-descriptors-aa",
+        "kit_version": "2.14.0-planb-wave-b6-cbom-diff-opa-sarif",
         "scope": "Plan B General Industry Quick-Win Non-PQC & Hybrid Protection Suite (Workstreams B1-B6)",
         "epistemic_basis": "OFFICIAL_POLICY (Chrome 164 Mar 15 2027, NSA PP-26-4956, NIST IR 8547, RFC 8784, RFC 8725, RFC 10024, EIP-2537, BIP-360 P2MR)",
         "workstreams": {
@@ -3747,6 +4244,9 @@ def generate_industry_plan_b_kit(out_dir: Path) -> Dict[str, Any]:
                 "Splunk SPL & Microsoft Sentinel KQL CEF/OCSF Correlation Rules YAML",
                 "Declarative CycloneDX 1.6 CBOM Release-Gate Policy JSON",
                 "Fail-Closed Fleet CBOM Governance & SIEM Export Shell Wrapper",
+                "Open Policy Agent (Rego v1) Strict-Allowlist CycloneDX 1.6 CBOM Gate",
+                "GitHub Actions SHA-Pinned CBOM Drift Gate & SARIF v2.1.0 Upload Workflow",
+                "Kubernetes Restricted-PSS Scheduled CBOM Fleet Audit CronJob YAML",
             ],
         },
         "file_count": len(written),
@@ -4064,6 +4564,8 @@ _RULE_TO_WORKSTREAM: Dict[str, Tuple[str, str, str]] = {
     "ecc-secp256k1-standalone": ("B5", "P1", "Audit on-chain key exposure & adopt hash-hidden P2WPKH/unspent EOAs + CommitRevealCustodyVault"),
     "sec-btc-extended-privkey": ("B5", "P0", "Purge Bitcoin xprv/yprv/zprv/tprv immediately, rotate compromised seed, and store strictly xpub watch-only descriptors"),
     "custody-eip7702-or-descriptor-weak": ("B5", "P1", "Migrate Taproot/P2PK descriptors to wsh(sortedmulti(2,...)) and reject EIP-7702 delegated EOAs using standalone CommitRevealCustodyGuard"),
+    # B6 [P1] CBOM / OPA / K8s Fleet Governance (mapped into B4 supply-chain/governance bucket)
+    "governance-cbom-policy-weak": ("B4", "P1", "Enforce fail-closed CBOM governance (max_forbidden=0, max_deprecated_deadline=0, allow_unknown=false), OPA default allow := false (`opa_cbom_pqc_gate.rego`), and K8s Restricted PSS (`k8s_cronjob_cbom_fleet_audit.yaml`)"),
 }
 
 
@@ -4981,6 +5483,7 @@ _RULE_TO_STANDARD_FALLBACK: Dict[str, str] = {
     "ecc-secp256k1-standalone": "secp256k1",
     "sec-btc-extended-privkey": "compromised-private-key",
     "custody-eip7702-or-descriptor-weak": "secp256k1",
+    "governance-cbom-policy-weak": "cbom-policy-fail-open",
 }
 
 

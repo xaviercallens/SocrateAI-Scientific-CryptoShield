@@ -1,5 +1,5 @@
 {
-  "kit_version": "2.13.0-planb-wave-b5-custody-descriptors-aa",
+  "kit_version": "2.14.0-planb-wave-b6-cbom-diff-opa-sarif",
   "scope": "Plan B General Industry Quick-Win Non-PQC & Hybrid Protection Suite (Workstreams B1-B6)",
   "epistemic_basis": "OFFICIAL_POLICY (Chrome 164 Mar 15 2027, NSA PP-26-4956, NIST IR 8547, RFC 8784, RFC 8725, RFC 10024, EIP-2537, BIP-360 P2MR)",
   "workstreams": {
@@ -70,10 +70,13 @@
       "Prometheus / Alertmanager CBOM Governance Alert Rules YAML",
       "Splunk SPL & Microsoft Sentinel KQL CEF/OCSF Correlation Rules YAML",
       "Declarative CycloneDX 1.6 CBOM Release-Gate Policy JSON",
-      "Fail-Closed Fleet CBOM Governance & SIEM Export Shell Wrapper"
+      "Fail-Closed Fleet CBOM Governance & SIEM Export Shell Wrapper",
+      "Open Policy Agent (Rego v1) Strict-Allowlist CycloneDX 1.6 CBOM Gate",
+      "GitHub Actions SHA-Pinned CBOM Drift Gate & SARIF v2.1.0 Upload Workflow",
+      "Kubernetes Restricted-PSS Scheduled CBOM Fleet Audit CronJob YAML"
     ]
   },
-  "file_count": 57,
+  "file_count": 60,
   "files": [
     "b1_webpki_proxies/Caddyfile.p384_tls13",
     "b1_webpki_proxies/apache_p384_tls13.conf",
@@ -130,6 +133,9 @@
     "b5_secp256k1_custody/secp256k1_custody_sweep_dryrun.sh",
     "b6_cbom_siem_governance/cbom_governance_policy.json",
     "b6_cbom_siem_governance/fleet_cbom_governance_gate.sh",
+    "b6_cbom_siem_governance/github_actions_cbom_diff_sarif.yml",
+    "b6_cbom_siem_governance/k8s_cronjob_cbom_fleet_audit.yaml",
+    "b6_cbom_siem_governance/opa_cbom_pqc_gate.rego",
     "b6_cbom_siem_governance/prometheus_cryptoshield_alerts.yaml",
     "b6_cbom_siem_governance/splunk_sentinel_cryptoshield_cef_rules.yaml"
   ]

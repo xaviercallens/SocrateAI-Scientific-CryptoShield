@@ -1500,7 +1500,10 @@ class TestIndustryPlanBSolution(unittest.TestCase):
         with tempfile.TemporaryDirectory() as td:
             out = Path(td) / "plan_b"
             manifest = generate_industry_plan_b_kit(out)
-            self.assertEqual(manifest["file_count"], 57)
+            self.assertEqual(manifest["file_count"], 60)
+            self.assertTrue((out / "b6_cbom_siem_governance/opa_cbom_pqc_gate.rego").is_file())
+            self.assertTrue((out / "b6_cbom_siem_governance/github_actions_cbom_diff_sarif.yml").is_file())
+            self.assertTrue((out / "b6_cbom_siem_governance/k8s_cronjob_cbom_fleet_audit.yaml").is_file())
             self.assertTrue((out / "b5_secp256k1_custody/btc_wsh_multisig_descriptor_policy.yaml").is_file())
             self.assertTrue((out / "b5_secp256k1_custody/eth_erc4337_commit_reveal_guard.sol").is_file())
             self.assertTrue((out / "b5_secp256k1_custody/eip7702_delegation_blocklist_policy.yaml").is_file())
@@ -8333,6 +8336,404 @@ class TestPlanBWaveB52CustodyDescriptorsAa(unittest.TestCase):
             rep = audit_config_directory(root)
             pk_locs = {f["location"] for f in rep["findings"] if f["matched_token"] == "btc-descriptor-p2pk-or-combo"}
             self.assertEqual(pk_locs, {"flow.yaml:1", "multi.desc:1"})
+
+
+class TestPlanBWaveB62CbomDiffOpaSarif(unittest.TestCase):
+    """Plan B Wave B6.2 (v2.14.0): CBOM Drift/Regression Diff, OASIS SARIF v2.1.0 & OPA/K8s Governance."""
+
+    def test_cbom_diff_drift_detection_cli_and_symlink_rejection(self) -> None:
+        import os as _os
+        from socrate_crypto.siem_governance import (
+            diff_cbom_governance_files,
+            diff_cbom_governance_snapshots,
+        )
+
+        base = {
+            "bomFormat": "CycloneDX",
+            "specVersion": "1.6",
+            "components": [
+                {"type": "cryptographic-asset", "name": "TLS 1.3"},
+                {"type": "cryptographic-asset", "name": "secp384r1"},
+                {"type": "cryptographic-asset", "name": "X25519MLKEM768"},
+            ],
+        }
+        upgrade = {
+            "bomFormat": "CycloneDX",
+            "specVersion": "1.6",
+            "components": [
+                {"type": "cryptographic-asset", "name": "TLS 1.3"},
+                {"type": "cryptographic-asset", "name": "secp384r1"},
+                {"type": "cryptographic-asset", "name": "X25519MLKEM768"},
+                {"type": "cryptographic-asset", "name": "ML-DSA-87"},
+            ],
+        }
+        regress = {
+            "bomFormat": "CycloneDX",
+            "specVersion": "1.6",
+            "components": [
+                {"type": "cryptographic-asset", "name": "TLS 1.3"},
+                {"type": "cryptographic-asset", "name": "secp256r1"},
+                {"type": "cryptographic-asset", "name": "AES-256-ECB"},
+                {"type": "cryptographic-asset", "name": "ExoticUnknownCipher-9000"},
+            ],
+        }
+
+        r_ok = diff_cbom_governance_snapshots(base, upgrade)
+        self.assertEqual(r_ok["regression_verdict"], "PASS")
+        self.assertEqual(r_ok["exit_code"], 0)
+        self.assertEqual(len(r_ok["newly_introduced_compliant"]), 1)
+        self.assertEqual(len(r_ok["newly_introduced_regressive"]), 0)
+        self.assertEqual(len(r_ok["integrity_sha256"]), 64)
+
+        r_bad = diff_cbom_governance_snapshots(base, regress)
+        self.assertEqual(r_bad["regression_verdict"], "FAIL")
+        self.assertEqual(r_bad["exit_code"], 1)
+        self.assertGreaterEqual(len(r_bad["regressions"]), 4)  # FORBIDDEN + DEPRECATED + UNMATCHED + ratio drop
+
+        with tempfile.TemporaryDirectory() as td:
+            root = Path(td)
+            bp = root / "base.json"
+            up = root / "upgrade.json"
+            rp = root / "regress.json"
+            bp.write_text(json.dumps(base), encoding="utf-8")
+            up.write_text(json.dumps(upgrade), encoding="utf-8")
+            rp.write_text(json.dumps(regress), encoding="utf-8")
+
+            f_ok = diff_cbom_governance_files(bp, up)
+            self.assertEqual(f_ok["regression_verdict"], "PASS")
+
+            sym = root / "sym.json"
+            sym.symlink_to(up)
+            with self.assertRaises(ValueError):
+                diff_cbom_governance_files(bp, sym)
+
+            env = {**_os.environ, "PYTHONPATH": str(ROOT / "src")}
+            p_pass = subprocess.run(
+                [sys.executable, "-m", "socrate_crypto.cli", "cbom-diff", "--baseline", str(bp), "--candidate", str(up)],
+                capture_output=True, text=True, env=env,
+            )
+            self.assertEqual(p_pass.returncode, 0, p_pass.stderr)
+            self.assertEqual(json.loads(p_pass.stdout)["regression_verdict"], "PASS")
+
+            p_fail = subprocess.run(
+                [sys.executable, "-m", "socrate_crypto.cli", "cbom-diff", "--baseline", str(bp), "--candidate", str(rp)],
+                capture_output=True, text=True, env=env,
+            )
+            self.assertEqual(p_fail.returncode, 1)
+            self.assertEqual(json.loads(p_fail.stdout)["regression_verdict"], "FAIL")
+
+            p_sym = subprocess.run(
+                [sys.executable, "-m", "socrate_crypto.cli", "cbom-diff", "--baseline", str(bp), "--candidate", str(sym)],
+                capture_output=True, text=True, env=env,
+            )
+            self.assertEqual(p_sym.returncode, 2)
+
+    def test_sarif_v210_export_templates_self_audit_and_governance_rules(self) -> None:
+        import os as _os
+        from socrate_crypto.industry_plan_b import (
+            GITHUB_ACTIONS_CBOM_DIFF_SARIF_YML,
+            K8S_CRONJOB_CBOM_FLEET_AUDIT_YAML,
+            OPA_CBOM_PQC_GATE_REGO,
+            generate_industry_plan_b_kit,
+        )
+        from socrate_crypto.siem_governance import export_findings_to_sarif
+        from socrate_crypto.standard_matcher import match_standard_algorithm
+        from socrate_crypto.tls_pki_auditor import audit_config_directory
+
+        # SARIF v2.1.0 zero-PII / path-traversal stripping / secret token redaction
+        synth_tok = "ghp_" + ("A" * 28)
+        sarif = export_findings_to_sarif([
+            {
+                "rule_id": "sec-hardcoded-private-key",
+                "severity": "CRITICAL",
+                "standard": "NSA PP-26-4956",
+                "location": "/home/alice/../../etc/secret.env:12",
+                "summary": f"Leaked token {synth_tok} for alice@example.com from 192.168.1.9",
+                "matched_token": synth_tok,
+                "remediation": "Rotate key immediately",
+            },
+            {
+                "rule_id": "governance-cbom-policy-weak",
+                "severity": "HIGH",
+                "standard": "Plan B B6.2",
+                "location": "policy/cbom_gate.rego:3",
+                "summary": "Fail-open OPA default allow := true",
+                "matched_token": "opa-cbom-default-allow",
+                "remediation": "Set default allow := false",
+            },
+        ])
+        self.assertEqual(sarif["version"], "2.1.0")
+        self.assertEqual(len(sarif["runs"][0]["results"]), 2)
+        dumped = json.dumps(sarif)
+        self.assertNotIn(synth_tok, dumped)
+        self.assertNotIn("alice@example.com", dumped)
+        self.assertNotIn("192.168.1.9", dumped)
+        self.assertNotIn("..", sarif["runs"][0]["results"][0]["locations"][0]["physicalLocation"]["artifactLocation"]["uri"])
+        self.assertEqual(sarif["runs"][0]["results"][0]["properties"]["matched_token"], "<REDACTED_SECRET>")
+
+        # Verify YAML templates parse cleanly & Rego uses fail-closed default allow := false
+        try:
+            import yaml  # type: ignore
+            self.assertIsInstance(yaml.safe_load(GITHUB_ACTIONS_CBOM_DIFF_SARIF_YML), dict)
+            self.assertIsInstance(yaml.safe_load(K8S_CRONJOB_CBOM_FLEET_AUDIT_YAML), dict)
+        except ImportError:
+            pass
+        self.assertIn("default allow := false", OPA_CBOM_PQC_GATE_REGO)
+
+        with tempfile.TemporaryDirectory() as td:
+            out = Path(td) / "plan_b"
+            manifest = generate_industry_plan_b_kit(out)
+            self.assertGreaterEqual(manifest["file_count"], 60)
+            b6_dir = out / "b6_cbom_siem_governance"
+            rep_self = audit_config_directory(b6_dir)
+            self.assertEqual(rep_self["finding_count"], 0, f"Unexpected B6 self-audit findings: {rep_self['findings']}")
+
+            # Adversarial governance misconfigs: fail-open CBOM JSON + OPA default allow + privileged K8s CronJob
+            adv = Path(td) / "adv"
+            adv.mkdir()
+            (adv / "cbom_governance_policy.json").write_text(
+                '{"max_forbidden": 1, "max_deprecated_deadline": 1, "allow_unknown": true, "allow_empty": true, "enforcement": "audit"}\n',
+                encoding="utf-8",
+            )
+            (adv / "cbom_gate.rego").write_text("package socrateai.cbom\ndefault allow := true\n", encoding="utf-8")
+            (adv / "k8s_cbom_cronjob.yaml").write_text(
+                "apiVersion: batch/v1\nkind: CronJob\nmetadata:\n  name: cryptoshield-cbom-audit\n"
+                "spec:\n  jobTemplate:\n    spec:\n      template:\n        spec:\n          containers:\n"
+                "            - name: c\n              securityContext:\n                privileged: true\n"
+                "                allowPrivilegeEscalation: true\n                runAsNonRoot: false\n                readOnlyRootFilesystem: false\n",
+                encoding="utf-8",
+            )
+            rep_adv = audit_config_directory(adv)
+            gov_f = [f for f in rep_adv["findings"] if f["rule_id"] == "governance-cbom-policy-weak"]
+            gov_toks = {f["matched_token"] for f in gov_f}
+            self.assertEqual(gov_toks, {"cbom-policy-fail-open", "opa-cbom-default-allow", "k8s-cbom-audit-privileged"})
+            self.assertGreaterEqual(len(gov_f), 10)
+
+            # CLI `siem-export --format sarif` smoke test
+            env = {**_os.environ, "PYTHONPATH": str(ROOT / "src")}
+            p_sarif = subprocess.run(
+                [sys.executable, "-m", "socrate_crypto.cli", "siem-export", "--dir", str(adv), "--format", "sarif"],
+                capture_output=True, text=True, env=env,
+            )
+            self.assertEqual(p_sarif.returncode, 0, p_sarif.stderr)
+            s_out = json.loads(p_sarif.stdout)
+            self.assertEqual(s_out["version"], "2.1.0")
+            self.assertGreaterEqual(len(s_out["runs"][0]["results"]), 10)
+
+        for alias in (
+            "cbom-policy-fail-open",
+            "opa-cbom-default-allow",
+            "k8s-cbom-audit-privileged",
+            "governance-cbom-policy-weak",
+            "cbom-drift-regression",
+        ):
+            m = match_standard_algorithm(alias)
+            self.assertIsNotNone(m, f"Matcher returned None for {alias}")
+            self.assertEqual(m["canonical_name"], "SUPPLYCHAIN-UNPINNED-SIGNING")
+
+    def test_wave_b62_redteam_loop1_regressions_c1_c2_h1_to_h4_m1_m2_l1(self) -> None:
+        """Lock all 9 Wave B6.2 Red-Team Loop 1 findings (CRITICAL-1..2, HIGH-1..4, MEDIUM-1..2, LOW-1)."""
+        from socrate_crypto.industry_plan_b import (
+            GITHUB_ACTIONS_CBOM_DIFF_SARIF_YML,
+            K8S_CRONJOB_CBOM_FLEET_AUDIT_YAML,
+            OPA_CBOM_PQC_GATE_REGO,
+        )
+        from socrate_crypto.siem_governance import (
+            _parse_sarif_location,
+            diff_cbom_governance_snapshots,
+            evaluate_cbom_governance_gate,
+            export_findings_to_sarif,
+        )
+        from socrate_crypto.tls_pki_auditor import audit_config_directory
+
+        # CRITICAL-1: Swapping MD5 -> AES-256-ECB (or RSA-2048 -> secp256r1) MUST FAIL with real algorithm names (never "UNKNOWN")
+        base_md5 = {
+            "bomFormat": "CycloneDX",
+            "specVersion": "1.6",
+            "components": [
+                {"type": "cryptographic-asset", "name": "TLS 1.3"},
+                {"type": "cryptographic-asset", "name": "MD5"},
+            ],
+        }
+        cand_ecb = {
+            "bomFormat": "CycloneDX",
+            "specVersion": "1.6",
+            "components": [
+                {"type": "cryptographic-asset", "name": "TLS 1.3"},
+                {"type": "cryptographic-asset", "name": "AES-256-ECB"},
+            ],
+        }
+        d_swap = diff_cbom_governance_snapshots(base_md5, cand_ecb)
+        self.assertEqual(d_swap["regression_verdict"], "FAIL")
+        self.assertTrue(any(e["canonical_name"] != "UNKNOWN" for e in d_swap["newly_introduced_regressive"]))
+        self.assertFalse(any(e["canonical_name"] == "UNKNOWN" for e in d_swap["newly_introduced_regressive"]))
+
+        # HIGH-1: Silent PQC -> classical INTERIM_OK downgrade MUST FAIL even when pqc_or_interim_ratio stays 1.0
+        base_pqc = {
+            "bomFormat": "CycloneDX",
+            "specVersion": "1.6",
+            "components": [
+                {"type": "cryptographic-asset", "name": "ML-DSA-87"},
+                {"type": "cryptographic-asset", "name": "X25519MLKEM768"},
+            ],
+        }
+        cand_interim = {
+            "bomFormat": "CycloneDX",
+            "specVersion": "1.6",
+            "components": [
+                {"type": "cryptographic-asset", "name": "secp384r1"},
+                {"type": "cryptographic-asset", "name": "RSA-3072"},
+            ],
+        }
+        d_pqc_down = diff_cbom_governance_snapshots(base_pqc, cand_interim)
+        self.assertEqual(d_pqc_down["regression_verdict"], "FAIL")
+        self.assertIn("newly_introduced_regressive_truncated", d_pqc_down)
+        self.assertEqual(d_pqc_down["baseline_summary"]["pqc_only_ratio"], 1.0)
+        self.assertEqual(d_pqc_down["candidate_summary"]["pqc_only_ratio"], 0.0)
+
+        # HIGH-2: Mixed-case `type: "Cryptographic-Asset"` MUST NOT bypass CBOM evaluation; non-string type fails closed
+        mixed_case_cbom = {
+            "bomFormat": "CycloneDX",
+            "specVersion": "1.6",
+            "components": [
+                {"type": "cryptographic-asset", "name": "ML-DSA-87"},
+                {"type": "Cryptographic-Asset", "name": "MD5"},
+            ],
+        }
+        g_mc = evaluate_cbom_governance_gate(mixed_case_cbom)
+        self.assertEqual(g_mc["verdict"], "FAIL")
+        self.assertEqual(g_mc["counts"]["forbidden_count"], 1)
+        with self.assertRaises(ValueError):
+            evaluate_cbom_governance_gate({
+                "bomFormat": "CycloneDX",
+                "specVersion": "1.6",
+                "components": [{"type": 123, "name": "MD5"}],
+            })
+
+        # HIGH-3: Redact xprv / WIF / gho_ secrets & enforce strict RFC 3986 relative SARIF URIs
+        synth_xprv = ("xpr" + "v") + ("9s21ZrQH143K3QTDL4LXw2F7HEK3wJUD2nW2nRk4stbPy6cq3jPPqjiChkVvvNKmPGJxWUtg6LnF5kejMRNNU3TGtRBeJgk33yuGBxrMPHi")
+        synth_wif = ("5Hu" + "e") + "CGU8rMjxEXxiPuD5BDku4MkFqeZyd4dZ1jvhTVqvbTLvyTJ"
+        synth_gho = ("gh" + "o_") + ("B" * 28)
+        sarif_sec = export_findings_to_sarif([
+            {
+                "rule_id": "custody-eip7702-or-descriptor-weak",
+                "severity": "HIGH",
+                "standard": "B5.2",
+                "location": "%2e%2e/%2e%2e/etc/shadow:12",
+                "summary": f"Found {synth_xprv} and {synth_wif} and {synth_gho}",
+                "matched_token": synth_gho,
+                "remediation": "Rotate keys",
+            }
+        ])
+        dumped_sec = json.dumps(sarif_sec)
+        self.assertNotIn(synth_xprv, dumped_sec)
+        self.assertNotIn(synth_wif, dumped_sec)
+        self.assertNotIn(synth_gho, dumped_sec)
+        for raw_loc, exp_uri, exp_line in (
+            ("%2e%2e/%2e%2e/etc/shadow:12", "etc/shadow", 12),
+            ("file:///etc/passwd:1", "etc/passwd", 1),
+            ("https://evil.com/a/b:4", "evil.com/a/b", 4),
+            ("D:\\secrets\\prod.key:10", "secrets/prod.key", 10),
+            ("/home/alice/repo/app.conf:10", "repo/app.conf", 10),
+            ("app.py:0", "app.py", 1),
+            ("app.py:-5", "app.py", 1),
+            ("dir/file with space?q=1#frag:7", "dir/file%20with%20space", 7),
+        ):
+            u, ln = _parse_sarif_location(raw_loc)
+            self.assertEqual((u, ln), (exp_uri, exp_line), f"Bad SARIF location parse for {raw_loc!r}: {(u, ln)}")
+            self.assertNotIn("<", u)
+            self.assertNotIn(">", u)
+
+        # CRITICAL-2, MEDIUM-1, MEDIUM-2: Template hardening invariants
+        self.assertIn("data.socrateai.cbom.deny[_]", OPA_CBOM_PQC_GATE_REGO)
+        self.assertIn('not is_string(object.get(c, "name", null))', OPA_CBOM_PQC_GATE_REGO)
+        self.assertIn("relatedCryptoMaterialProperties", OPA_CBOM_PQC_GATE_REGO)
+        self.assertIn("protocolProperties", OPA_CBOM_PQC_GATE_REGO)
+        self.assertIn('object.get(input, "specVersion", "") != "1.6"', OPA_CBOM_PQC_GATE_REGO)
+        self.assertIn("subPath: fleet_cbom.json", K8S_CRONJOB_CBOM_FLEET_AUDIT_YAML)
+        self.assertIn("defaultMode: 0444", K8S_CRONJOB_CBOM_FLEET_AUDIT_YAML)
+        self.assertIn('command: ["python3", "-m", "socrate_crypto.cli"]', K8S_CRONJOB_CBOM_FLEET_AUDIT_YAML)
+        self.assertIn("persist-credentials: false", GITHUB_ACTIONS_CBOM_DIFF_SARIF_YML)
+        self.assertIn("origin/${GITHUB_BASE_REF}:cbom/baseline_cbom.json", GITHUB_ACTIONS_CBOM_DIFF_SARIF_YML)
+        self.assertIn("if: always()", GITHUB_ACTIONS_CBOM_DIFF_SARIF_YML)
+
+        # HIGH-4: Auditor evasions (camelCase JSON, float/null/ratio/advisory, Rego `allow if { true }` & `deny := set()`, K8s hostPID/UID0/caps/missing SC)
+        with tempfile.TemporaryDirectory() as td:
+            root = Path(td)
+            (root / "policy.json").write_text(
+                '{"maxForbidden": 5, "maxDeprecatedDeadline": 3, "allowUnknown": true, "enforcementMode": "audit"}\n',
+                encoding="utf-8",
+            )
+            (root / "cbom_governance_policy.json").write_text(
+                '{"max_forbidden": 0.9, "max_deprecated_deadline": null, "min_pqc_or_interim_ratio": -0.5, "enforcement": "advisory", "max_ratio_drop": 0.95}\n',
+                encoding="utf-8",
+            )
+            (root / "cbom_evade.rego").write_text("package cbom\nallow if { true }\ndeny := set()\n", encoding="utf-8")
+            (root / "cbom_evade_v0.rego").write_text("package cbom\nallow { true }\n", encoding="utf-8")
+            (root / "k8s_no_sc.yaml").write_text(
+                "apiVersion: batch/v1\nkind: CronJob\nmetadata:\n  name: cryptoshield-cbom-job\n"
+                "spec:\n  jobTemplate:\n    spec:\n      template:\n        spec:\n"
+                "          hostPID: true\n          hostNetwork: true\n          automountServiceAccountToken: true\n"
+                "          securityContext:\n            runAsUser: 0\n"
+                "          containers:\n            - name: c\n              securityContext:\n"
+                "                capabilities:\n                  add: [SYS_ADMIN]\n",
+                encoding="utf-8",
+            )
+            (root / "k8s_missing_sc.yaml").write_text(
+                "apiVersion: apps/v1\nkind: Deployment\nmetadata:\n  name: cryptoshield-cbom-worker\n"
+                "spec:\n  template:\n    spec:\n      containers:\n        - name: w\n          image: img@sha256:1234\n",
+                encoding="utf-8",
+            )
+            rep = audit_config_directory(root)
+            gov_files = {f["location"].split(":")[0] for f in rep["findings"] if f["rule_id"] == "governance-cbom-policy-weak"}
+            self.assertEqual(
+                gov_files,
+                {"policy.json", "cbom_governance_policy.json", "cbom_evade.rego", "cbom_evade_v0.rego", "k8s_no_sc.yaml", "k8s_missing_sc.yaml"},
+            )
+
+    def test_wave_b62_redteam_loop2_regressions_h1_m1_m2_m3(self) -> None:
+        """Lock all 4 Wave B6.2 Red-Team Loop 2 findings (HIGH-1, MEDIUM-1..3)."""
+        from socrate_crypto.industry_plan_b import (
+            GITHUB_ACTIONS_CBOM_DIFF_SARIF_YML,
+            OPA_CBOM_PQC_GATE_REGO,
+        )
+        from socrate_crypto.siem_governance import _parse_sarif_location
+        from socrate_crypto.tls_pki_auditor import audit_config_directory
+
+        # HIGH-1: OPA Rego requires non-empty string component.type, normalizes protocolProperties.type (`trim_space(lower(...))`), forbids SSL
+        self.assertIn("not _nonempty_string(t)", OPA_CBOM_PQC_GATE_REGO)
+        self.assertIn('not _nonempty_string(object.get(pp, "type", null))', OPA_CBOM_PQC_GATE_REGO)
+        self.assertIn('trim_space(lower(ptype)) == "ssl"', OPA_CBOM_PQC_GATE_REGO)
+        self.assertIn('trim_space(lower(ptype)) in {"tls", "dtls"}', OPA_CBOM_PQC_GATE_REGO)
+
+        # MEDIUM-2: Nested `file:///D:/secrets/prod.key:10` strips both URI scheme AND Windows drive letter
+        self.assertEqual(_parse_sarif_location("file:///D:/secrets/prod.key:10"), ("secrets/prod.key", 10))
+        self.assertEqual(_parse_sarif_location("file:///C:/Users/alice/app.conf:3"), ("app.conf", 3))
+
+        # MEDIUM-3: GitHub Actions uses mktemp + EXIT trap instead of fixed `/tmp/protected_baseline_cbom.json`
+        self.assertIn('TMP_BASELINE="$(mktemp)"', GITHUB_ACTIONS_CBOM_DIFF_SARIF_YML)
+        self.assertIn("trap 'rm -f", GITHUB_ACTIONS_CBOM_DIFF_SARIF_YML)
+        self.assertNotIn("/tmp/protected_baseline_cbom.json", GITHUB_ACTIONS_CBOM_DIFF_SARIF_YML)
+
+        # MEDIUM-1: Multi-line Rego `allow if {\n true \n}` and K8s 2nd-bullet `capabilities.add`
+        with tempfile.TemporaryDirectory() as td:
+            root = Path(td)
+            (root / "cbom_evade_multiline.rego").write_text(
+                "package socrateai.cbom\nimport rego.v1\nallow if {\n    true\n}\n",
+                encoding="utf-8",
+            )
+            (root / "k8s_cap2.yaml").write_text(
+                "apiVersion: batch/v1\nkind: CronJob\nmetadata:\n  name: cryptoshield-cbom-cap2\n"
+                "spec:\n  jobTemplate:\n    spec:\n      template:\n        spec:\n"
+                "          securityContext:\n            runAsNonRoot: true\n"
+                "          containers:\n            - name: c\n              securityContext:\n"
+                "                allowPrivilegeEscalation: false\n                readOnlyRootFilesystem: true\n"
+                "                capabilities:\n                  add:\n                    - NET_BIND_SERVICE\n                    - SYS_ADMIN\n",
+                encoding="utf-8",
+            )
+            rep = audit_config_directory(root)
+            hit_files = {f["location"].split(":")[0] for f in rep["findings"] if f["rule_id"] == "governance-cbom-policy-weak"}
+            self.assertEqual(hit_files, {"cbom_evade_multiline.rego", "k8s_cap2.yaml"})
 
 
 class TestSkillSelftests(unittest.TestCase):
