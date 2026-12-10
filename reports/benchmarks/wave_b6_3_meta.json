@@ -1,0 +1,30 @@
+{
+  "proposal_bullets": [
+    "Completes Plan B Round 3 Across All 6 Workstreams B1-B6 (Workstream B6.3 — 84 Total Plan B Templates, 11 B6 Templates, `0` B6 self-audit findings): Ships 4 enterprise governance & admission templates covering Kubernetes 1.30+ Native ValidatingAdmissionPolicy (CEL) (`k8s_validating_admission_cbom_cel.yaml` enforcing `failurePolicy: Fail`, `validationActions: [Deny]`, guarded `has(object.spec.template.metadata)`, 64-hex `cbom-sha256` & `pqc-gate-verdict=PASS` annotations, `!hostNetwork`, and non-privileged `containers` + `initContainers`), Strict JSON In-Toto v1 / DSSE Attestation Policy (`in_toto_cbom_attestation_policy.json` restricting DSSE signing to `ES384`/`PS384`/`ML-DSA-87`, `forbid_unsigned_envelopes: true`, Rekor tlog & SHA-256 subject binding, <=168h TTL), Hardened OpenTelemetry Collector Zero-PII Pipeline (`otel_collector_cryptoshield_pipeline.yaml` enforcing TLS 1.3 P-384 mTLS & secret redaction), and 5-Framework Compliance Control Matrix (`compliance_control_matrix_cnsa2_dora_pci4.yaml` mapping NSA PP-26-4956 / CNSA 2.0, Chrome 164 CA Freeze, NIST IR 8547, EU DORA Art. 9, and PCI-DSS v4.0.1).",
+    "Zero-Dependency In-Toto v1 / DSSE CBOM Attestation & 5-Framework Compliance Engine (`build_in_toto_cbom_attestation`, `verify_in_toto_cbom_attestation`, `dsse_pae_bytes`, `evaluate_compliance_frameworks` in `siem_governance.py`): Implements exact DSSEv1 Pre-Authentication Encoding (`DSSEv1 <len> <type> <len> <payload>`), strict envelope presence & mutual exclusivity (`dsse_envelope_unsigned` vs `dsse_envelope`), explicit `signature_verified` & `verification_mode` reporting with `require_signature` + external `signature_verifier` callback isolation, `_validate_gate_report_consistency` enforcing count-conservation (`sum(buckets) == total_crypto_assets`) & policy ceiling parity, timezone-aware UTC freshness/skew checks, and fail-closed 5-framework regulatory compliance evaluation.",
+    "Fail-Closed Admission, OTel & Attestation Policy Auditor + Per-Document Rule 21 Dry-Run Diffs (`tls_pki_auditor.py`, `industry_plan_b.py`, `standard_matcher.py`): Audits K8s ValidatingAdmissionPolicy (`failurePolicy: Ignore`), ValidatingAdmissionPolicyBinding (omitted or non-`Deny` `validationActions`), OTel Collector `tls.insecure`/`insecure_skip_verify`/`min_version`/`max_version <= 1.2`, and In-Toto/Compliance JSON (strict type-confusion rejection, line-1 dedup preservation, non-suppressible `intoto-unsigned-envelopes-allowed`) & YAML (bare implicit-null / nested-mapping detection across all 9 `_B63_POLICY_KEYS`); Rule 21 scopes OTel rewrites per YAML document (`0` cross-doc mutation, quoted `\"1.3\"` on `min_version` & `max_version`) and preserves JSON string literals (`0` alias collisions).",
+    "Multi-Layer Verification Gate: Validated via live GCP e2-micro Spot VM (`runux-crypto-fw-vm`, `--burst-size 16`, `19/19` PASS, `16/16` burst blocked in `809.66 ms`) SHA-256 sealed benchmark, `132/132` Python tests (`-W error::SyntaxWarning`), `10/10` Rust `#![no_std]` kernel tests, `5/5` constructive Lean 4.36.0 proofs (`0 sorryAx`, `0 Classical.choice`), `10/10` Leak-Resilience Gate, signed Threat-Feed verification, and 3-Loop Independent Adversarial Red-Team Sign-Off (`APPROVED`, `12/12` findings closed)."
+  ],
+  "patch_templates": [
+    {
+      "path": "patches/industry_plan_b/b6_cbom_siem_governance/k8s_validating_admission_cbom_cel.yaml",
+      "standard": "Kubernetes 1.30+ admissionregistration.k8s.io/v1 (CEL) / NSA PP-26-4956",
+      "purpose": "Fail-closed native ValidatingAdmissionPolicy & Binding enforcing 64-hex CBOM SHA-256 + PASS verdict annotations, `!hostNetwork`, and non-privileged `containers` & `initContainers` with zero webhook latency."
+    },
+    {
+      "path": "patches/industry_plan_b/b6_cbom_siem_governance/in_toto_cbom_attestation_policy.json",
+      "standard": "In-Toto Statement v1 / DSSEv1 / FIPS 204 ML-DSA-87 / Rekor Tlog",
+      "purpose": "Strict JSON attestation policy restricting DSSE signing to `ES384`/`PS384`/`ML-DSA-87`, forbidding unsigned envelopes, requiring Rekor inclusion + SHA-256 subject binding, and bounding freshness to 168h."
+    },
+    {
+      "path": "patches/industry_plan_b/b6_cbom_siem_governance/otel_collector_cryptoshield_pipeline.yaml",
+      "standard": "OpenTelemetry Collector / NSA PP-26-4956 Action 2 (TLS 1.3 P-384 mTLS)",
+      "purpose": "Hardened zero-PII telemetry pipeline enforcing TLS 1.3 (`min_version: \"1.3\"`) P-384 mTLS on OTLP receivers/exporters and stripping secrets/credentials prior to SIEM forwarding."
+    },
+    {
+      "path": "patches/industry_plan_b/b6_cbom_siem_governance/compliance_control_matrix_cnsa2_dora_pci4.yaml",
+      "standard": "CNSA 2.0 / Chrome 164 / NIST IR 8547 / EU DORA Art. 9 / PCI-DSS 4.0.1",
+      "purpose": "Multi-framework regulatory compliance matrix mapping CycloneDX 1.6 CBOM controls, signed attestation requirements, 30-day evidence freshness, and 90-day waiver ceilings."
+    }
+  ]
+}

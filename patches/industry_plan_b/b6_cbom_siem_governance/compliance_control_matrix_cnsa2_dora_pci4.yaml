@@ -1,0 +1,29 @@
+# Plan B [P1.4 / Wave B6.3] — Multi-Framework Cryptographic Compliance Control Matrix Policy
+# Epistemic basis: OFFICIAL_POLICY / OPERATIONAL_GOVERNANCE (NSA PP-26-4956, CNSA 2.0, NIST IR 8547, Chrome 164, EU DORA, PCI-DSS 4.0.1).
+apiVersion: compliance.socrateai.org/v1
+kind: CryptoComplianceControlMatrix
+metadata:
+  name: enterprise-cnsa2-dora-pci4-matrix
+spec:
+  require_signed_cbom_attestation: true
+  forbid_unverified_waivers: true
+  max_evidence_age_days: 30
+  max_waiver_duration_days: 90
+  frameworks:
+    - id: NSA-PP-26-4956-CNSA2
+      controls: ["PP-26-4956-A2", "PP-26-4956-A3", "CNSA-2.0"]
+      max_forbidden: 0
+      max_deprecated_deadline: 0
+    - id: CHROME-164-CA-FREEZE
+      controls: ["CHROME-164-CA-P384"]
+      cutoff_date: "2027-03-15"
+      max_deprecated_deadline: 0
+    - id: NIST-IR-8547
+      controls: ["NIST-IR-8547-INV", "FIPS-203-204-205"]
+      pqc_hybrid_required_before: "2030-01-01"
+    - id: EU-DORA-ART9
+      controls: ["DORA-ART9-2", "DORA-RTS-ART6"]
+      require_tamper_evident_attestation: true
+    - id: PCI-DSS-4.0.1-R4
+      controls: ["PCI-4.2.1", "PCI-12.3.3"]
+      tls_min_version: "1.3"

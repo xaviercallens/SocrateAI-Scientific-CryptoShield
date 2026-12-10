@@ -23,8 +23,10 @@ Security & Epistemic Invariants:
 
 from __future__ import annotations
 
+import base64
 import datetime as dt
 import hashlib
+import hmac
 import ipaddress
 import json
 import math
@@ -989,3 +991,529 @@ def diff_cbom_governance_files(
         allow_empty=allow_empty,
         max_ratio_drop=max_ratio_drop,
     )
+
+
+# ---------------------------------------------------------------------------
+# Plan B Wave B6.3 — In-Toto v1 / DSSE CBOM Attestations & Multi-Framework
+# Compliance Control Matrix (NSA PP-26-4956, NIST IR 8547, Chrome 164, DORA, PCI 4.0.1)
+# ---------------------------------------------------------------------------
+
+IN_TOTO_STATEMENT_V1_TYPE = "https://in-toto.io/Statement/v1"
+CBOM_GATE_PREDICATE_V1_TYPE = "https://socrateai.org/attestations/cbom-gate/v1"
+DSSE_IN_TOTO_PAYLOAD_TYPE = "application/vnd.in-toto+json"
+_SHA256_HEX_RE = re.compile(r"\A[0-9a-f]{64}\Z")
+_SUBJECT_NAME_RE = re.compile(r"\A[A-Za-z0-9._/@:+-]{1,256}\Z")
+
+
+def dsse_pae_bytes(payload_type: str, payload: bytes) -> bytes:
+    """Compute canonical DSSE v1 Pre-Authentication Encoding (PAE) bytes."""
+    if not isinstance(payload_type, str) or not payload_type or any(ord(c) < 32 or ord(c) > 126 for c in payload_type):
+        raise ValueError("DSSE payload_type must be a non-empty printable ASCII string")
+    if not isinstance(payload, (bytes, bytearray)):
+        raise ValueError("DSSE payload must be raw bytes")
+    pt_b = payload_type.encode("ascii")
+    pl_b = bytes(payload)
+    return b"DSSEv1 " + str(len(pt_b)).encode("ascii") + b" " + pt_b + b" " + str(len(pl_b)).encode("ascii") + b" " + pl_b
+
+
+def _require_aware_utc(ts: Optional[dt.datetime], param_name: str = "now_utc") -> dt.datetime:
+    """Validate optional datetime is timezone-aware (reject naive datetimes to prevent host-TZ drift, MEDIUM-1)."""
+    if ts is None:
+        return dt.datetime.now(dt.timezone.utc)
+    if not isinstance(ts, dt.datetime) or ts.tzinfo is None or ts.utcoffset() is None:
+        raise ValueError(f"{param_name} must be a timezone-aware datetime (got {ts!r})")
+    return ts.astimezone(dt.timezone.utc)
+
+
+def _parse_iso_utc(ts: Any) -> dt.datetime:
+    if not isinstance(ts, str) or not ts.endswith("Z"):
+        raise ValueError(f"Timestamp must be ISO-8601 UTC string ending with 'Z', got {ts!r}")
+    parsed = dt.datetime.fromisoformat(ts[:-1] + "+00:00")
+    if parsed.tzinfo is None:
+        raise ValueError("Timestamp missing timezone info")
+    return parsed.astimezone(dt.timezone.utc)
+
+
+def build_in_toto_cbom_attestation(
+    cbom_doc: Dict[str, Any],
+    *,
+    subject_name: str,
+    subject_sha256: str,
+    max_forbidden: int = 0,
+    max_deprecated_deadline: int = 0,
+    max_at_risk_hndl: Optional[int] = None,
+    min_pqc_or_interim_ratio: float = 0.0,
+    allow_unknown: bool = False,
+    allow_empty: bool = False,
+    now_utc: Optional[dt.datetime] = None,
+) -> Dict[str, Any]:
+    """Build a canonical, tamper-evident in-toto v1 CBOM Governance Attestation & DSSE PAE digest."""
+    if not isinstance(subject_name, str) or not _SUBJECT_NAME_RE.match(subject_name):
+        raise ValueError(f"Invalid attestation subject_name: {subject_name!r}")
+    if not isinstance(subject_sha256, str) or not _SHA256_HEX_RE.match(subject_sha256.lower()):
+        raise ValueError("subject_sha256 must be a valid 64-char hex SHA-256 digest")
+    ts_dt = _require_aware_utc(now_utc, "now_utc")
+    norm_sub_sha = subject_sha256.lower()
+
+    gate_report = evaluate_cbom_governance_gate(
+        cbom_doc,
+        max_forbidden=max_forbidden,
+        max_deprecated_deadline=max_deprecated_deadline,
+        max_at_risk_hndl=max_at_risk_hndl,
+        min_pqc_or_interim_ratio=min_pqc_or_interim_ratio,
+        allow_unknown=allow_unknown,
+        allow_empty=allow_empty,
+    )
+    issued_utc = ts_dt.strftime("%Y-%m-%dT%H:%M:%SZ")
+
+    statement: Dict[str, Any] = {
+        "_type": IN_TOTO_STATEMENT_V1_TYPE,
+        "subject": [
+            {
+                "name": subject_name,
+                "digest": {"sha256": norm_sub_sha},
+            }
+        ],
+        "predicateType": CBOM_GATE_PREDICATE_V1_TYPE,
+        "predicate": {
+            "epistemic_tag": B6_EPISTEMIC_TAG,
+            "issued_utc": issued_utc,
+            "tool": "SocrateAI-CryptoShield-WaveB6.3",
+            "gate_report": gate_report,
+        },
+    }
+    canonical_stmt_bytes = json.dumps(
+        statement, sort_keys=True, separators=(",", ":"), ensure_ascii=True, allow_nan=False
+    ).encode("utf-8")
+    stmt_sha256 = hashlib.sha256(canonical_stmt_bytes).hexdigest()
+    pae_bytes = dsse_pae_bytes(DSSE_IN_TOTO_PAYLOAD_TYPE, canonical_stmt_bytes)
+    pae_sha256 = hashlib.sha256(pae_bytes).hexdigest()
+
+    return {
+        "epistemic_tag": B6_EPISTEMIC_TAG,
+        "statement": statement,
+        "statement_sha256": stmt_sha256,
+        "dsse_envelope_unsigned": {
+            "payloadType": DSSE_IN_TOTO_PAYLOAD_TYPE,
+            "payload": base64.b64encode(canonical_stmt_bytes).decode("ascii"),
+            "signatures": [],
+        },
+        "dsse_pae_sha256": pae_sha256,
+    }
+
+
+def _validate_gate_report_consistency(gate_rep: Dict[str, Any]) -> List[str]:
+    """Validate internal consistency of `predicate.gate_report` so forged contradictory reports fail closed (HIGH-2)."""
+    errs: List[str] = []
+    verdict = gate_rep.get("verdict")
+    if verdict not in ("PASS", "FAIL"):
+        errs.append(f"Invalid gate_report.verdict: {verdict!r}")
+        return errs
+    exit_code = gate_rep.get("exit_code")
+    if isinstance(exit_code, bool) or not isinstance(exit_code, int):
+        errs.append("gate_report.exit_code must be an integer")
+    elif (verdict == "PASS" and exit_code != 0) or (verdict == "FAIL" and exit_code == 0):
+        errs.append(f"gate_report.exit_code ({exit_code}) contradicts verdict ({verdict})")
+
+    violations = gate_rep.get("violations")
+    if not isinstance(violations, list) or not all(isinstance(v, str) for v in violations):
+        errs.append("gate_report.violations must be a list of strings")
+    elif verdict == "PASS" and len(violations) > 0:
+        errs.append("gate_report claims PASS while violations list is non-empty")
+    elif verdict == "FAIL" and len(violations) == 0:
+        errs.append("gate_report claims FAIL while violations list is empty")
+
+    counts = gate_rep.get("counts")
+    policy = gate_rep.get("policy")
+    if not isinstance(counts, dict) or not isinstance(policy, dict):
+        errs.append("gate_report must include dict 'counts' and 'policy'")
+        return errs
+
+    req_count_keys = (
+        "total_crypto_assets",
+        "forbidden_count",
+        "deprecated_deadline_count",
+        "at_risk_hndl_count",
+        "interim_ok_count",
+        "pqc_compliant_count",
+        "unmatched_count",
+    )
+    c_vals: Dict[str, int] = {}
+    for ck in req_count_keys:
+        cv = counts.get(ck)
+        if isinstance(cv, bool) or not isinstance(cv, int) or cv < 0:
+            errs.append(f"gate_report.counts.{ck} must be a non-negative integer")
+        else:
+            c_vals[ck] = cv
+    if len(c_vals) != len(req_count_keys):
+        return errs
+
+    bucket_sum = (
+        c_vals["forbidden_count"]
+        + c_vals["deprecated_deadline_count"]
+        + c_vals["at_risk_hndl_count"]
+        + c_vals["interim_ok_count"]
+        + c_vals["pqc_compliant_count"]
+        + c_vals["unmatched_count"]
+    )
+    if bucket_sum != c_vals["total_crypto_assets"]:
+        errs.append(
+            f"gate_report.counts bucket sum ({bucket_sum}) does not equal total_crypto_assets ({c_vals['total_crypto_assets']})"
+        )
+
+    max_forb = policy.get("max_forbidden")
+    max_depr = policy.get("max_deprecated_deadline")
+    max_hndl = policy.get("max_at_risk_hndl")
+    min_ratio = policy.get("min_pqc_or_interim_ratio")
+    allow_unk = policy.get("allow_unknown")
+    allow_emp = policy.get("allow_empty")
+    if isinstance(max_forb, bool) or not isinstance(max_forb, int) or max_forb < 0:
+        errs.append("gate_report.policy.max_forbidden must be a non-negative integer")
+    if isinstance(max_depr, bool) or not isinstance(max_depr, int) or max_depr < 0:
+        errs.append("gate_report.policy.max_deprecated_deadline must be a non-negative integer")
+    if max_hndl is not None and (isinstance(max_hndl, bool) or not isinstance(max_hndl, int) or max_hndl < 0):
+        errs.append("gate_report.policy.max_at_risk_hndl must be None or a non-negative integer")
+    if isinstance(min_ratio, bool) or not isinstance(min_ratio, (int, float)) or not math.isfinite(float(min_ratio)) or not (0.0 <= float(min_ratio) <= 1.0):
+        errs.append("gate_report.policy.min_pqc_or_interim_ratio must be in [0.0, 1.0]")
+    if not isinstance(allow_unk, bool) or not isinstance(allow_emp, bool):
+        errs.append("gate_report.policy allow_unknown/allow_empty must be booleans")
+    if errs:
+        return errs
+
+    if verdict == "PASS":
+        if c_vals["total_crypto_assets"] == 0 and not allow_emp:
+            errs.append("gate_report claims PASS on empty CBOM with allow_empty=False")
+        if c_vals["forbidden_count"] > max_forb:
+            errs.append(f"gate_report claims PASS despite forbidden_count ({c_vals['forbidden_count']}) > max_forbidden ({max_forb})")
+        if c_vals["deprecated_deadline_count"] > max_depr:
+            errs.append(f"gate_report claims PASS despite deprecated_deadline_count ({c_vals['deprecated_deadline_count']}) > max_deprecated_deadline ({max_depr})")
+        if max_hndl is not None and c_vals["at_risk_hndl_count"] > max_hndl:
+            errs.append(f"gate_report claims PASS despite at_risk_hndl_count ({c_vals['at_risk_hndl_count']}) > max_at_risk_hndl ({max_hndl})")
+        if c_vals["unmatched_count"] > 0 and not allow_unk:
+            errs.append(f"gate_report claims PASS despite unmatched_count ({c_vals['unmatched_count']}) > 0 with allow_unknown=False")
+        if c_vals["total_crypto_assets"] > 0:
+            ratio_f = Fraction(c_vals["interim_ok_count"] + c_vals["pqc_compliant_count"], c_vals["total_crypto_assets"])
+            if ratio_f < Fraction(str(float(min_ratio))):
+                errs.append("gate_report claims PASS despite pqc_or_interim_ratio below policy floor")
+    return errs
+
+
+def verify_in_toto_cbom_attestation(
+    attestation_bundle: Dict[str, Any],
+    *,
+    expected_subject_sha256: Optional[str] = None,
+    max_age_hours: float = 168.0,
+    max_future_skew_seconds: float = 300.0,
+    require_pass_verdict: bool = True,
+    require_signature: bool = False,
+    signature_verifier: Optional[Any] = None,
+    now_utc: Optional[dt.datetime] = None,
+) -> Dict[str, Any]:
+    """Fail-closed offline verifier for in-toto v1 CBOM Governance Attestation bundles."""
+    if isinstance(max_age_hours, bool) or not isinstance(max_age_hours, (int, float)) or not math.isfinite(float(max_age_hours)) or float(max_age_hours) <= 0:
+        raise ValueError(f"max_age_hours must be a positive finite number, got {max_age_hours!r}")
+    if isinstance(max_future_skew_seconds, bool) or not isinstance(max_future_skew_seconds, (int, float)) or not math.isfinite(float(max_future_skew_seconds)) or float(max_future_skew_seconds) < 0:
+        raise ValueError(f"max_future_skew_seconds must be a non-negative finite number, got {max_future_skew_seconds!r}")
+    if not isinstance(require_pass_verdict, bool):
+        raise ValueError(f"require_pass_verdict must be a bool, got {require_pass_verdict!r}")
+    if not isinstance(require_signature, bool):
+        raise ValueError(f"require_signature must be a bool, got {require_signature!r}")
+    if signature_verifier is not None and not callable(signature_verifier):
+        raise ValueError("signature_verifier must be callable when provided")
+    if expected_subject_sha256 is not None:
+        if not isinstance(expected_subject_sha256, str) or not _SHA256_HEX_RE.match(expected_subject_sha256.lower()):
+            raise ValueError("expected_subject_sha256 must be a valid 64-char hex SHA-256 digest")
+    ref_now = _require_aware_utc(now_utc, "now_utc")
+
+    errors: List[str] = []
+    if not isinstance(attestation_bundle, dict):
+        return {
+            "epistemic_tag": B6_EPISTEMIC_TAG,
+            "verified": False,
+            "verdict": "FAIL",
+            "signature_verified": False,
+            "verification_mode": "failed",
+            "errors": ["Attestation bundle must be a JSON object"],
+        }
+
+    stmt = attestation_bundle.get("statement")
+    if not isinstance(stmt, dict):
+        return {
+            "epistemic_tag": B6_EPISTEMIC_TAG,
+            "verified": False,
+            "verdict": "FAIL",
+            "signature_verified": False,
+            "verification_mode": "failed",
+            "errors": ["Missing or invalid 'statement' object"],
+        }
+
+    if stmt.get("_type") != IN_TOTO_STATEMENT_V1_TYPE:
+        errors.append(f"Unsupported in-toto statement _type: {stmt.get('_type')!r}")
+    if stmt.get("predicateType") != CBOM_GATE_PREDICATE_V1_TYPE:
+        errors.append(f"Unsupported predicateType: {stmt.get('predicateType')!r}")
+
+    subjects = stmt.get("subject")
+    all_subject_shas: List[str] = []
+    if not isinstance(subjects, list) or len(subjects) == 0:
+        errors.append("in-toto statement must include at least one subject")
+    else:
+        for s_idx, sub in enumerate(subjects):
+            if not isinstance(sub, dict):
+                errors.append(f"subject[{s_idx}] is not an object")
+                continue
+            s_name = sub.get("name")
+            if not isinstance(s_name, str) or not _SUBJECT_NAME_RE.match(s_name):
+                errors.append(f"subject[{s_idx}] has invalid name")
+            dig = sub.get("digest")
+            if not isinstance(dig, dict) or not isinstance(dig.get("sha256"), str) or not _SHA256_HEX_RE.match(dig["sha256"].lower()):
+                errors.append(f"subject[{s_idx}] missing valid 64-hex digest.sha256")
+            else:
+                sub_sha_low = dig["sha256"].lower()
+                all_subject_shas.append(sub_sha_low)
+                if expected_subject_sha256 is not None and not hmac.compare_digest(sub_sha_low, expected_subject_sha256.lower()):
+                    errors.append(f"subject[{s_idx}] digest.sha256 does not match expected artifact digest")
+
+    # Verify statement_sha256 & strict DSSE envelope + PAE parity (CRITICAL-1)
+    try:
+        canonical_stmt_bytes = json.dumps(
+            stmt, sort_keys=True, separators=(",", ":"), ensure_ascii=True, allow_nan=False
+        ).encode("utf-8")
+        recalc_stmt_sha = hashlib.sha256(canonical_stmt_bytes).hexdigest()
+    except (TypeError, ValueError) as exc:
+        return {
+            "epistemic_tag": B6_EPISTEMIC_TAG,
+            "verified": False,
+            "verdict": "FAIL",
+            "signature_verified": False,
+            "verification_mode": "failed",
+            "errors": [f"Statement serialization error: {exc}"],
+        }
+
+    claimed_stmt_sha = attestation_bundle.get("statement_sha256")
+    if not isinstance(claimed_stmt_sha, str) or not _SHA256_HEX_RE.match(claimed_stmt_sha.lower()):
+        errors.append("Missing or malformed statement_sha256")
+    elif not hmac.compare_digest(claimed_stmt_sha.lower(), recalc_stmt_sha):
+        errors.append("statement_sha256 mismatch (statement was tampered after issuance)")
+
+    has_unsigned_env = "dsse_envelope_unsigned" in attestation_bundle
+    has_signed_env = "dsse_envelope" in attestation_bundle
+    sig_verified = False
+    if has_unsigned_env and has_signed_env:
+        errors.append("Ambiguous attestation bundle: both 'dsse_envelope_unsigned' and 'dsse_envelope' are present")
+    elif not has_unsigned_env and not has_signed_env:
+        errors.append("Missing required DSSE envelope ('dsse_envelope_unsigned' or 'dsse_envelope')")
+    else:
+        dsse_env = attestation_bundle["dsse_envelope"] if has_signed_env else attestation_bundle["dsse_envelope_unsigned"]
+        if not isinstance(dsse_env, dict) or not dsse_env:
+            errors.append("DSSE envelope must be a non-empty JSON object")
+        else:
+            if dsse_env.get("payloadType") != DSSE_IN_TOTO_PAYLOAD_TYPE:
+                errors.append(f"Unexpected DSSE payloadType: {dsse_env.get('payloadType')!r}")
+            sigs = dsse_env.get("signatures")
+            sigs_valid = isinstance(sigs, list)
+            if not sigs_valid:
+                errors.append("DSSE envelope 'signatures' must be a list")
+            else:
+                for sig_i, sig_entry in enumerate(sigs):
+                    if not isinstance(sig_entry, dict) or not isinstance(sig_entry.get("sig"), str) or not sig_entry["sig"]:
+                        sigs_valid = False
+                        errors.append(f"DSSE envelope signatures[{sig_i}] must be an object with non-empty 'sig' string")
+            p_b64 = dsse_env.get("payload")
+            if not isinstance(p_b64, str) or not p_b64:
+                errors.append("DSSE envelope missing non-empty base64 payload")
+            else:
+                pae_bytes: Optional[bytes] = None
+                try:
+                    decoded_pl = base64.b64decode(p_b64, validate=True)
+                    if not hmac.compare_digest(decoded_pl, canonical_stmt_bytes):
+                        errors.append("DSSE envelope payload does not match canonical statement bytes")
+                    pae_bytes = dsse_pae_bytes(DSSE_IN_TOTO_PAYLOAD_TYPE, decoded_pl)
+                    recalc_pae_sha = hashlib.sha256(pae_bytes).hexdigest()
+                    claimed_pae_sha = attestation_bundle.get("dsse_pae_sha256")
+                    if not isinstance(claimed_pae_sha, str) or not _SHA256_HEX_RE.match(claimed_pae_sha.lower()) or not hmac.compare_digest(claimed_pae_sha.lower(), recalc_pae_sha):
+                        errors.append("dsse_pae_sha256 mismatch")
+                except Exception as exc:
+                    errors.append(f"Invalid DSSE base64 payload: {exc}")
+
+                if pae_bytes is not None:
+                    if signature_verifier is not None:
+                        if not sigs_valid or not isinstance(sigs, list) or len(sigs) == 0:
+                            errors.append("DSSE envelope contains no valid signatures for signature_verifier")
+                        else:
+                            try:
+                                res_sv = signature_verifier(pae_bytes, sigs)
+                                if res_sv is True:
+                                    sig_verified = True
+                                else:
+                                    errors.append("DSSE cryptographic signature_verifier rejected envelope signatures")
+                            except Exception as sv_exc:
+                                errors.append(f"DSSE signature_verifier raised error: {sv_exc}")
+                    elif require_signature:
+                        errors.append("require_signature=True requires a cryptographic signature_verifier and non-empty DSSE signatures")
+
+    # Verify predicate gate_report integrity_sha256, internal consistency (HIGH-2), freshness, and verdict
+    pred = stmt.get("predicate")
+    gate_verdict = "UNKNOWN"
+    age_hours: Optional[float] = None
+    if not isinstance(pred, dict):
+        errors.append("Missing or invalid statement.predicate")
+    else:
+        issued_raw = pred.get("issued_utc")
+        try:
+            issued_dt = _parse_iso_utc(issued_raw)
+            delta_sec = (ref_now - issued_dt).total_seconds()
+            if delta_sec < -float(max_future_skew_seconds):
+                errors.append(f"Attestation issued_utc is in the future by {-delta_sec:.1f}s (exceeds {max_future_skew_seconds}s skew)")
+            age_hours = round(max(0.0, delta_sec) / 3600.0, 4)
+            if delta_sec > float(max_age_hours) * 3600.0:
+                errors.append(f"Attestation expired: age {age_hours:.2f}h exceeds max_age_hours={max_age_hours}")
+        except Exception as exc:
+            errors.append(f"Invalid predicate.issued_utc: {exc}")
+
+        gate_rep = pred.get("gate_report")
+        if not isinstance(gate_rep, dict):
+            errors.append("Missing or invalid predicate.gate_report")
+        else:
+            gate_verdict = str(gate_rep.get("verdict", "UNKNOWN"))
+            claimed_gate_sha = gate_rep.get("integrity_sha256")
+            if not isinstance(claimed_gate_sha, str) or not _SHA256_HEX_RE.match(claimed_gate_sha.lower()):
+                errors.append("predicate.gate_report missing valid integrity_sha256")
+            else:
+                recalc_gate_sha = _canonical_sha256(gate_rep)
+                if not hmac.compare_digest(claimed_gate_sha.lower(), recalc_gate_sha):
+                    errors.append("predicate.gate_report.integrity_sha256 mismatch (gate report tampered)")
+            errors.extend(_validate_gate_report_consistency(gate_rep))
+            if require_pass_verdict and gate_verdict != "PASS":
+                errors.append(f"Attested CBOM governance gate verdict is {gate_verdict!r} (expected 'PASS')")
+
+    verified = len(errors) == 0
+    return {
+        "epistemic_tag": B6_EPISTEMIC_TAG,
+        "verified": verified,
+        "verdict": "PASS" if verified else "FAIL",
+        "signature_verified": sig_verified,
+        "verification_mode": "cryptographically_signed" if (verified and sig_verified) else ("unsigned_integrity_only" if verified else "failed"),
+        "gate_verdict": gate_verdict,
+        "subject_sha256": all_subject_shas[0] if all_subject_shas else "",
+        "subject_sha256s": all_subject_shas,
+        "statement_sha256": recalc_stmt_sha,
+        "age_hours": age_hours,
+        "errors": errors,
+    }
+
+
+def evaluate_compliance_frameworks(
+    cbom_doc: Dict[str, Any],
+    *,
+    attestation_verified: bool = False,
+    allow_unknown: bool = False,
+) -> Dict[str, Any]:
+    """Map a CycloneDX 1.6 CBOM against 5 real regulatory/standards frameworks (OFFICIAL_POLICY)."""
+    if not isinstance(attestation_verified, bool):
+        raise ValueError(f"attestation_verified must be a bool, got {attestation_verified!r}")
+    if not isinstance(allow_unknown, bool):
+        raise ValueError(f"allow_unknown must be a bool, got {allow_unknown!r}")
+
+    gate = evaluate_cbom_governance_gate(
+        cbom_doc,
+        max_forbidden=0,
+        max_deprecated_deadline=0,
+        allow_unknown=allow_unknown,
+        allow_empty=False,
+    )
+    c = gate["counts"]
+    forb = int(c["forbidden_count"])
+    depr = int(c["deprecated_deadline_count"])
+    hndl = int(c["at_risk_hndl_count"])
+    unm = int(c["unmatched_count"])
+    pqc = int(c["pqc_compliant_count"])
+    total = int(c["total_crypto_assets"])
+
+    frameworks: List[Dict[str, Any]] = []
+
+    def _add_fw(fw_id: str, name: str, controls: List[str], passed: bool, gaps: List[str]) -> None:
+        frameworks.append({
+            "framework_id": fw_id,
+            "framework_name": name,
+            "control_ids": controls,
+            "status": "PASS" if passed else "FAIL",
+            "gaps": gaps,
+        })
+
+    # 1. NSA PP-26-4956 & CNSA 2.0
+    nsa_gaps: List[str] = []
+    if total == 0:
+        nsa_gaps.append("Empty CBOM: zero cryptographic assets inventoried.")
+    if forb > 0:
+        nsa_gaps.append(f"{forb} FORBIDDEN cryptographic asset(s) violate NSA PP-26-4956 Action 2.")
+    if depr > 0:
+        nsa_gaps.append(f"{depr} DEPRECATED_DEADLINE asset(s) below NSA PP-26-4956 Action 3 P-384/RSA-3072 interim floor.")
+    if unm > 0 and not allow_unknown:
+        nsa_gaps.append(f"{unm} unrecognized cryptographic asset(s) fail closed.")
+    _add_fw("NSA-PP-26-4956-CNSA2", "NSA Advisory PP-26-4956 & CNSA 2.0", ["PP-26-4956-A2", "PP-26-4956-A3", "CNSA-2.0"], len(nsa_gaps) == 0, nsa_gaps)
+
+    # 2. Google Chrome 164 (Mar 15, 2027 P-256 CA Distrust)
+    c164_gaps: List[str] = []
+    if total == 0:
+        c164_gaps.append("Empty CBOM: cannot attest Chrome 164 P-256 CA readiness.")
+    if depr > 0:
+        c164_gaps.append(f"{depr} DEPRECATED_DEADLINE asset(s) (e.g. P-256 / RSA-2048) conflict with Chrome 164 Mar 15 2027 freeze.")
+    if forb > 0:
+        c164_gaps.append(f"{forb} FORBIDDEN cryptographic asset(s) fail Chrome 164 compliance posture.")
+    if unm > 0 and not allow_unknown:
+        c164_gaps.append(f"{unm} unrecognized cryptographic asset(s) prevent Chrome 164 CA freeze verification.")
+    _add_fw("CHROME-164-CA-FREEZE", "Google Chrome 164 P-256 CA Freeze (Mar 15, 2027)", ["CHROME-164-CA-P384"], len(c164_gaps) == 0, c164_gaps)
+
+    # 3. NIST IR 8547 (Oct 27, 2026 — Transition to Post-Quantum Cryptography)
+    nist_gaps: List[str] = []
+    if total == 0:
+        nist_gaps.append("Empty CBOM: zero cryptographic inventory for NIST IR 8547 migration plan.")
+    if forb > 0 or depr > 0:
+        nist_gaps.append(f"{forb} FORBIDDEN and {depr} DEPRECATED_DEADLINE asset(s) require immediate retirement under NIST IR 8547.")
+    if hndl > 0:
+        nist_gaps.append(f"{hndl} AT_RISK_HNDL asset(s) require RFC 10024 ML-KEM / FIPS 203-205 migration before 2030.")
+    if unm > 0 and not allow_unknown:
+        nist_gaps.append(f"{unm} unrecognized cryptographic asset(s) fail NIST IR 8547 inventory completeness.")
+    if pqc == 0 and total > 0:
+        nist_gaps.append("Zero FIPS 203/204/205 / RFC 10024 PQC-compliant assets inventoried yet.")
+    _add_fw("NIST-IR-8547", "NIST IR 8547 Transition to PQC (FIPS 203/204/205)", ["NIST-IR-8547-INV", "FIPS-203-204-205"], len(nist_gaps) == 0, nist_gaps)
+
+    # 4. EU DORA (Regulation 2022/2554 Art. 9 — Cryptographic Controls & Auditable Evidence)
+    dora_gaps: List[str] = []
+    if total == 0:
+        dora_gaps.append("Empty CBOM fails DORA Art. 9 cryptographic asset inventory requirement.")
+    if forb > 0 or depr > 0:
+        dora_gaps.append(f"{forb} FORBIDDEN and {depr} DEPRECATED_DEADLINE asset(s) breach DORA Art. 9 strong-cryptography mandate.")
+    if unm > 0 and not allow_unknown:
+        dora_gaps.append(f"{unm} unrecognized cryptographic asset(s) fail DORA Art. 9 complete asset inventory.")
+    if not attestation_verified:
+        dora_gaps.append("Missing verified tamper-evident in-toto v1 CBOM attestation for DORA audit trail.")
+    _add_fw("EU-DORA-ART9", "EU DORA Regulation 2022/2554 (Art. 9 Cryptographic Controls)", ["DORA-ART9-2", "DORA-RTS-ART6"], len(dora_gaps) == 0, dora_gaps)
+
+    # 5. PCI-DSS v4.0.1 (Req. 4.2.1 — Strong Cryptography in Transit)
+    pci_gaps: List[str] = []
+    if total == 0:
+        pci_gaps.append("Empty CBOM: no cryptographic inventory for PCI-DSS v4.0.1 Req. 4.2.1.")
+    if forb > 0:
+        pci_gaps.append(f"{forb} FORBIDDEN legacy protocol/cipher asset(s) violate PCI-DSS v4.0.1 Req. 4.2.1.")
+    if depr > 0:
+        pci_gaps.append(f"{depr} DEPRECATED_DEADLINE asset(s) require migration off deprecated key sizes/curves.")
+    if unm > 0 and not allow_unknown:
+        pci_gaps.append(f"{unm} unrecognized asset(s) prevent complete PCI-DSS cryptographic inventory attestation.")
+    _add_fw("PCI-DSS-4.0.1-R4", "PCI-DSS v4.0.1 (Req. 4.2.1 Strong Cryptography)", ["PCI-4.2.1", "PCI-12.3.3"], len(pci_gaps) == 0, pci_gaps)
+
+    passed_n = sum(1 for fw in frameworks if fw["status"] == "PASS")
+    report: Dict[str, Any] = {
+        "schema_version": SIEM_SCHEMA_VERSION,
+        "gate": "SocrateAI-PlanB-WaveB6.3-Compliance-Control-Matrix",
+        "epistemic_tag": B6_EPISTEMIC_TAG,
+        "evaluated_utc": dt.datetime.now(dt.timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ"),
+        "attestation_verified": attestation_verified,
+        "frameworks_passed": passed_n,
+        "frameworks_total": len(frameworks),
+        "overall_status": "COMPLIANT" if passed_n == len(frameworks) else "GAPS_IDENTIFIED",
+        "cbom_counts": c,
+        "frameworks": frameworks,
+    }
+    report["integrity_sha256"] = _canonical_sha256(report)
+    return report

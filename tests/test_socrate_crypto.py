@@ -1509,7 +1509,7 @@ class TestIndustryPlanBSolution(unittest.TestCase):
         with tempfile.TemporaryDirectory() as td:
             out = Path(td) / "plan_b"
             manifest = generate_industry_plan_b_kit(out)
-            self.assertEqual(manifest["file_count"], 80)
+            self.assertEqual(manifest["file_count"], 84)
             self.assertTrue((out / "b3_vpn_ipsec/gcp_ha_vpn_ikev2_p384.tf").is_file())
             self.assertTrue((out / "b3_vpn_ipsec/azure_vpn_gateway_ikev2_p384.tf").is_file())
             self.assertTrue((out / "b3_vpn_ipsec/linkerd_mtls_p384_policy.yaml").is_file())
@@ -11478,6 +11478,605 @@ class TestPlanBWaveB53PsbtHsmMpcCustody(unittest.TestCase):
             diffs = {d["file"]: d["unified_diff"] for d in plan["dry_run_patch_diffs"]}
             self.assertNotIn("safe_notes_clean.json", diffs, diffs.get("safe_notes_clean.json"))
             self.assertNotIn("hsm_prose_clean.yaml", diffs, diffs.get("hsm_prose_clean.yaml"))
+
+
+class TestPlanBWaveB63AttestationAdmissionCompliance(unittest.TestCase):
+    """Plan B Round 3 Wave B6.3: In-Toto v1 CBOM Attestations, K8s ValidatingAdmissionPolicy (CEL), OTel Collector & Multi-Framework Compliance."""
+
+    def test_wave_b63_templates_self_audit_and_standard_matcher(self) -> None:
+        from socrate_crypto.industry_plan_b import generate_industry_plan_b_kit
+        from socrate_crypto.standard_matcher import match_standard_algorithm
+        from socrate_crypto.tls_pki_auditor import audit_config_directory
+
+        new_files = (
+            "k8s_validating_admission_cbom_cel.yaml",
+            "in_toto_cbom_attestation_policy.json",
+            "otel_collector_cryptoshield_pipeline.yaml",
+            "compliance_control_matrix_cnsa2_dora_pci4.yaml",
+        )
+        with tempfile.TemporaryDirectory() as td:
+            kit_dir = Path(td) / "kit"
+            manifest = generate_industry_plan_b_kit(kit_dir)
+            self.assertGreaterEqual(manifest["file_count"], 84)
+            self.assertIn("planb", manifest["kit_version"])
+
+            b6_dir = kit_dir / "b6_cbom_siem_governance"
+            repo_b6_dir = ROOT / "patches" / "industry_plan_b" / "b6_cbom_siem_governance"
+            for fn in new_files:
+                self.assertTrue((b6_dir / fn).is_file(), fn)
+                self.assertEqual(
+                    (b6_dir / fn).read_text(encoding="utf-8"),
+                    (repo_b6_dir / fn).read_text(encoding="utf-8"),
+                    f"Disk parity mismatch on {fn}",
+                )
+
+            # Strict JSON check on in-toto attestation policy
+            pol_obj = json.loads((b6_dir / "in_toto_cbom_attestation_policy.json").read_text(encoding="utf-8"))
+            self.assertEqual(pol_obj["statement_type"], "https://in-toto.io/Statement/v1")
+            self.assertTrue(pol_obj["forbid_unsigned_envelopes"])
+            self.assertIn("ML-DSA-87", pol_obj["allowed_dsse_signature_algs"])
+
+            # 0 self-audit findings across all 11 B6 templates
+            b6_rep = audit_config_directory(b6_dir)
+            self.assertEqual(b6_rep["finding_count"], 0, b6_rep["findings"])
+
+        # Standard Matcher verification
+        for alias in (
+            "governance-admission-otel-weak",
+            "k8s-vap-failure-policy-ignore",
+            "k8s-vap-audit-only",
+            "otel-tls-insecure-enabled",
+            "otel-tls-legacy-min-version",
+            "intoto-weak-dsse-alg",
+            "intoto-unsigned-envelopes-allowed",
+            "intoto-unsigned-or-no-tlog",
+            "compliance-unverified-waivers-or-stale",
+        ):
+            m = match_standard_algorithm(alias)
+            self.assertIsNotNone(m, alias)
+            self.assertEqual(m["canonical_name"], "SUPPLYCHAIN-UNPINNED-SIGNING", alias)
+            for fn in new_files:
+                self.assertIn(f"patches/industry_plan_b/b6_cbom_siem_governance/{fn}", m["patch_kit_artifacts"])
+
+    def test_wave_b63_in_toto_attestation_and_compliance_matrix(self) -> None:
+        import copy
+        import datetime as dt
+        from socrate_crypto.siem_governance import (
+            build_in_toto_cbom_attestation,
+            dsse_pae_bytes,
+            evaluate_compliance_frameworks,
+            verify_in_toto_cbom_attestation,
+        )
+
+        # Verify canonical DSSE PAE encoding matches spec exactly
+        self.assertEqual(dsse_pae_bytes("text/plain", b"hello"), b"DSSEv1 10 text/plain 5 hello")
+
+        pqc_cbom = {
+            "bomFormat": "CycloneDX",
+            "specVersion": "1.6",
+            "components": [
+                {"type": "cryptographic-asset", "name": "TLS-1.3", "cryptoProperties": {"assetType": "protocol"}},
+                {"type": "cryptographic-asset", "name": "ML-KEM-1024", "cryptoProperties": {"assetType": "algorithm"}},
+                {"type": "cryptographic-asset", "name": "ML-DSA-87", "cryptoProperties": {"assetType": "algorithm"}},
+                {"type": "cryptographic-asset", "name": "NIST-P384", "cryptoProperties": {"assetType": "algorithm"}},
+            ],
+        }
+        legacy_cbom = {
+            "bomFormat": "CycloneDX",
+            "specVersion": "1.6",
+            "components": [
+                {"type": "cryptographic-asset", "name": "TLSv1.2", "cryptoProperties": {"assetType": "protocol"}},
+                {"type": "cryptographic-asset", "name": "P-256", "cryptoProperties": {"assetType": "algorithm"}},
+            ],
+        }
+
+        sub_sha = "a" * 64
+        t0 = dt.datetime(2026, 12, 10, 12, 0, 0, tzinfo=dt.timezone.utc)
+        att = build_in_toto_cbom_attestation(pqc_cbom, subject_name="ghcr.io/example-org/app:v2.20.0", subject_sha256=sub_sha, now_utc=t0)
+        ver_ok = verify_in_toto_cbom_attestation(att, expected_subject_sha256=sub_sha, now_utc=t0 + dt.timedelta(hours=1))
+        self.assertTrue(ver_ok["verified"], ver_ok)
+        self.assertEqual(ver_ok["verdict"], "PASS")
+        self.assertEqual(ver_ok["gate_verdict"], "PASS")
+
+        # Tampered statement fails closed
+        tampered = copy.deepcopy(att)
+        tampered["statement"]["subject"][0]["name"] = "ghcr.io/evil/app:v1"
+        ver_tamp = verify_in_toto_cbom_attestation(tampered, expected_subject_sha256=sub_sha, now_utc=t0 + dt.timedelta(minutes=5))
+        self.assertFalse(ver_tamp["verified"])
+
+        # Expired attestation & future-skew attestation both fail closed
+        ver_exp = verify_in_toto_cbom_attestation(att, max_age_hours=24.0, now_utc=t0 + dt.timedelta(hours=48))
+        self.assertFalse(ver_exp["verified"])
+        ver_fut = verify_in_toto_cbom_attestation(att, now_utc=t0 - dt.timedelta(hours=1))
+        self.assertFalse(ver_fut["verified"])
+
+        # Wrong artifact digest fails closed
+        ver_bad_sha = verify_in_toto_cbom_attestation(att, expected_subject_sha256="b" * 64, now_utc=t0)
+        self.assertFalse(ver_bad_sha["verified"])
+
+        # Legacy failing CBOM attestation rejected when require_pass_verdict=True
+        att_legacy = build_in_toto_cbom_attestation(legacy_cbom, subject_name="legacy-app", subject_sha256=sub_sha, now_utc=t0)
+        ver_leg = verify_in_toto_cbom_attestation(att_legacy, require_pass_verdict=True, now_utc=t0)
+        self.assertFalse(ver_leg["verified"])
+        self.assertEqual(ver_leg["gate_verdict"], "FAIL")
+
+        # 5-Framework Compliance Control Matrix
+        comp_ok = evaluate_compliance_frameworks(pqc_cbom, attestation_verified=True)
+        self.assertEqual(comp_ok["overall_status"], "COMPLIANT", comp_ok)
+        self.assertEqual(comp_ok["frameworks_passed"], 5)
+        self.assertEqual(comp_ok["frameworks_total"], 5)
+
+        # Without verified attestation -> EU DORA fails closed (4/5)
+        comp_no_att = evaluate_compliance_frameworks(pqc_cbom, attestation_verified=False)
+        self.assertEqual(comp_no_att["overall_status"], "GAPS_IDENTIFIED")
+        self.assertEqual(comp_no_att["frameworks_passed"], 4)
+
+        # Legacy CBOM fails all 5 frameworks
+        comp_bad = evaluate_compliance_frameworks(legacy_cbom, attestation_verified=False)
+        self.assertEqual(comp_bad["frameworks_passed"], 0)
+
+    def test_wave_b63_vap_otel_intoto_compliance_auditor_and_rule21_diffs(self) -> None:
+        from socrate_crypto.industry_plan_b import generate_industry_remediation_plan
+        from socrate_crypto.tls_pki_auditor import audit_config_directory
+
+        with tempfile.TemporaryDirectory() as td:
+            root = Path(td)
+            (root / "vap_bad.yaml").write_text(
+                "apiVersion: admissionregistration.k8s.io/v1\n"
+                "kind: ValidatingAdmissionPolicy\n"
+                "metadata:\n"
+                "  name: bad-vap\n"
+                "spec:\n"
+                "  failurePolicy: Ignore\n"
+                "---\n"
+                "apiVersion: admissionregistration.k8s.io/v1\n"
+                "kind: ValidatingAdmissionPolicyBinding\n"
+                "metadata:\n"
+                "  name: bad-vap-bind\n"
+                "spec:\n"
+                "  policyName: bad-vap\n"
+                "  validationActions: [Audit, Warn]\n",
+                encoding="utf-8",
+            )
+            (root / "otel_bad.yaml").write_text(
+                "receivers:\n"
+                "  otlp:\n"
+                "    protocols:\n"
+                "      grpc:\n"
+                "        tls:\n"
+                '          min_version: "1.2"\n'
+                "exporters:\n"
+                "  otlp/siem:\n"
+                "    endpoint: siem.internal:4317\n"
+                "    tls:\n"
+                "      insecure: true\n"
+                "      insecure_skip_verify: true\n"
+                "service:\n"
+                "  pipelines:\n"
+                "    logs:\n"
+                "      receivers: [otlp]\n"
+                "      exporters: [otlp/siem]\n",
+                encoding="utf-8",
+            )
+            (root / "intoto_bad.json").write_text(
+                "{\n"
+                '  "schema": "socrateai.in_toto_cbom_attestation_policy/v1",\n'
+                '  "notes": "Never set forbid_unsigned_envelopes: false",\n'
+                '  "allowed_dsse_signature_algs": ["RS256", "none"],\n'
+                '  "forbid_unsigned_envelopes": false,\n'
+                '  "require_rekor_tlog_inclusion": false,\n'
+                '  "require_subject_sha256_digest": false,\n'
+                '  "max_attestation_age_hours": 9000\n'
+                "}\n",
+                encoding="utf-8",
+            )
+            (root / "compliance_bad.yaml").write_text(
+                "apiVersion: compliance.socrateai.org/v1\n"
+                "kind: CryptoComplianceControlMatrix\n"
+                "spec:\n"
+                "  require_signed_cbom_attestation: false\n"
+                "  forbid_unverified_waivers: false\n"
+                "  max_evidence_age_days: 365\n"
+                "  max_waiver_duration_days: 730\n",
+                encoding="utf-8",
+            )
+
+            rep = audit_config_directory(root)
+            toks = {f["matched_token"] for f in rep["findings"]}
+            for expected in (
+                "k8s-vap-failure-policy-ignore",
+                "k8s-vap-audit-only",
+                "otel-tls-insecure-enabled",
+                "otel-tls-legacy-min-version",
+                "intoto-weak-dsse-alg",
+                "intoto-unsigned-envelopes-allowed",
+                "intoto-unsigned-or-no-tlog",
+                "compliance-unverified-waivers-or-stale",
+            ):
+                self.assertIn(expected, toks, f"Missing {expected} in {toks}")
+
+            plan = generate_industry_remediation_plan(root)
+            diffs = {d["file"]: d["unified_diff"] for d in plan["dry_run_patch_diffs"]}
+            self.assertIn("vap_bad.yaml", diffs)
+            self.assertIn("+  failurePolicy: Fail", diffs["vap_bad.yaml"])
+            self.assertIn("otel_bad.yaml", diffs)
+            self.assertIn('+          min_version: "1.3"', diffs["otel_bad.yaml"])
+            self.assertIn("+      insecure: false", diffs["otel_bad.yaml"])
+            self.assertIn("+      insecure_skip_verify: false", diffs["otel_bad.yaml"])
+            self.assertIn("intoto_bad.json", diffs)
+            self.assertIn('+  "forbid_unsigned_envelopes": true,', diffs["intoto_bad.json"])
+            self.assertNotIn("Never set forbid_unsigned_envelopes: true", diffs["intoto_bad.json"])
+            self.assertIn("compliance_bad.yaml", diffs)
+            self.assertIn("+  require_signed_cbom_attestation: true", diffs["compliance_bad.yaml"])
+            self.assertIn("+  forbid_unverified_waivers: true", diffs["compliance_bad.yaml"])
+
+    def test_wave_b63_redteam_loop1_regressions(self) -> None:
+        """Lock all 9 Red-Team Loop 1 findings (CRITICAL-1, HIGH-1..5, MEDIUM-1..2, LOW-1)."""
+        import copy
+        import datetime as dt
+        from socrate_crypto.industry_plan_b import (
+            K8S_VALIDATING_ADMISSION_CBOM_CEL_YAML,
+            generate_industry_remediation_plan,
+        )
+        from socrate_crypto.siem_governance import (
+            build_in_toto_cbom_attestation,
+            evaluate_compliance_frameworks,
+            verify_in_toto_cbom_attestation,
+        )
+        from socrate_crypto.tls_pki_auditor import audit_config_directory
+
+        pqc_cbom = {
+            "bomFormat": "CycloneDX",
+            "specVersion": "1.6",
+            "components": [
+                {"type": "cryptographic-asset", "name": "TLS-1.3", "cryptoProperties": {"assetType": "protocol"}},
+                {"type": "cryptographic-asset", "name": "ML-KEM-1024", "cryptoProperties": {"assetType": "algorithm"}},
+                {"type": "cryptographic-asset", "name": "ML-DSA-87", "cryptoProperties": {"assetType": "algorithm"}},
+                {"type": "cryptographic-asset", "name": "NIST-P384", "cryptoProperties": {"assetType": "algorithm"}},
+            ],
+        }
+        sub_sha = "a" * 64
+        t0 = dt.datetime(2026, 12, 10, 12, 0, 0, tzinfo=dt.timezone.utc)
+        att = build_in_toto_cbom_attestation(pqc_cbom, subject_name="ghcr.io/example-org/app:v2.20.0", subject_sha256=sub_sha, now_utc=t0)
+
+        # CRITICAL-1: Unsigned DSSE envelope rejected when require_signature=True; signature_verifier invoked with canonical PAE;
+        # malformed/conflicting dsse_envelope/dsse_envelope_unsigned fails closed!
+        ver_integ = verify_in_toto_cbom_attestation(att, expected_subject_sha256=sub_sha, now_utc=t0)
+        self.assertTrue(ver_integ["verified"])
+        self.assertFalse(ver_integ["signature_verified"])
+        self.assertEqual(ver_integ["verification_mode"], "unsigned_integrity_only")
+
+        ver_req_sig = verify_in_toto_cbom_attestation(att, expected_subject_sha256=sub_sha, now_utc=t0, require_signature=True)
+        self.assertFalse(ver_req_sig["verified"])
+        self.assertFalse(ver_req_sig["signature_verified"])
+        self.assertEqual(ver_req_sig["verification_mode"], "failed")
+
+        # Both dsse_envelope_unsigned AND dsse_envelope present simultaneously -> reject
+        both_env = copy.deepcopy(att)
+        both_env["dsse_envelope"] = copy.deepcopy(att["dsse_envelope_unsigned"])
+        self.assertFalse(verify_in_toto_cbom_attestation(both_env, now_utc=t0)["verified"])
+
+        # Signed envelope verified with external callback
+        signed_att = copy.deepcopy(att)
+        env = signed_att.pop("dsse_envelope_unsigned")
+        env["signatures"] = [{"keyid": "kms-p384-1", "sig": "ZmFrZS1zaWc="}]
+        signed_att["dsse_envelope"] = env
+        seen_pae: list = []
+
+        def _good_verifier(pae_bytes: bytes, sigs: list) -> bool:
+            seen_pae.append(pae_bytes)
+            return bool(sigs and sigs[0].get("keyid") == "kms-p384-1")
+
+        ver_sig_ok = verify_in_toto_cbom_attestation(
+            signed_att,
+            expected_subject_sha256=sub_sha,
+            now_utc=t0,
+            require_signature=True,
+            signature_verifier=_good_verifier,
+        )
+        self.assertTrue(ver_sig_ok["verified"], ver_sig_ok)
+        self.assertTrue(ver_sig_ok["signature_verified"])
+        self.assertEqual(ver_sig_ok["verification_mode"], "cryptographically_signed")
+        self.assertTrue(seen_pae and seen_pae[0].startswith(b"DSSEv1 "))
+        # Non-bool return from verifier fails closed
+        self.assertFalse(
+            verify_in_toto_cbom_attestation(
+                signed_att, now_utc=t0, require_signature=True, signature_verifier=lambda _p, _s: "yes"  # type: ignore[arg-type]
+            )["verified"]
+        )
+
+        # HIGH-2: Forged gate_report (verdict="PASS" with non-zero violations or exit_code=1) fails closed!
+        import base64
+        import hashlib
+        from socrate_crypto.siem_governance import dsse_pae_bytes
+        forged = copy.deepcopy(att)
+        forged["statement"]["predicate"]["gate_report"]["violations"] = [{"rule": "fake"}]
+        forged_bytes = json.dumps(forged["statement"], sort_keys=True, separators=(",", ":")).encode("utf-8")
+        forged["dsse_envelope_unsigned"]["payload"] = base64.b64encode(forged_bytes).decode("ascii")
+        forged["statement_sha256"] = hashlib.sha256(forged_bytes).hexdigest()
+        forged["dsse_pae_sha256"] = hashlib.sha256(
+            dsse_pae_bytes("application/vnd.in-toto+json", forged_bytes)
+        ).hexdigest()
+        ver_forged = verify_in_toto_cbom_attestation(forged, expected_subject_sha256=sub_sha, now_utc=t0)
+        self.assertFalse(ver_forged["verified"])
+        self.assertTrue(any("violations" in r or "gate_report" in r for r in ver_forged["errors"]), ver_forged)
+
+        # HIGH-3: Strict bool enforcement on attestation_verified & allow_unknown, plus unmatched components fail NIST/DORA!
+        with self.assertRaises(ValueError):
+            evaluate_compliance_frameworks(pqc_cbom, attestation_verified="yes")  # type: ignore[arg-type]
+        with self.assertRaises(ValueError):
+            evaluate_compliance_frameworks(pqc_cbom, allow_unknown=1)  # type: ignore[arg-type]
+        unmatched_cbom = copy.deepcopy(pqc_cbom)
+        unmatched_cbom["components"].append(
+            {"type": "cryptographic-asset", "name": "MYSTERY-PROPRIETARY-CIPHER-9000", "cryptoProperties": {"assetType": "algorithm"}}
+        )
+        comp_unm = evaluate_compliance_frameworks(unmatched_cbom, attestation_verified=True, allow_unknown=False)
+        fw_map = {fw["framework_id"]: fw for fw in comp_unm["frameworks"]}
+        self.assertEqual(fw_map["NIST-IR-8547"]["status"], "FAIL")
+        self.assertEqual(fw_map["EU-DORA-ART9"]["status"], "FAIL")
+
+        # MEDIUM-1: Naive datetime rejected (fail-closed)
+        with self.assertRaises(ValueError):
+            verify_in_toto_cbom_attestation(att, now_utc=dt.datetime(2026, 12, 10, 12, 0, 0))
+        with self.assertRaises(ValueError):
+            build_in_toto_cbom_attestation(pqc_cbom, subject_name="app", subject_sha256=sub_sha, now_utc=dt.datetime(2026, 12, 10, 12, 0, 0))
+
+        # LOW-1: Multi-subject sha256s returned and CHROME-164-CA-FREEZE reports accurate P-256/RSA-2048 gap
+        self.assertEqual(ver_integ["subject_sha256s"], [sub_sha])
+        legacy_cbom = {
+            "bomFormat": "CycloneDX",
+            "specVersion": "1.6",
+            "components": [{"type": "cryptographic-asset", "name": "P-256", "cryptoProperties": {"assetType": "algorithm"}}],
+        }
+        comp_c164 = evaluate_compliance_frameworks(legacy_cbom, attestation_verified=True)
+        c164_fw = next(fw for fw in comp_c164["frameworks"] if fw["framework_id"] == "CHROME-164-CA-FREEZE")
+        self.assertEqual(c164_fw["status"], "FAIL")
+        self.assertTrue(any("P-256" in g for g in c164_fw["gaps"]), c164_fw)
+
+        # HIGH-5: K8s ValidatingAdmissionPolicy CEL guards metadata existence AND initContainers
+        self.assertIn("has(object.spec.template.metadata) &&", K8S_VALIDATING_ADMISSION_CBOM_CEL_YAML)
+        self.assertIn("object.spec.template.spec.initContainers.all(", K8S_VALIDATING_ADMISSION_CBOM_CEL_YAML)
+
+        # HIGH-1, HIGH-4 & MEDIUM-2: JSON type-confusion bypasses, minified JSON line-1 dedup, non-suppressible
+        # intoto-unsigned-envelopes-allowed, VAPBinding omitted validationActions, OTel max_version/on/unquoted,
+        # YAML empty allowed_dsse_signature_algs, and multi-doc OTel scoping!
+        with tempfile.TemporaryDirectory() as td:
+            root = Path(td)
+            # HIGH-1: JSON type confusion (`"true"`, `1`, `{"x": 1}`, `[[]]`)
+            (root / "intoto_type_confused.json").write_text(
+                '{"schema": "socrateai.in_toto_cbom_attestation_policy/v1", '
+                '"allowed_dsse_signature_algs": [[]], '
+                '"forbid_unsigned_envelopes": "true", '
+                '"require_rekor_tlog_inclusion": 1, '
+                '"require_subject_sha256_digest": {"bypass": true}, '
+                '"max_attestation_age_hours": "168"}\n',
+                encoding="utf-8",
+            )
+            # HIGH-4: Minified JSON with BOTH RS256 (HIGH) and none (CRITICAL) on line 1 (unsuppressed file),
+            # plus a second file with .cryptoshieldignore verifying intoto-unsigned-envelopes-allowed is non-suppressible!
+            (root / "intoto_minified_dedup.json").write_text(
+                '{"schema":"socrateai.in_toto_cbom_attestation_policy/v1","allowed_dsse_signature_algs":["RS256","none"],"forbid_unsigned_envelopes":false}\n',
+                encoding="utf-8",
+            )
+            (root / "intoto_minified.json").write_text(
+                '{"schema":"socrateai.in_toto_cbom_attestation_policy/v1","allowed_dsse_signature_algs":["RS256","none"],"forbid_unsigned_envelopes":false}\n',
+                encoding="utf-8",
+            )
+            (root / ".cryptoshieldignore").write_text("intoto_minified.json\n", encoding="utf-8")
+
+            # HIGH-4: VAPBinding omitting validationActions completely
+            (root / "vap_omit_actions.yaml").write_text(
+                "apiVersion: admissionregistration.k8s.io/v1\n"
+                "kind: ValidatingAdmissionPolicyBinding\n"
+                "metadata:\n"
+                "  name: omit-actions\n"
+                "spec:\n"
+                "  policyName: cryptoshield-cbom-pqc-gate-cel\n",
+                encoding="utf-8",
+            )
+            # HIGH-4: YAML bare empty `allowed_dsse_signature_algs:` block
+            (root / "intoto_empty_yaml.yaml").write_text(
+                "schema: socrateai.in_toto_cbom_attestation_policy/v1\n"
+                "allowed_dsse_signature_algs:\n"
+                "forbid_unsigned_envelopes: true\n",
+                encoding="utf-8",
+            )
+            # HIGH-4 & MEDIUM-2: Multi-doc YAML (Doc 1 = OTel with unquoted 1.2, max_version: 1.2, insecure: on; Doc 2 = non-OTel ConfigMap!)
+            (root / "otel_multidoc.yaml").write_text(
+                "receivers:\n"
+                "  otlp:\n"
+                "    protocols:\n"
+                "      grpc:\n"
+                "        tls:\n"
+                "          min_version: 1.2\n"
+                "          max_version: 1.2\n"
+                "exporters:\n"
+                "  otlp/siem:\n"
+                "    tls:\n"
+                "      insecure: on\n"
+                "service:\n"
+                "  pipelines:\n"
+                "    logs:\n"
+                "      receivers: [otlp]\n"
+                "      exporters: [otlp/siem]\n"
+                "---\n"
+                "apiVersion: v1\n"
+                "kind: ConfigMap\n"
+                "metadata:\n"
+                "  name: unrelated-app\n"
+                "data:\n"
+                "  tls:\n"
+                "    insecure: true\n"
+                "    min_version: 1.2\n",
+                encoding="utf-8",
+            )
+
+            rep = audit_config_directory(root)
+            by_file: dict = {}
+            for f in rep["findings"]:
+                fn = f["location"].split(":")[0]
+                by_file.setdefault(fn, []).append(f)
+
+            # HIGH-1: all 5 confused fields caught
+            tc_toks = {f["matched_token"] for f in by_file.get("intoto_type_confused.json", [])}
+            self.assertIn("intoto-weak-dsse-alg", tc_toks)
+            self.assertIn("intoto-unsigned-envelopes-allowed", tc_toks)
+            self.assertIn("intoto-unsigned-or-no-tlog", tc_toks)
+            self.assertGreaterEqual(len(by_file.get("intoto_type_confused.json", [])), 5)
+
+            # HIGH-4: Line-1 minified JSON preserves BOTH RS256 (HIGH) and none (CRITICAL) without dedup collision!
+            dedup_f = by_file.get("intoto_minified_dedup.json", [])
+            dsse_sevs = {f["severity"] for f in dedup_f if f["matched_token"] == "intoto-weak-dsse-alg"}
+            self.assertEqual(dsse_sevs, {"HIGH", "CRITICAL"}, dedup_f)
+
+            # HIGH-4: non-suppressible intoto-unsigned-envelopes-allowed survives .cryptoshieldignore!
+            min_f = by_file.get("intoto_minified.json", [])
+            self.assertTrue(
+                any(f["matched_token"] == "intoto-unsigned-envelopes-allowed" and f["severity"] == "CRITICAL" for f in min_f),
+                min_f,
+            )
+
+            # HIGH-4: VAPBinding omitted validationActions flagged
+            self.assertTrue(
+                any(f["matched_token"] == "k8s-vap-audit-only" for f in by_file.get("vap_omit_actions.yaml", [])),
+                by_file.get("vap_omit_actions.yaml"),
+            )
+
+            # HIGH-4: YAML bare empty allowed_dsse_signature_algs flagged CRITICAL
+            self.assertTrue(
+                any(f["matched_token"] == "intoto-weak-dsse-alg" and f["severity"] == "CRITICAL" for f in by_file.get("intoto_empty_yaml.yaml", [])),
+                by_file.get("intoto_empty_yaml.yaml"),
+            )
+
+            # HIGH-4: OTel max_version: 1.2 flagged
+            otel_f = by_file.get("otel_multidoc.yaml", [])
+            self.assertGreaterEqual(
+                sum(1 for f in otel_f if f["matched_token"] == "otel-tls-legacy-min-version"),
+                2,
+                otel_f,
+            )
+
+            # MEDIUM-2: Rule 21 quotes "1.3" for min_version & max_version, rewrites `insecure: on`, and NEVER mutates Doc 2 ConfigMap!
+            plan = generate_industry_remediation_plan(root)
+            diffs = {d["file"]: d["unified_diff"] for d in plan["dry_run_patch_diffs"]}
+            self.assertIn("otel_multidoc.yaml", diffs)
+            odiff = diffs["otel_multidoc.yaml"]
+            self.assertIn('+          min_version: "1.3"', odiff)
+            self.assertIn('+          max_version: "1.3"', odiff)
+            self.assertIn("+      insecure: false", odiff)
+            # Doc 2 ConfigMap `    insecure: true` and `    min_version: 1.2` MUST remain untouched!
+            self.assertNotIn("-    insecure: true", odiff)
+            self.assertNotIn("-    min_version: 1.2", odiff)
+
+    def test_wave_b63_redteam_loop2_regressions(self) -> None:
+        """Lock all 3 Red-Team Loop 2 findings (HIGH-L2-1, MEDIUM-L2-1, LOW-L2-1)."""
+        import base64
+        import copy
+        import datetime as dt
+        import hashlib
+        from socrate_crypto.siem_governance import (
+            _canonical_sha256,
+            build_in_toto_cbom_attestation,
+            dsse_pae_bytes,
+            verify_in_toto_cbom_attestation,
+        )
+        from socrate_crypto.tls_pki_auditor import audit_config_directory
+
+        # HIGH-L2-1: Bare YAML implicit-null (`key:`) & nested-mapping bypass on ALL 8 scalar B6.3 policy keys
+        with tempfile.TemporaryDirectory() as td:
+            root = Path(td)
+            (root / "intoto_null_yaml.yaml").write_text(
+                "schema: socrateai.in_toto_cbom_attestation_policy/v1\n"
+                "allowed_dsse_signature_algs:\n"
+                "  - ES384\n"
+                "forbid_unsigned_envelopes:\n"
+                "require_rekor_tlog_inclusion:\n"
+                "require_subject_sha256_digest:\n"
+                "max_attestation_age_hours:\n",
+                encoding="utf-8",
+            )
+            (root / "compliance_null_yaml.yaml").write_text(
+                "apiVersion: compliance.socrateai.org/v1\n"
+                "kind: CryptoComplianceControlMatrix\n"
+                "spec:\n"
+                "  require_signed_cbom_attestation:\n"
+                "    nested: true\n"
+                "  forbid_unverified_waivers:\n"
+                "  max_evidence_age_days:\n"
+                "  max_waiver_duration_days:\n",
+                encoding="utf-8",
+            )
+            rep = audit_config_directory(root)
+            by_file: dict = {}
+            for f in rep["findings"]:
+                by_file.setdefault(f["location"].split(":")[0], []).append(f)
+            self.assertEqual(len(by_file.get("intoto_null_yaml.yaml", [])), 4, by_file.get("intoto_null_yaml.yaml"))
+            self.assertTrue(
+                any(f["matched_token"] == "intoto-unsigned-envelopes-allowed" and f["severity"] == "CRITICAL" for f in by_file["intoto_null_yaml.yaml"]),
+                by_file["intoto_null_yaml.yaml"],
+            )
+            self.assertEqual(len(by_file.get("compliance_null_yaml.yaml", [])), 4, by_file.get("compliance_null_yaml.yaml"))
+
+        # MEDIUM-L2-1: Count-conservation invariant (`sum(buckets) == total_crypto_assets`)
+        pqc_cbom = {
+            "bomFormat": "CycloneDX",
+            "specVersion": "1.6",
+            "components": [
+                {"type": "cryptographic-asset", "name": "TLS-1.3", "cryptoProperties": {"assetType": "protocol"}},
+                {"type": "cryptographic-asset", "name": "ML-KEM-1024", "cryptoProperties": {"assetType": "algorithm"}},
+            ],
+        }
+        sub_sha = "c" * 64
+        t0 = dt.datetime(2026, 12, 10, 12, 0, 0, tzinfo=dt.timezone.utc)
+        att = build_in_toto_cbom_attestation(pqc_cbom, subject_name="app", subject_sha256=sub_sha, now_utc=t0)
+        forged = copy.deepcopy(att)
+        g = forged["statement"]["predicate"]["gate_report"]
+        g["counts"]["total_crypto_assets"] = 100
+        g["counts"]["pqc_compliant_count"] = 1000
+        g["integrity_sha256"] = _canonical_sha256(g)
+        fb = json.dumps(forged["statement"], sort_keys=True, separators=(",", ":")).encode("utf-8")
+        forged["dsse_envelope_unsigned"]["payload"] = base64.b64encode(fb).decode("ascii")
+        forged["statement_sha256"] = hashlib.sha256(fb).hexdigest()
+        forged["dsse_pae_sha256"] = hashlib.sha256(dsse_pae_bytes("application/vnd.in-toto+json", fb)).hexdigest()
+        ver_forged = verify_in_toto_cbom_attestation(forged, expected_subject_sha256=sub_sha, now_utc=t0)
+        self.assertFalse(ver_forged["verified"])
+        self.assertTrue(any("bucket sum" in e for e in ver_forged["errors"]), ver_forged["errors"])
+
+        # LOW-L2-1: Malformed signatures entry skips signature_verifier (signature_verified stays False),
+        # and verifier exception is cleanly labeled (not mislabeled as base64 error)!
+        bad_sig_att = copy.deepcopy(att)
+        env = bad_sig_att.pop("dsse_envelope_unsigned")
+        env["signatures"] = [{"keyid": "k1", "sig": ""}]
+        bad_sig_att["dsse_envelope"] = env
+        called = []
+
+        def _should_not_run(_p: bytes, _s: list) -> bool:
+            called.append(True)
+            return True
+
+        ver_bad_sig = verify_in_toto_cbom_attestation(
+            bad_sig_att, now_utc=t0, require_signature=True, signature_verifier=_should_not_run
+        )
+        self.assertFalse(ver_bad_sig["verified"])
+        self.assertFalse(ver_bad_sig["signature_verified"])
+        self.assertEqual(called, [])
+
+        # Exception inside signature_verifier -> cleanly reported as signature_verifier error
+        good_sig_att = copy.deepcopy(att)
+        env2 = good_sig_att.pop("dsse_envelope_unsigned")
+        env2["signatures"] = [{"keyid": "k1", "sig": "ZmFrZQ=="}]
+        good_sig_att["dsse_envelope"] = env2
+
+        def _raising_verifier(_p: bytes, _s: list) -> bool:
+            raise RuntimeError("KMS timeout")
+
+        ver_exc = verify_in_toto_cbom_attestation(
+            good_sig_att, now_utc=t0, require_signature=True, signature_verifier=_raising_verifier
+        )
+        self.assertFalse(ver_exc["verified"])
+        self.assertFalse(ver_exc["signature_verified"])
+        self.assertTrue(any("signature_verifier raised error" in e for e in ver_exc["errors"]), ver_exc["errors"])
+        self.assertFalse(any("base64" in e.lower() for e in ver_exc["errors"]), ver_exc["errors"])
 
 
 class TestSkillSelftests(unittest.TestCase):
