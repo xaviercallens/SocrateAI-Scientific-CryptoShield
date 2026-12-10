@@ -6523,6 +6523,138 @@ EIP4844_KZG_DA_PQC_TRANSITION_POLICY_JSON = """{
 """
 
 # ---------------------------------------------------------------------------
+# Plan B Round 4 — Wave B3.4: HashiCorp Consul Connect mTLS P-384,
+# Cloudflare Tunnel (cloudflared) ZTNA, CNCF Calico WireGuard & Nebula Mesh
+# ---------------------------------------------------------------------------
+
+CONSUL_CONNECT_MTLS_P384_HCL = """# Plan B [P1.4 / Wave B3.4] — HashiCorp Consul Connect Service Mesh TLS 1.3 + P-384 mTLS
+# Epistemic basis: OFFICIAL_POLICY (NSA PP-26-4956 Action 2 TLS 1.3, Action 3 P-384 CA, Zero-Trust mTLS).
+# Enforces TLSv1_3 minimum, strict incoming/outgoing/hostname verification, gossip encryption, and EC P-384 CA.
+
+datacenter = "prod-dc1"
+data_dir   = "/opt/consul/data"
+
+encrypt_verify_incoming = true
+encrypt_verify_outgoing = true
+
+tls {
+  defaults {
+    ca_file         = "/etc/consul.d/pki/consul-ca-p384.pem"
+    cert_file       = "/etc/consul.d/pki/server-p384.pem"
+    key_file        = "/etc/consul.d/pki/server-p384.key"
+    tls_min_version = "TLSv1_3"
+    verify_incoming = true
+    verify_outgoing = true
+  }
+  internal_rpc {
+    verify_server_hostname = true
+  }
+}
+
+connect {
+  enabled     = true
+  ca_provider = "consul"
+  ca_config {
+    private_key_type      = "ec"
+    private_key_bits      = 384
+    leaf_cert_ttl         = "72h"
+    intermediate_cert_ttl = "8760h"
+  }
+}
+"""
+
+CLOUDFLARED_TUNNEL_TLS13_ZTNA_YAML = """# Plan B [P1.4 / Wave B3.4] — Cloudflare Zero Trust Tunnel (cloudflared) Hardened TLS 1.3 Origin Policy
+# Epistemic basis: OFFICIAL_POLICY (NSA PP-26-4956 Action 2 TLS 1.3, Zero-Trust Origin Verification).
+# Enforces strict origin CA verification (`noTLSVerify: false`), HTTP/2 TLS 1.3 origin transport, and default-404 catch-all.
+tunnel: 11111111-2222-3333-4444-555555555555
+credentials-file: /etc/cloudflared/tunnel-credentials.json
+protocol: http2
+originRequest:
+  noTLSVerify: false
+  http2Origin: true
+  originServerName: api.example.internal
+  caPool: /etc/cloudflared/origin-ca-p384.pem
+ingress:
+  - hostname: api.example.internal
+    service: https://10.0.2.10:8443
+    originRequest:
+      noTLSVerify: false
+      originServerName: api.example.internal
+  - service: http_status:404
+"""
+
+CALICO_WIREGUARD_ENCRYPTION_POLICY_YAML = """# Plan B [P1.4 / Wave B3.4] — CNCF Calico Cluster-Wide WireGuard CNI Encryption & Default-Deny Policy
+# Epistemic basis: OFFICIAL_POLICY (NSA PP-26-4956, CIS Kubernetes Benchmark, Zero-Trust Pod-to-Pod Encryption).
+# Enforces cluster-wide WireGuard node-to-node encryption (IPv4 + IPv6) and default-drop endpoint-to-host posture.
+apiVersion: projectcalico.org/v3
+kind: FelixConfiguration
+metadata:
+  name: default
+spec:
+  wireguardEnabled: true
+  wireguardEnabledV6: true
+  defaultEndpointToHostAction: Drop
+  bpfEnabled: true
+---
+apiVersion: projectcalico.org/v3
+kind: GlobalNetworkPolicy
+metadata:
+  name: cryptoshield-default-deny-pod-traffic
+spec:
+  selector: projectcalico.org/namespace != "kube-system"
+  types:
+    - Ingress
+    - Egress
+"""
+
+NEBULA_MESH_P384_OVERLAY_YAML = """# Plan B [P1.4 / Wave B3.4] — Nebula Zero-Trust Overlay Mesh (AES-256-GCM + Strict Revocation & Default-Drop Firewall)
+# Epistemic basis: OFFICIAL_POLICY (NSA PP-26-4956, CNSA 2.0 AES-256-GCM AEAD, Zero-Trust Mesh).
+# Cryptographic boundary note (RT-B34-M3): Upstream Nebula protobuf certs support Curve25519 / NIST 256-bit curves only
+# (NOT P-384). Pair this AES-256-GCM overlay with an RFC 8784 PPK / Rosenpass / PQC underlay for HNDL defense, and enforce
+# immediate disconnect on expired/revoked certs (`disconnect_invalid: true`) plus strict default-drop firewall rules.
+pki:
+  ca: /etc/nebula/ca.crt
+  cert: /etc/nebula/host.crt
+  key: /etc/nebula/host.key
+  disconnect_invalid: true
+
+cipher: aes
+
+lighthouse:
+  am_lighthouse: false
+  interval: 60
+  hosts:
+    - "10.100.0.1"
+
+listen:
+  host: 0.0.0.0
+  port: 4242
+
+punchy:
+  punch: true
+  respond: true
+
+tun:
+  disabled: false
+  dev: nebula1
+  mtu: 1300
+
+firewall:
+  outbound_action: drop
+  inbound_action: drop
+  outbound:
+    - port: 443
+      proto: tcp
+      groups:
+        - prod-api
+  inbound:
+    - port: 8443
+      proto: tcp
+      groups:
+        - prod-gateway
+"""
+
+# ---------------------------------------------------------------------------
 # Industry Patch Kit Generator (`patches/industry_plan_b/`)
 # ---------------------------------------------------------------------------
 
@@ -6586,6 +6718,10 @@ def generate_industry_plan_b_kit(out_dir: Path) -> Dict[str, Any]:
         "b3_vpn_ipsec/azure_vpn_gateway_ikev2_p384.tf": AZURE_VPN_GATEWAY_IKEV2_P384_TF,
         "b3_vpn_ipsec/linkerd_mtls_p384_policy.yaml": LINKERD_MTLS_P384_POLICY_YAML,
         "b3_vpn_ipsec/tailscale_headscale_ztna_acl.json": TAILSCALE_HEADSCALE_ZTNA_ACL_JSON,
+        "b3_vpn_ipsec/consul_connect_mtls_p384.hcl": CONSUL_CONNECT_MTLS_P384_HCL,
+        "b3_vpn_ipsec/cloudflared_tunnel_tls13_ztna.yaml": CLOUDFLARED_TUNNEL_TLS13_ZTNA_YAML,
+        "b3_vpn_ipsec/calico_wireguard_encryption_policy.yaml": CALICO_WIREGUARD_ENCRYPTION_POLICY_YAML,
+        "b3_vpn_ipsec/nebula_mesh_p384_overlay.yaml": NEBULA_MESH_P384_OVERLAY_YAML,
         "b4_ssh_jwt_supplychain/jwt_es384_hs384_guard.py": JWT_ES384_HS384_GUARD_PY,
         "b4_ssh_jwt_supplychain/jwt_es384_hs384_guard.mjs": JWT_ES384_HS384_GUARD_MJS,
         "b4_ssh_jwt_supplychain/step_ssh_p384_ca.sh": STEP_SSH_P384_CA_SH,
@@ -6633,7 +6769,7 @@ def generate_industry_plan_b_kit(out_dir: Path) -> Dict[str, Any]:
         written.append(rel)
 
     manifest = {
-        "kit_version": "2.22.0-planb-wave-b2-zk-rollup-kzg-fiat-shamir",
+        "kit_version": "2.23.0-planb-wave-b3-ztna-consul-calico-nebula",
         "scope": "Plan B General Industry Quick-Win Non-PQC & Hybrid Protection Suite (Workstreams B1-B6)",
         "epistemic_basis": "OFFICIAL_POLICY (Chrome 164 Mar 15 2027, NSA PP-26-4956, NIST IR 8547, RFC 8784, RFC 8725, RFC 10024, EIP-2537, BIP-360 P2MR)",
         "workstreams": {
@@ -6695,6 +6831,10 @@ def generate_industry_plan_b_kit(out_dir: Path) -> Dict[str, Any]:
                 "Azure VPN Gateway Terraform IKEv2 + Custom ECP384 + GCMAES256 IPsec Policy",
                 "CNCF Linkerd 2.16+ Strict mTLS (P-384 CA) & Default-Deny AuthorizationPolicy",
                 "Tailscale / Headscale Zero-Trust WireGuard ACL & SSH Check-Mode Policy JSON",
+                "HashiCorp Consul Connect Service Mesh TLS 1.3 + P-384 mTLS HCL Config",
+                "Cloudflare Zero Trust Tunnel (cloudflared) Strict Origin TLS 1.3 YAML",
+                "CNCF Calico Cluster-Wide WireGuard CNI Encryption & Default-Deny Policy YAML",
+                "Nebula Zero-Trust Overlay Mesh (AES-256-GCM + Revocation Disconnect + Drop Firewall) YAML",
             ],
             "B4_P1_SSH_JWT_SupplyChain": [
                 "Python HS384/HS512/ES384 Guard (RFC 8725 §3.11 header-injection reject)",
@@ -7045,6 +7185,7 @@ _RULE_TO_WORKSTREAM: Dict[str, Tuple[str, str, str]] = {
     "mesh-mtls-permissive-or-weak": ("B3", "P1", "Enforce Istio PeerAuthentication STRICT mTLS (TLS 1.3 + X25519MLKEM768) and Cilium strict encryption (`istio_cilium_mesh_mtls_p384.yaml`)"),
     "cloud-vpn-weak-ike": ("B3", "P1", "Pin Cloud Site-to-Site/HA VPN (AWS/GCP/Azure) strictly to IKEv2, DH Group 20/21 (ECP384/521) & AES256-GCM-16 with sensitive secrets (`aws_site_to_site_vpn_ikev2_p384.tf`, `gcp_ha_vpn_ikev2_p384.tf`, `azure_vpn_gateway_ikev2_p384.tf`)"),
     "ztna-or-linkerd-policy-weak": ("B3", "P1", "Enforce Linkerd default-deny P-384 mTLS (`linkerd_mtls_p384_policy.yaml`) and Tailscale/Headscale least-privilege ACLs, SSH check mode & key expiry (`tailscale_headscale_ztna_acl.json`)"),
+    "ztna-mesh-cni-encryption-weak": ("B3", "P0", "Enforce Consul Connect TLSv1_3 P-384 mTLS (`consul_connect_mtls_p384.hcl`), cloudflared strict origin TLS (`cloudflared_tunnel_tls13_ztna.yaml`), Calico WireGuard CNI (`calico_wireguard_encryption_policy.yaml`), and Nebula disconnect_invalid + default-drop firewall (`nebula_mesh_p384_overlay.yaml`)"),
     # B4 [P1] SSH / JWT / Hash / Keys / Supply Chain
     "jwt-unsafe-alg-policy": ("B4", "P0", "Fail-closed reject `alg: none` & unverified JWTs; enforce ES384/PS384 or internal HS384/HS512 via jwt_es384_hs384_guard"),
     "jwt-legacy-256-alg": ("B4", "P1", "Upgrade legacy RS256/HS256/PS256 JWTs to ES384/PS384 (RSA>=3072) or internal HS384 (>=48B) / HS512 (>=64B) with TTL <= 900s"),
@@ -7270,6 +7411,12 @@ def _rewrite_config_line_safely(
     yaml_doc_certmgr_alg: str = "",
     yaml_doc_is_gateway_api: bool = False,
     yaml_doc_is_etcd: bool = False,
+    is_consul_hcl: bool = False,
+    is_consul_json: bool = False,
+    consul_ca_key_type: str = "",
+    yaml_doc_is_cloudflared: bool = False,
+    yaml_doc_is_calico: bool = False,
+    yaml_doc_is_nebula: bool = False,
 ) -> Tuple[str, List[str]]:
     """Apply conservative, directive-anchored Plan B rewrites preserving comments, CRLF, and unrelated flags."""
     if is_go_file or is_rust_file:
@@ -8486,6 +8633,115 @@ def _rewrite_config_line_safely(
                     flags=re.IGNORECASE,
                 )
                 notes.append("Disable etcd self-signed auto-tls / peer-auto-tls (Wave B1.4)")
+            # Rule 24 (Wave B3.4): Cloudflare Tunnel (cloudflared), CNCF Calico & Nebula Mesh safe dry-run rewrites
+            # RT-B34-H3 & RT-B34-H5: Always emit unquoted YAML booleans, handle whitespace-in-quotes, add wireguardEnabledV6, and guard notes!
+            elif (
+                yaml_doc_is_cloudflared
+                and not in_yaml_block_scalar
+                and len(ev_path) >= 1
+                and ev_path[-1] == "notlsverify"
+                and (
+                    ev_val_low in ("true", "yes", "on", "1")
+                    or (
+                        len(ev_val.strip()) >= 2
+                        and ev_val.strip()[0] in ("'", '"')
+                        and ev_val.strip()[-1] == ev_val.strip()[0]
+                        and ev_val_low in ("false", "no", "off", "0")
+                    )
+                )
+            ):
+                new_u = re.sub(
+                    r"(['\"]?\bnoTLSVerify['\"]?\s*:\s*)(?:['\"]\s*(?:true|yes|on|1|false|no|off|0)\s*['\"]|(?:true|yes|on|1))(?![A-Za-z0-9_-])",
+                    r"\g<1>false",
+                    updated,
+                    count=1,
+                    flags=re.IGNORECASE,
+                )
+                if new_u != updated:
+                    updated = new_u
+                    notes.append("Disable cloudflared originRequest.noTLSVerify bypass with unquoted boolean false (Wave B3.4)")
+            elif (
+                yaml_doc_is_calico
+                and yaml_doc_kind == "felixconfiguration"
+                and not in_yaml_block_scalar
+                and ev_path in (("spec", "wireguardenabled"), ("spec", "wireguardenabledv6"))
+                and (
+                    ev_val_low in ("false", "no", "off", "0")
+                    or (
+                        len(ev_val.strip()) >= 2
+                        and ev_val.strip()[0] in ("'", '"')
+                        and ev_val.strip()[-1] == ev_val.strip()[0]
+                        and ev_val_low in ("true", "yes", "on", "1")
+                    )
+                )
+            ):
+                new_u = re.sub(
+                    r"(['\"]?\bwireguardEnabled(?:V6)?['\"]?\s*:\s*)(?:['\"]\s*(?:false|no|off|0|true|yes|on|1)\s*['\"]|(?:false|no|off|0))(?![A-Za-z0-9_-])",
+                    r"\g<1>true",
+                    updated,
+                    count=1,
+                    flags=re.IGNORECASE,
+                )
+                if new_u != updated:
+                    updated = new_u
+                    notes.append("Enable Calico FelixConfiguration wireguardEnabled/V6: true (Wave B3.4)")
+            elif (
+                yaml_doc_is_calico
+                and yaml_doc_kind == "felixconfiguration"
+                and not in_yaml_block_scalar
+                and ev_path == ("spec", "defaultendpointtohostaction")
+                and ev_val_low == "accept"
+            ):
+                new_u = re.sub(
+                    r"(['\"]?\bdefaultEndpointToHostAction['\"]?\s*:\s*)(?:(['\"])\s*Accept\s*\2|Accept)(?![A-Za-z0-9_-])",
+                    r"\g<1>Drop",
+                    updated,
+                    count=1,
+                    flags=re.IGNORECASE,
+                )
+                if new_u != updated:
+                    updated = new_u
+                    notes.append("Enforce Calico FelixConfiguration defaultEndpointToHostAction: Drop (Wave B3.4)")
+            elif (
+                yaml_doc_is_nebula
+                and not in_yaml_block_scalar
+                and ev_path == ("pki", "disconnect_invalid")
+                and (
+                    ev_val_low in ("false", "no", "off", "0")
+                    or (
+                        len(ev_val.strip()) >= 2
+                        and ev_val.strip()[0] in ("'", '"')
+                        and ev_val.strip()[-1] == ev_val.strip()[0]
+                        and ev_val_low in ("true", "yes", "on", "1")
+                    )
+                )
+            ):
+                new_u = re.sub(
+                    r"(['\"]?\bdisconnect_invalid['\"]?\s*:\s*)(?:['\"]\s*(?:false|no|off|0|true|yes|on|1)\s*['\"]|(?:false|no|off|0))(?![A-Za-z0-9_-])",
+                    r"\g<1>true",
+                    updated,
+                    count=1,
+                    flags=re.IGNORECASE,
+                )
+                if new_u != updated:
+                    updated = new_u
+                    notes.append("Enable Nebula pki.disconnect_invalid: true (Wave B3.4)")
+            elif (
+                yaml_doc_is_nebula
+                and not in_yaml_block_scalar
+                and ev_path == ("firewall", "inbound_action")
+                and ev_val_low == "allow"
+            ):
+                new_u = re.sub(
+                    r"(['\"]?\binbound_action['\"]?\s*:\s*)(?:(['\"])\s*allow\s*\2|allow)(?![A-Za-z0-9_-])",
+                    r"\g<1>drop",
+                    updated,
+                    count=1,
+                    flags=re.IGNORECASE,
+                )
+                if new_u != updated:
+                    updated = new_u
+                    notes.append("Enforce Nebula firewall.inbound_action: drop (Wave B3.4)")
 
     # Rule 19 (Wave B4.3): SPIRE Server/Agent HCL P-384 CA key & bootstrap hardening
     if is_spire_conf:
@@ -8634,6 +8890,139 @@ def _rewrite_config_line_safely(
                 cf_body = re.sub(r'(\bvalue\s*=\s*)(?:"[^"]*"|false|0)', r'\g<1>"on"', cf_body, count=1, flags=re.IGNORECASE)
                 updated = f"{cf_lead}{cf_body}"
                 notes.append(f'Enable Cloudflare zone_setting {cloudflare_setting_id} = "on" (Wave B1.4)')
+
+    # Rule 24 (Wave B3.4): HashiCorp Consul Connect HCL & JSON TLS 1.3 + P-384 mTLS safe dry-run rewrites (RT-B34-C1 & RT-B34-H1)
+    if is_consul_hcl:
+        m_cs_lead = re.match(r"^(\s*(?:/\*.*?\*/\s*)+)(.*)$", updated)
+        cs_lead = m_cs_lead.group(1) if m_cs_lead else ""
+        cs_body = m_cs_lead.group(2) if m_cs_lead else updated
+        eff_ckt = consul_ca_key_type or "ec"
+        if re.match(r'^\s*tls_min_version\s*=\s*"(?:TLSv1_[012]|tls1[012])"\s*$', cs_body, re.IGNORECASE):
+            new_b = re.sub(r'(\btls_min_version\s*=\s*")(?:TLSv1_[012]|tls1[012])(")', r'\g<1>TLSv1_3\g<2>', cs_body, count=1, flags=re.IGNORECASE)
+            if new_b != cs_body:
+                updated = f"{cs_lead}{new_b}"
+                notes.append('Upgrade Consul Connect tls_min_version to "TLSv1_3" (Wave B3.4)')
+        elif re.match(
+            r'^\s*(?:verify_incoming|verify_incoming_rpc|verify_incoming_https|verify_outgoing|verify_server_hostname|encrypt_verify_incoming|encrypt_verify_outgoing)\s*=\s*(?:false|"false")\s*$',
+            cs_body,
+            re.IGNORECASE,
+        ):
+            new_b = re.sub(
+                r'(\b(?:verify_incoming|verify_incoming_rpc|verify_incoming_https|verify_outgoing|verify_server_hostname|encrypt_verify_incoming|encrypt_verify_outgoing)\s*=\s*)(?:"false"|false\b)',
+                r"\g<1>true",
+                cs_body,
+                count=1,
+                flags=re.IGNORECASE,
+            )
+            if new_b != cs_body:
+                updated = f"{cs_lead}{new_b}"
+                notes.append("Enforce Consul Connect mTLS/gossip verification = true (Wave B3.4)")
+        elif eff_ckt == "ec" and re.match(r"^\s*private_key_bits\s*=\s*(?:224|256)\s*$", cs_body, re.IGNORECASE):
+            new_b = re.sub(r"(\bprivate_key_bits\s*=\s*)(?:224|256)\b", r"\g<1>384", cs_body, count=1, flags=re.IGNORECASE)
+            if new_b != cs_body:
+                updated = f"{cs_lead}{new_b}"
+                notes.append("Upgrade Consul Connect EC CA private_key_bits to 384 (Wave B3.4)")
+        elif eff_ckt == "rsa" and re.match(r"^\s*private_key_bits\s*=\s*(?:1024|2048)\s*$", cs_body, re.IGNORECASE):
+            new_b = re.sub(r"(\bprivate_key_bits\s*=\s*)(?:1024|2048)\b", r"\g<1>3072", cs_body, count=1, flags=re.IGNORECASE)
+            if new_b != cs_body:
+                updated = f"{cs_lead}{new_b}"
+                notes.append("Upgrade Consul Connect RSA CA private_key_bits to 3072 interim floor (Wave B3.4)")
+
+    if is_consul_json:
+        # RT-B34-L2-M1: String-aware JSON token walker for Consul JSON (handles compact single-line JSON, mixed-case keys, & skips `node_meta`!)
+        eff_ckt_j = consul_ca_key_type or "ec"
+        _CJ_BOOL_KEYS_RW = frozenset({
+            "verify_incoming",
+            "verify_incoming_rpc",
+            "verify_incoming_https",
+            "verify_outgoing",
+            "verify_server_hostname",
+            "encrypt_verify_incoming",
+            "encrypt_verify_outgoing",
+        })
+        out_cj: List[str] = []
+        pos_c = 0
+        n_c = len(updated)
+        ch_tls = False
+        ch_bool = False
+        ch_bits = False
+        nm_depth = 0
+        pending_nm = False
+        while pos_c < n_c:
+            ch = updated[pos_c]
+            if ch == '"':
+                s_start = pos_c
+                pos_c += 1
+                while pos_c < n_c:
+                    if updated[pos_c] == "\\" and pos_c + 1 < n_c:
+                        pos_c += 2
+                        continue
+                    if updated[pos_c] == '"':
+                        pos_c += 1
+                        break
+                    pos_c += 1
+                str_tok = updated[s_start:pos_c]
+                key_raw = str_tok[1:-1] if len(str_tok) >= 2 and str_tok.endswith('"') else ""
+                key_low = key_raw.lower()
+                m_col = re.match(r"\s*:\s*", updated[pos_c:])
+                if m_col and nm_depth == 0:
+                    val_start = pos_c + m_col.end()
+                    if key_low == "node_meta":
+                        if val_start < n_c and updated[val_start] == "{":
+                            pending_nm = True
+                    elif key_low == "tls_min_version":
+                        m_tv = re.match(r'"(?:TLSv1_[012]|tls1[012])"(?=\s*(?:[,}\]]|$))', updated[val_start:], re.IGNORECASE)
+                        if m_tv:
+                            out_cj.append(str_tok + updated[pos_c:val_start] + '"TLSv1_3"')
+                            pos_c = val_start + m_tv.end()
+                            ch_tls = True
+                            continue
+                    elif key_low in _CJ_BOOL_KEYS_RW:
+                        m_bf = re.match(r'(?:"false"|false)(?=\s*(?:[,}\]]|$))', updated[val_start:], re.IGNORECASE)
+                        if m_bf:
+                            out_cj.append(str_tok + updated[pos_c:val_start] + "true")
+                            pos_c = val_start + m_bf.end()
+                            ch_bool = True
+                            continue
+                    elif key_low == "private_key_bits":
+                        if eff_ckt_j == "ec":
+                            m_kb = re.match(r"(?:224|256)(?=\s*(?:[,}\]]|$))", updated[val_start:])
+                            if m_kb:
+                                out_cj.append(str_tok + updated[pos_c:val_start] + "384")
+                                pos_c = val_start + m_kb.end()
+                                ch_bits = True
+                                continue
+                        elif eff_ckt_j == "rsa":
+                            m_kb = re.match(r"(?:1024|2048)(?=\s*(?:[,}\]]|$))", updated[val_start:])
+                            if m_kb:
+                                out_cj.append(str_tok + updated[pos_c:val_start] + "3072")
+                                pos_c = val_start + m_kb.end()
+                                ch_bits = True
+                                continue
+                out_cj.append(str_tok)
+            else:
+                if ch == "{":
+                    if pending_nm:
+                        nm_depth = 1
+                        pending_nm = False
+                    elif nm_depth > 0:
+                        nm_depth += 1
+                elif ch == "}" and nm_depth > 0:
+                    nm_depth -= 1
+                out_cj.append(ch)
+                pos_c += 1
+        if ch_tls or ch_bool or ch_bits:
+            updated = "".join(out_cj)
+            if ch_tls:
+                notes.append('Upgrade Consul JSON tls_min_version to "TLSv1_3" (Wave B3.4)')
+            if ch_bool:
+                notes.append("Enforce Consul JSON mTLS/gossip verification: true (Wave B3.4)")
+            if ch_bits:
+                notes.append(
+                    "Upgrade Consul JSON EC CA private_key_bits to 384 (Wave B3.4)"
+                    if eff_ckt_j == "ec"
+                    else "Upgrade Consul JSON RSA CA private_key_bits to 3072 interim floor (Wave B3.4)"
+                )
 
     # Rule 20, 21 & 23 (Wave B5.3 / B6.3 / B2.4): Custody, Governance & ZK Rollup/FRI/KZG Policy safe dry-run boolean guardrails
     # Strictly string-aware for JSON (never mutates JSON string values!) and line-anchored for YAML!
@@ -8796,6 +9185,7 @@ _RULE_TO_STANDARD_FALLBACK: Dict[str, str] = {
     "mesh-mtls-permissive-or-weak": "istio-mtls-permissive",
     "cloud-vpn-weak-ike": "aws-vpn-ikev1",
     "ztna-or-linkerd-policy-weak": "linkerd-unauthenticated-inbound",
+    "ztna-mesh-cni-encryption-weak": "consul-mtls-verify-disabled",
     "jwt-unsafe-alg-policy": "jwt-none",
     "jwt-legacy-256-alg": "rs256",
     "ssh-legacy-cipher-or-mac": "ssh-legacy-cipher-or-mac",
@@ -9012,8 +9402,18 @@ def generate_industry_remediation_plan(
                 )
             )
         )
-        # Keep `.json` scoped strictly to Wave B5.3 custody, Wave B6.3 governance & Wave B2.4 ZK DA policies!
-        if is_json_file and not (is_custody_policy_file or is_gov_b63_policy_file or is_zk_b24_policy_file):
+        is_consul_json_probe = (
+            is_json_file
+            and bool(
+                re.search(
+                    r'"(?:connect|ca_provider|ca_config|internal_rpc|encrypt_verify_incoming|encrypt_verify_outgoing|tls_min_version|verify_server_hostname|verify_incoming|verify_incoming_rpc|verify_incoming_https|verify_outgoing|tls)"\s*:',
+                    custody_probe_text,
+                    re.IGNORECASE,
+                )
+            )
+        )
+        # Keep `.json` scoped strictly to Wave B5.3 custody, Wave B6.3 governance, Wave B2.4 ZK DA & Wave B3.4 Consul JSON configs!
+        if is_json_file and not (is_custody_policy_file or is_gov_b63_policy_file or is_zk_b24_policy_file or is_consul_json_probe):
             continue
         is_swanctl = path.name.lower() == "swanctl.conf" or (
             bool(re.search(r"\bconnections\s*\{", full_orig, re.IGNORECASE))
@@ -9123,6 +9523,9 @@ def generate_industry_remediation_plan(
         yaml_doc_certmgr_alg_by_lineno: Dict[int, str] = {}
         yaml_doc_is_gateway_api_by_lineno: Dict[int, bool] = {}
         yaml_doc_is_etcd_by_lineno: Dict[int, bool] = {}
+        yaml_doc_is_cloudflared_by_lineno: Dict[int, bool] = {}
+        yaml_doc_is_calico_by_lineno: Dict[int, bool] = {}
+        yaml_doc_is_nebula_by_lineno: Dict[int, bool] = {}
         yaml_block_scalar_lines: set = set()
         if path.suffix.lower() in {".yml", ".yaml"}:
             active_for_yaml = [
@@ -9165,6 +9568,7 @@ def generate_industry_remediation_plan(
                 doc_is_certmgr = False
                 doc_certmgr_alg = ""
                 doc_is_gateway_api = False
+                doc_is_calico = False
                 doc_has_k8s_meta = False
                 for _el, ep, ev, _ei in doc_evs:
                     if ep == ("kind",):
@@ -9181,6 +9585,8 @@ def generate_industry_remediation_plan(
                             doc_is_certmgr = True
                         if "gateway.networking.k8s.io/" in api_l or "gateway.envoyproxy.io/" in api_l:
                             doc_is_gateway_api = True
+                        if "projectcalico.org/" in api_l:
+                            doc_is_calico = True
                     elif ep == ("spec", "privatekey", "algorithm"):
                         doc_certmgr_alg = ev.strip().strip("\"'").strip().lower()
                     if "verifyimages" in ep:
@@ -9207,6 +9613,34 @@ def generate_industry_remediation_plan(
                         )
                     )
                 )
+                has_cf_t_rw = bool(re.search(r"^\s*['\"]?tunnel['\"]?\s*:", doc_text_rw, re.IGNORECASE | re.MULTILINE))
+                has_cf_ing_rw = bool(re.search(r"^\s*['\"]?ingress['\"]?\s*:", doc_text_rw, re.IGNORECASE | re.MULTILINE))
+                has_cf_or_rw = bool(re.search(r"^\s*['\"]?originRequest['\"]?\s*:", doc_text_rw, re.IGNORECASE | re.MULTILINE))
+                has_cf_aux_rw = bool(
+                    re.search(
+                        r"^\s*(?:-\s+)?['\"]?(?:credentials-file|noTLSVerify|service|hostname|originServerName|caPool)['\"]?\s*:",
+                        doc_text_rw,
+                        re.IGNORECASE | re.MULTILINE,
+                    )
+                )
+                has_cf_ing_items_rw = any(
+                    ep in (("ingress", "service"), ("ingress", "notlsverify"))
+                    or (len(ep) >= 2 and ep[0] == "ingress" and ep[1] == "originrequest")
+                    for _, ep, _, _ in doc_evs
+                )
+                doc_is_cloudflared = (
+                    not doc_has_k8s_meta
+                    and (
+                        (has_cf_t_rw and (has_cf_ing_rw or has_cf_or_rw or has_cf_aux_rw))
+                        or (has_cf_or_rw and (has_cf_ing_rw or has_cf_aux_rw))
+                        or (has_cf_ing_rw and has_cf_ing_items_rw)
+                    )
+                )
+                doc_is_nebula = (
+                    not doc_has_k8s_meta
+                    and bool(re.search(r"^\s*['\"]?pki['\"]?\s*:", doc_text_rw, re.IGNORECASE | re.MULTILINE))
+                    and bool(re.search(r"^\s*['\"]?(?:lighthouse|punchy|tun|listen|firewall)['\"]?\s*:", doc_text_rw, re.IGNORECASE | re.MULTILINE))
+                )
                 for ev_lineno, ev_path, ev_val, ev_is_item in doc_evs:
                     yaml_events_by_lineno.setdefault(ev_lineno, []).append((ev_path, ev_val, ev_is_item))
                     yaml_doc_kind_by_lineno[ev_lineno] = doc_kind
@@ -9219,6 +9653,9 @@ def generate_industry_remediation_plan(
                     yaml_doc_certmgr_alg_by_lineno[ev_lineno] = doc_certmgr_alg
                     yaml_doc_is_gateway_api_by_lineno[ev_lineno] = doc_is_gateway_api
                     yaml_doc_is_etcd_by_lineno[ev_lineno] = doc_is_etcd
+                    yaml_doc_is_cloudflared_by_lineno[ev_lineno] = doc_is_cloudflared
+                    yaml_doc_is_calico_by_lineno[ev_lineno] = doc_is_calico
+                    yaml_doc_is_nebula_by_lineno[ev_lineno] = doc_is_nebula
                     if ev_is_item and ev_val.strip().strip("\"'").strip().lower() == "tlsv1.3":
                         yaml_paths_with_tls13.add(ev_path)
         is_ovpn_file = (
@@ -9242,10 +9679,14 @@ def generate_industry_remediation_plan(
         cf_setting_id_by_lineno: Dict[int, str] = {}
         is_spire_conf = False
         spire_skip_lines: set = set()
+        is_consul_hcl = False
+        is_consul_json = False
+        consul_ca_key_type = ""
         if path.suffix.lower() in {".conf", ".hcl"}:
-            # H4: Strip HCL /* ... */ comments, // comments, and <<EOF heredocs BEFORE checking SPIRE context or rewriting!
+            # H4: Strip HCL /* ... */ comments, // comments, and <<EOF heredocs BEFORE checking SPIRE/Consul context or rewriting!
             spire_parsed_rw = strip_hcl_comments_and_heredocs(orig_lines)
             spire_active_rw = "\n".join(c for _, c, sk in spire_parsed_rw if not sk and c)
+            is_tf_hcl_rw = bool(re.search(r'\b(?:resource|data|provider|module)\s+"', spire_active_rw))
             is_spire_conf = (
                 (
                     bool(re.search(r"\b(?:server|agent)\s*\{", spire_active_rw, re.IGNORECASE))
@@ -9261,10 +9702,86 @@ def generate_industry_remediation_plan(
                     and bool(re.search(r"\binsecure_bootstrap\s*=", spire_active_rw, re.IGNORECASE))
                 )
             )
-            if is_spire_conf:
+            # RT-B34-H1: Exclude Terraform/Terragrunt HCL and remove broken trailing `\b` after `{`/`=`!
+            is_consul_hcl = (
+                not is_spire_conf
+                and not is_tf_hcl_rw
+                and (
+                    bool(
+                        re.search(
+                            r"\b(?:connect\s*(?:=\s*)?\{|ca_provider\s*=|ca_config\s*(?:=\s*)?\{|internal_rpc\s*(?:=\s*)?\{|encrypt_verify_incoming\s*=|encrypt_verify_outgoing\s*=|tls_min_version\s*=)",
+                            spire_active_rw,
+                            re.IGNORECASE,
+                        )
+                    )
+                    or (
+                        bool(re.search(r"\btls\s*(?:=\s*)?\{", spire_active_rw, re.IGNORECASE))
+                        and bool(re.search(r"\b(?:verify_incoming|verify_outgoing|verify_server_hostname|tls_min_version|datacenter)\s*=", spire_active_rw, re.IGNORECASE))
+                    )
+                )
+            )
+            if is_consul_hcl:
+                m_ckt = re.search(r'\bprivate_key_type\s*=\s*"([^"]+)"', spire_active_rw, re.IGNORECASE)
+                consul_ca_key_type = m_ckt.group(1).strip().lower() if m_ckt else "ec"
+            if is_spire_conf or is_consul_hcl:
+                nm_hcl_depth = 0
                 for ln_sp, code_sp, skip_sp in spire_parsed_rw:
                     if skip_sp or not code_sp:
                         spire_skip_lines.add(ln_sp)
+                        continue
+                    # RT-B34-L2-M1: Never mutate Consul `node_meta` metadata blocks!
+                    if is_consul_hcl:
+                        if nm_hcl_depth > 0:
+                            spire_skip_lines.add(ln_sp)
+                            nm_hcl_depth += hcl_brace_delta(code_sp)
+                            if nm_hcl_depth < 0:
+                                nm_hcl_depth = 0
+                        elif re.search(r"\bnode_meta\s*(?:=\s*)?\{", code_sp, re.IGNORECASE):
+                            spire_skip_lines.add(ln_sp)
+                            nm_hcl_depth = max(0, hcl_brace_delta(code_sp))
+        elif path.suffix.lower() == ".json":
+            try:
+                _cj_rw_obj = json.loads("".join(orig_lines))
+            except json.JSONDecodeError:
+                _cj_rw_obj = None
+            if isinstance(_cj_rw_obj, dict):
+                _cjk = {str(k).lower(): v for k, v in _cj_rw_obj.items()}
+                _cjk_v_cnt = sum(
+                    1
+                    for k in ("verify_incoming", "verify_incoming_rpc", "verify_incoming_https", "verify_outgoing")
+                    if k in _cjk
+                )
+                _cjk_has_meta = any(
+                    k in _cjk
+                    for k in ("datacenter", "data_dir", "encrypt", "ca_file", "cert_file", "key_file", "server", "bootstrap_expect", "node_name")
+                )
+                is_consul_json = (
+                    any(k in _cjk for k in ("encrypt_verify_incoming", "encrypt_verify_outgoing", "tls_min_version", "verify_server_hostname"))
+                    or (_cjk_v_cnt >= 2)
+                    or (_cjk_v_cnt >= 1 and _cjk_has_meta)
+                    or (isinstance(_cjk.get("connect"), dict) and any(k in {str(x).lower() for x in _cjk["connect"]} for k in ("enabled", "ca_provider", "ca_config")))
+                    or (isinstance(_cjk.get("tls"), dict) and any(k in {str(x).lower() for x in _cjk["tls"]} for k in ("defaults", "internal_rpc", "https", "grpc")))
+                )
+                if is_consul_json:
+                    # RT-B34-L2-M1: Case-insensitive nested `connect.ca_config.private_key_type` lookup + multi-line `node_meta` skip!
+                    _conn_low = {str(k).lower(): v for k, v in _cjk["connect"].items()} if isinstance(_cjk.get("connect"), dict) else {}
+                    _cac_raw = _conn_low.get("ca_config")
+                    _cac_low = {str(k).lower(): v for k, v in _cac_raw.items()} if isinstance(_cac_raw, dict) else {}
+                    _pkt_v = _cac_low.get("private_key_type")
+                    consul_ca_key_type = _pkt_v.strip().lower() if isinstance(_pkt_v, str) and _pkt_v.strip() else "ec"
+                    nm_j_depth = 0
+                    for j_ln_idx, j_raw_ln in enumerate(orig_lines, start=1):
+                        if nm_j_depth > 0:
+                            spire_skip_lines.add(j_ln_idx)
+                            nm_j_depth += hcl_brace_delta(j_raw_ln)
+                            if nm_j_depth < 0:
+                                nm_j_depth = 0
+                        elif re.search(r'"node_meta"\s*:\s*\{', j_raw_ln, re.IGNORECASE) and not re.search(r'"(?:tls_min_version|verify_incoming|verify_outgoing|private_key_bits)"\s*:.*"node_meta"', j_raw_ln, re.IGNORECASE):
+                            # Only skip entire line if `node_meta` opens across multiple lines (single-line compact JSON handled by token walker!)
+                            d_nm = hcl_brace_delta(j_raw_ln)
+                            if d_nm > 0 and not re.match(r"^\s*\{.*\}\s*$", j_raw_ln):
+                                spire_skip_lines.add(j_ln_idx)
+                                nm_j_depth = d_nm
         if path.suffix.lower() in {".tf", ".hcl"}:
             hcl_parsed = strip_hcl_comments_and_heredocs(orig_lines)
             hcl_active_text = "\n".join(code_h for _ln_h, code_h, _skip_h in hcl_parsed if code_h)
@@ -9491,7 +10008,7 @@ def generate_industry_remediation_plan(
             if (is_cloud_vpn_tf or path.suffix.lower() in {".tf", ".hcl"}) and (idx + 1) in hcl_skip_lines:
                 new_lines.append(line)
                 continue
-            if is_spire_conf and (idx + 1) in spire_skip_lines:
+            if (is_spire_conf or is_consul_hcl or is_consul_json) and (idx + 1) in spire_skip_lines:
                 new_lines.append(line)
                 continue
             rewritten, line_notes = _rewrite_config_line_safely(
@@ -9545,6 +10062,12 @@ def generate_industry_remediation_plan(
                 yaml_doc_certmgr_alg=yaml_doc_certmgr_alg_by_lineno.get(idx + 1, ""),
                 yaml_doc_is_gateway_api=yaml_doc_is_gateway_api_by_lineno.get(idx + 1, False),
                 yaml_doc_is_etcd=yaml_doc_is_etcd_by_lineno.get(idx + 1, False),
+                is_consul_hcl=is_consul_hcl,
+                is_consul_json=is_consul_json,
+                consul_ca_key_type=consul_ca_key_type,
+                yaml_doc_is_cloudflared=yaml_doc_is_cloudflared_by_lineno.get(idx + 1, False),
+                yaml_doc_is_calico=yaml_doc_is_calico_by_lineno.get(idx + 1, False),
+                yaml_doc_is_nebula=yaml_doc_is_nebula_by_lineno.get(idx + 1, False),
             )
             new_lines.append(rewritten)
             for n in line_notes:

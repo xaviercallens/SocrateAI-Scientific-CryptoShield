@@ -292,6 +292,7 @@ def build_wave_report_html(
     planb63 = local_b.get("plan_b_wave_b6_3_attestation_admission_compliance")
     planb14 = local_b.get("plan_b_wave_b1_4_edge_certmgr_gateway_etcd")
     planb24 = local_b.get("plan_b_wave_b2_4_zk_rollup_kzg_fiat_shamir")
+    planb34 = local_b.get("plan_b_wave_b3_4_ztna_consul_calico_nebula")
     rust_t = local_b.get("rust_runux_crypto_fw_tests", {})
 
     b2_bench_row = ""
@@ -535,6 +536,17 @@ def build_wave_report_html(
             f"      <td>{_esc(planb24.get('p95_ms', 0))} ms</td>\n"
             f"      <td>{_esc(planb24.get('p99_ms', 0))} ms</td>\n"
             f"      <td>FRI={_esc(planb24.get('fri_effective_classical_bits', 0))}b, {_esc(planb24.get('vk_findings', 0))} VK + {_esc(planb24.get('policy_findings', 0))} policy findings / {_esc(planb24.get('dry_run_patch_diffs_count', 0))} diffs</td>\n"
+            "    </tr>\n"
+        )
+    if isinstance(planb34, dict):
+        b2_bench_row += (
+            "    <tr>\n"
+            "      <td><strong>Plan B B3.4 Consul Connect, cloudflared, Calico &amp; Nebula</strong></td>\n"
+            "      <td>Consul TLSv1_3 P-384 mTLS + cloudflared ZTNA + Calico WireGuard CNI + Nebula Mesh + Rule 24 diffs</td>\n"
+            f"      <td>{_esc(planb34.get('p50_ms', 0))} ms</td>\n"
+            f"      <td>{_esc(planb34.get('p95_ms', 0))} ms</td>\n"
+            f"      <td>{_esc(planb34.get('p99_ms', 0))} ms</td>\n"
+            f"      <td>{_esc(planb34.get('total_findings', 0))} findings, {_esc(planb34.get('dry_run_patch_diffs_count', 0))} dry-run diffs</td>\n"
             "    </tr>\n"
         )
 

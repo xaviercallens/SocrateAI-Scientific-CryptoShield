@@ -1,0 +1,629 @@
+{
+  "schema_version": "1.0.0",
+  "wave": "Plan-B-Wave-B3.4-ZTNA-Consul-Calico-Nebula",
+  "epistemic_tag": "VERIFIED_MATH / EMPIRICAL_BENCHMARK",
+  "generated_at_utc": "2026-12-10T15:36:39Z",
+  "host_env": {
+    "python": "3.11.2",
+    "platform": "Linux-6.6.147-09648-g97ef00d8a343-x86_64-with-glibc2.36",
+    "cpu_count": 12
+  },
+  "local_benchmarks": {
+    "standard_matcher": {
+      "catalog_profiles": 46,
+      "queries_executed": 230,
+      "match_rate_pct": 100.0,
+      "n": 230,
+      "p50_us": 65.394,
+      "p95_us": 261.118,
+      "p99_us": 385.688,
+      "mean_us": 99.202,
+      "ops_per_sec": 10080.5
+    },
+    "jepa_sec_micro_inference": {
+      "model_id": "jepa-sec-micro-v1",
+      "anomalies_flagged": 50,
+      "n": 100,
+      "p50_us": 46.383,
+      "p95_us": 60.523,
+      "p99_us": 91.224,
+      "mean_us": 46.662,
+      "ops_per_sec": 21430.8
+    },
+    "plan_b_wave_b1_dry_run_audit": {
+      "total_findings": 7,
+      "p0_findings": 7,
+      "dry_run_patch_diffs_count": 4,
+      "matched_standards": [
+        "AES-ECB-FORBIDDEN",
+        "RSA-1024-3DES-RC4-LEGACY",
+        "TLS-LEGACY-1.0-1.2",
+        "NIST-P256"
+      ],
+      "n": 10,
+      "min_ms": 6.711,
+      "p50_ms": 8.817,
+      "p95_ms": 34.956,
+      "p99_ms": 47.547,
+      "max_ms": 50.695,
+      "mean_ms": 13.806
+    },
+    "plan_b_wave_b2_bn254_zk_audit": {
+      "bn254_exposed": true,
+      "finding_count": 6,
+      "eip2537_stnfs_gain_bits": 25.0,
+      "eip2537_gas_delta_vs_bn254": 7938,
+      "n": 10,
+      "min_ms": 1.685,
+      "p50_ms": 2.162,
+      "p95_ms": 4.132,
+      "p99_ms": 4.878,
+      "max_ms": 5.065,
+      "mean_ms": 2.459
+    },
+    "plan_b_wave_b3_vpn_ipsec_audit": {
+      "total_findings": 7,
+      "dry_run_patch_diffs_count": 2,
+      "matched_standards": [
+        "LEGACY-DH-IKE-GROUPS-FORBIDDEN"
+      ],
+      "n": 10,
+      "min_ms": 4.742,
+      "p50_ms": 6.083,
+      "p95_ms": 11.766,
+      "p99_ms": 13.122,
+      "max_ms": 13.462,
+      "mean_ms": 7.107
+    },
+    "plan_b_wave_b4_ssh_jwt_supplychain_audit": {
+      "total_findings": 15,
+      "dry_run_patch_diffs_count": 1,
+      "matched_standards": [
+        "JWT-ALG-NONE",
+        "SSH-SHA1-DSA-FORBIDDEN",
+        "WEAK-HASH-SHA1-MD5",
+        "NIST-P256",
+        "SUPPLYCHAIN-UNPINNED-SIGNING",
+        "JWS-ES256-HS256-RS256",
+        "SSH-LEGACY-CIPHER-MAC",
+        "Curve25519-X25519"
+      ],
+      "n": 10,
+      "min_ms": 7.338,
+      "p50_ms": 11.587,
+      "p95_ms": 21.677,
+      "p99_ms": 22.464,
+      "max_ms": 22.661,
+      "mean_ms": 13.17
+    },
+    "plan_b_wave_b5_secp256k1_custody_audit": {
+      "custody_posture": "CRITICAL_IMMEDIATE_SWEEP",
+      "immediate_sweep_queue_count": 4,
+      "btc_bip360_p2mr_count": 1,
+      "eth_eip7702_delegated_eoa_count": 1,
+      "exposed_balance_usd": 4800000.0,
+      "n": 25,
+      "min_ms": 0.333,
+      "p50_ms": 0.349,
+      "p95_ms": 0.73,
+      "p99_ms": 1.554,
+      "max_ms": 1.799,
+      "mean_ms": 0.444
+    },
+    "rex004_data_tier_tls13_audit": {
+      "total_findings": 15,
+      "dry_run_patch_diffs_count": 3,
+      "matched_standards": [
+        "TLS-LEGACY-1.0-1.2",
+        "NIST-P256"
+      ],
+      "n": 10,
+      "min_ms": 10.542,
+      "p50_ms": 13.613,
+      "p95_ms": 22.458,
+      "p99_ms": 22.839,
+      "max_ms": 22.935,
+      "mean_ms": 15.842
+    },
+    "rex005_doctor_preflight": {
+      "overall_status": "WARN",
+      "ready_for_local_shield": true,
+      "total_checks": 9,
+      "required_fail_count": 0,
+      "n": 3,
+      "min_ms": 415.297,
+      "p50_ms": 456.82,
+      "p95_ms": 479.288,
+      "p99_ms": 481.286,
+      "max_ms": 481.785,
+      "mean_ms": 451.301
+    },
+    "rex006_oss_stacks_tls13_audit": {
+      "total_findings": 13,
+      "dry_run_patch_diffs_count": 4,
+      "matched_standards": [
+        "TLS-LEGACY-1.0-1.2"
+      ],
+      "n": 10,
+      "min_ms": 11.656,
+      "p50_ms": 20.269,
+      "p95_ms": 35.057,
+      "p99_ms": 39.224,
+      "max_ms": 40.266,
+      "mean_ms": 21.836
+    },
+    "plan_b_wave_b6_cbom_siem_governance": {
+      "clean_cbom_verdict": "PASS",
+      "legacy_cbom_verdict": "FAIL",
+      "cef_lines": 2,
+      "ocsf_records": 2,
+      "prometheus_bytes": 1568,
+      "n": 25,
+      "min_ms": 1.758,
+      "p50_ms": 2.404,
+      "p95_ms": 6.917,
+      "p99_ms": 9.559,
+      "max_ms": 10.364,
+      "mean_ms": 3.415
+    },
+    "plan_b_wave_b1_2_enterprise_runtimes_audit": {
+      "total_findings": 14,
+      "dry_run_patch_diffs_count": 5,
+      "matched_standards": [
+        "TLS-LEGACY-1.0-1.2"
+      ],
+      "n": 10,
+      "min_ms": 10.947,
+      "p50_ms": 18.073,
+      "p95_ms": 24.629,
+      "p99_ms": 26.285,
+      "max_ms": 26.699,
+      "mean_ms": 17.826
+    },
+    "plan_b_wave_b2_2_zk_ecosystem_audit": {
+      "bn254_exposed": true,
+      "finding_count": 7,
+      "files_scanned": 6,
+      "readiness": "EXPOSED_BN254_MIGRATION_REQUIRED",
+      "n": 15,
+      "min_ms": 1.375,
+      "p50_ms": 1.949,
+      "p95_ms": 2.943,
+      "p99_ms": 3.029,
+      "max_ms": 3.05,
+      "mean_ms": 2.111
+    },
+    "plan_b_wave_b3_2_vpn_mesh_audit": {
+      "total_findings": 16,
+      "dry_run_patch_diffs_count": 3,
+      "matched_standards": [
+        "LEGACY-DH-IKE-GROUPS-FORBIDDEN",
+        "NIST-P256",
+        "Curve25519-X25519"
+      ],
+      "n": 10,
+      "min_ms": 11.461,
+      "p50_ms": 16.228,
+      "p95_ms": 27.785,
+      "p99_ms": 27.832,
+      "max_ms": 27.844,
+      "mean_ms": 18.977
+    },
+    "plan_b_wave_b4_2_supplychain_ssh_audit": {
+      "total_findings": 15,
+      "dry_run_patch_diffs_count": 3,
+      "matched_standards": [
+        "SSH-SHA1-DSA-FORBIDDEN",
+        "SUPPLYCHAIN-UNPINNED-SIGNING",
+        "SSH-LEGACY-CIPHER-MAC"
+      ],
+      "n": 10,
+      "min_ms": 10.016,
+      "p50_ms": 15.223,
+      "p95_ms": 29.142,
+      "p99_ms": 33.322,
+      "max_ms": 34.367,
+      "mean_ms": 17.701
+    },
+    "plan_b_wave_b5_2_custody_descriptors_aa_audit": {
+      "descriptors_audited": 4,
+      "descriptor_findings": 3,
+      "descriptor_posture": "CRITICAL_DESCRIPTOR_EXPOSURE",
+      "config_findings": 8,
+      "matched_standards": [
+        "secp256k1"
+      ],
+      "n": 15,
+      "min_ms": 5.472,
+      "p50_ms": 8.583,
+      "p95_ms": 14.959,
+      "p99_ms": 16.222,
+      "max_ms": 16.537,
+      "mean_ms": 9.504
+    },
+    "plan_b_wave_b6_2_cbom_diff_sarif_governance": {
+      "upgrade_diff_verdict": "PASS",
+      "regression_diff_verdict": "FAIL",
+      "regression_reasons": 5,
+      "sarif_results": 2,
+      "sarif_version": "2.1.0",
+      "governance_config_findings": 8,
+      "n": 15,
+      "min_ms": 10.653,
+      "p50_ms": 17.742,
+      "p95_ms": 25.039,
+      "p99_ms": 25.937,
+      "max_ms": 26.161,
+      "mean_ms": 17.705
+    },
+    "plan_b_wave_b1_3_cloud_gateways_dotnet_audit": {
+      "total_findings": 12,
+      "dry_run_patch_diffs_count": 3,
+      "matched_standards": [
+        "TLS-LEGACY-1.0-1.2"
+      ],
+      "n": 15,
+      "min_ms": 8.602,
+      "p50_ms": 12.972,
+      "p95_ms": 22.25,
+      "p99_ms": 25.112,
+      "max_ms": 25.828,
+      "mean_ms": 14.223
+    },
+    "plan_b_wave_b2_3_zkvm_stark_audit": {
+      "total_findings": 17,
+      "dry_run_patch_diffs_count": 3,
+      "matched_standards": [
+        "ZKVM-DEV-MODE-OR-WEAK-FRI",
+        "BN254"
+      ],
+      "n": 15,
+      "min_ms": 9.656,
+      "p50_ms": 14.705,
+      "p95_ms": 25.003,
+      "p99_ms": 25.819,
+      "max_ms": 26.023,
+      "mean_ms": 15.915
+    },
+    "plan_b_wave_b3_3_multi_cloud_vpn_mesh_ztna_audit": {
+      "total_findings": 14,
+      "dry_run_patch_diffs_count": 3,
+      "matched_standards": [
+        "LEGACY-DH-IKE-GROUPS-FORBIDDEN",
+        "Curve25519-X25519"
+      ],
+      "n": 15,
+      "min_ms": 11.259,
+      "p50_ms": 17.742,
+      "p95_ms": 27.632,
+      "p99_ms": 30.954,
+      "max_ms": 31.784,
+      "mean_ms": 18.821
+    },
+    "plan_b_wave_b4_3_ci_oidc_supplychain_audit": {
+      "total_findings": 17,
+      "dry_run_patch_diffs_count": 4,
+      "matched_standards": [
+        "NIST-P256",
+        "SUPPLYCHAIN-UNPINNED-SIGNING",
+        "JWS-ES256-HS256-RS256"
+      ],
+      "n": 15,
+      "min_ms": 19.536,
+      "p50_ms": 33.639,
+      "p95_ms": 37.0,
+      "p99_ms": 39.701,
+      "max_ms": 40.377,
+      "mean_ms": 30.002
+    },
+    "plan_b_wave_b5_3_psbt_hsm_mpc_custody_audit": {
+      "psbt_verdict": "REJECT_CRITICAL_CUSTODY_RISK",
+      "psbt_findings": 6,
+      "policy_findings": 16,
+      "dry_run_patch_diffs_count": 3,
+      "n": 15,
+      "min_ms": 13.343,
+      "p50_ms": 26.774,
+      "p95_ms": 33.868,
+      "p99_ms": 36.619,
+      "max_ms": 37.306,
+      "mean_ms": 22.433
+    },
+    "plan_b_wave_b6_3_attestation_admission_compliance": {
+      "attestation_verified": true,
+      "compliance_frameworks_passed": 5,
+      "compliance_frameworks_total": 5,
+      "policy_findings": 9,
+      "dry_run_patch_diffs_count": 3,
+      "n": 15,
+      "min_ms": 14.224,
+      "p50_ms": 22.47,
+      "p95_ms": 29.225,
+      "p99_ms": 29.907,
+      "max_ms": 30.077,
+      "mean_ms": 21.539
+    },
+    "plan_b_wave_b1_4_edge_certmgr_gateway_etcd": {
+      "total_findings": 13,
+      "dry_run_patch_diffs_count": 4,
+      "matched_standards": [
+        "TLS-LEGACY-1.0-1.2",
+        "NIST-P256"
+      ],
+      "n": 15,
+      "min_ms": 18.191,
+      "p50_ms": 29.94,
+      "p95_ms": 36.978,
+      "p99_ms": 38.18,
+      "max_ms": 38.481,
+      "mean_ms": 28.86
+    },
+    "plan_b_wave_b2_4_zk_rollup_kzg_fiat_shamir": {
+      "fri_verdict": "PASS",
+      "fri_effective_classical_bits": 124.0,
+      "vk_verdict": "REJECT_CRITICAL_ZK_RISK",
+      "vk_findings": 4,
+      "policy_findings": 25,
+      "dry_run_patch_diffs_count": 4,
+      "n": 15,
+      "min_ms": 39.599,
+      "p50_ms": 60.244,
+      "p95_ms": 99.936,
+      "p99_ms": 106.768,
+      "max_ms": 108.476,
+      "mean_ms": 63.357
+    },
+    "plan_b_wave_b3_4_ztna_consul_calico_nebula": {
+      "total_findings": 15,
+      "dry_run_patch_diffs_count": 4,
+      "matched_standards": [
+        "LEGACY-DH-IKE-GROUPS-FORBIDDEN"
+      ],
+      "n": 15,
+      "min_ms": 15.703,
+      "p50_ms": 26.192,
+      "p95_ms": 33.718,
+      "p99_ms": 34.523,
+      "max_ms": 34.724,
+      "mean_ms": 24.842
+    },
+    "rust_runux_crypto_fw_tests": {
+      "passed": true,
+      "tests_passed_total": 10,
+      "tests_failed_total": 0,
+      "elapsed_ms": 295.64
+    }
+  },
+  "spot_vm_benchmarks": {
+    "target_vm": "runux-crypto-fw-vm",
+    "zone": "us-central1-a",
+    "target_endpoint": "34.61.247.96 (TLS:8443, IKEv2:8500, Health:8080)",
+    "attack_suite": {
+      "total": 19,
+      "passed": 19,
+      "all_passed": true,
+      "scenarios": [
+        {
+          "name": "healthz_200",
+          "category": "integration",
+          "passed": true,
+          "detail": "HTTP 200 {\"status\":\"ok\",\"service\":\"runux-crypto-fw\"}"
+        },
+        {
+          "name": "metrics_baseline",
+          "category": "integration",
+          "passed": true,
+          "detail": "HTTP 200 {\"tls_allowed\":0,\"tls_dropped\":0,\"ike_allowed\":0,\"ike_dropped\":0,\"active_conns\":0,\"ike_inflight\":0,\"require_hybrid_pqc\":false,\"strict_client_groups\":false,\"ppk_mandatory\":true}"
+        },
+        {
+          "name": "health_unknown_route_and_bad_http_ver_404",
+          "category": "attack",
+          "passed": true,
+          "detail": "GET /secret -> HTTP 404, JUNK_NO_HTTP -> 404=True"
+        },
+        {
+          "name": "health_concurrent_no_hol_stall",
+          "category": "attack",
+          "passed": true,
+          "detail": "Concurrent /healthz while idle socket open: HTTP 200 in 0.378s"
+        },
+        {
+          "name": "tls13_p256_downgrade_blocked",
+          "category": "attack",
+          "passed": true,
+          "detail": "Real OpenSSL s_client -groups P-256 dropped before backend"
+        },
+        {
+          "name": "tls13_x25519_downgrade_blocked",
+          "category": "attack",
+          "passed": true,
+          "detail": "Real OpenSSL s_client -groups X25519 dropped before backend"
+        },
+        {
+          "name": "tls13_p384_direct_allowed",
+          "category": "integration",
+          "passed": true,
+          "detail": "Real OpenSSL P-384 TLS 1.3 completed end-to-end"
+        },
+        {
+          "name": "tls13_hrr_dummy_ccs_allowed",
+          "category": "integration",
+          "passed": true,
+          "detail": "Real OpenSSL P-521:P-384 HRR + dummy CCS completed end-to-end"
+        },
+        {
+          "name": "tls_duplicate_ext_smuggling_dropped",
+          "category": "attack",
+          "passed": true,
+          "detail": "Received 0B (expected 0B EOF)"
+        },
+        {
+          "name": "tls_grease_ssl3_smuggling_dropped",
+          "category": "attack",
+          "passed": true,
+          "detail": "Received 0B (expected 0B EOF)"
+        },
+        {
+          "name": "tls13_cipher_confusion_dropped",
+          "category": "attack",
+          "passed": true,
+          "detail": "Received 0B (expected 0B EOF)"
+        },
+        {
+          "name": "tls_direction_confusion_serverhello_as_client_dropped",
+          "category": "attack",
+          "passed": true,
+          "detail": "Received 0B (expected 0B EOF)"
+        },
+        {
+          "name": "tls_pipelined_multirecord_smuggling_dropped",
+          "category": "attack",
+          "passed": true,
+          "detail": "Received 0B (expected 0B EOF)"
+        },
+        {
+          "name": "tls_slowloris_cumulative_deadline_enforced",
+          "category": "attack",
+          "passed": true,
+          "detail": "Closed=True in 6.03s (expected <= ~5-8s)"
+        },
+        {
+          "name": "ikev2_group22_and_group25_dropped",
+          "category": "attack",
+          "passed": true,
+          "detail": "g22_dropped=True, g25_dropped=True"
+        },
+        {
+          "name": "ikev2_missing_and_malformed_use_ppk_dropped",
+          "category": "attack",
+          "passed": true,
+          "detail": "missing_dropped=True, malformed_dropped=True"
+        },
+        {
+          "name": "ikev2_cleartext_presk_auth_dropped",
+          "category": "attack",
+          "passed": true,
+          "detail": "pre_sk_dropped=True"
+        },
+        {
+          "name": "ikev2_compliant_and_10x_concurrent_burst_allowed",
+          "category": "integration",
+          "passed": true,
+          "detail": "10/10 concurrent compliant UDP relays echoed"
+        },
+        {
+          "name": "metrics_delta_and_zero_leak_verified",
+          "category": "integration",
+          "passed": true,
+          "detail": "deltas: tls_allow=+2, tls_drop=+8, ike_allow=+10, ike_drop=+5, active_conns=0, ike_inflight=0"
+        }
+      ]
+    },
+    "latency_benchmarks_wan": {
+      "samples_per_profile": 10,
+      "tls13_p384_allow": {
+        "allow_rate_pct": 100.0,
+        "n": 10,
+        "min_ms": 624.67,
+        "p50_ms": 831.344,
+        "p95_ms": 979.176,
+        "p99_ms": 1030.892,
+        "max_ms": 1043.821,
+        "mean_ms": 816.89
+      },
+      "tls13_hrr_dummy_ccs_allow": {
+        "allow_rate_pct": 100.0,
+        "n": 10,
+        "min_ms": 783.029,
+        "p50_ms": 1005.267,
+        "p95_ms": 1370.795,
+        "p99_ms": 1435.114,
+        "max_ms": 1451.194,
+        "mean_ms": 1037.145
+      },
+      "tls13_p256_drop": {
+        "block_rate_pct": 100.0,
+        "n": 10,
+        "min_ms": 320.747,
+        "p50_ms": 478.934,
+        "p95_ms": 617.215,
+        "p99_ms": 617.359,
+        "max_ms": 617.396,
+        "mean_ms": 478.147
+      },
+      "tls13_x25519_drop": {
+        "block_rate_pct": 100.0,
+        "n": 10,
+        "min_ms": 372.199,
+        "p50_ms": 447.681,
+        "p95_ms": 690.401,
+        "p99_ms": 692.058,
+        "max_ms": 692.472,
+        "mean_ms": 492.004
+      },
+      "ikev2_ecp384_ppk_allow": {
+        "allow_rate_pct": 100.0,
+        "n": 10,
+        "min_ms": 120.173,
+        "p50_ms": 127.363,
+        "p95_ms": 199.172,
+        "p99_ms": 211.51,
+        "max_ms": 214.595,
+        "mean_ms": 142.5
+      },
+      "ikev2_group22_drop": {
+        "block_rate_pct": 100.0,
+        "packets_sent": 10,
+        "packets_dropped": 10
+      }
+    },
+    "concurrent_attack_burst": {
+      "burst_size": 16,
+      "all_hostile_blocked": true,
+      "post_burst_legitimate_p384_ok": true,
+      "burst_elapsed_ms": 561.36,
+      "effective_probes_per_sec": 28.5
+    },
+    "metrics_before": {
+      "tls_allowed": 0,
+      "tls_dropped": 0,
+      "ike_allowed": 0,
+      "ike_dropped": 0,
+      "active_conns": 0,
+      "ike_inflight": 0,
+      "require_hybrid_pqc": false,
+      "strict_client_groups": false,
+      "ppk_mandatory": true
+    },
+    "metrics_after": {
+      "tls_allowed": 23,
+      "tls_dropped": 39,
+      "ike_allowed": 20,
+      "ike_dropped": 20,
+      "active_conns": 0,
+      "ike_inflight": 0,
+      "require_hybrid_pqc": false,
+      "strict_client_groups": false,
+      "ppk_mandatory": true
+    },
+    "metrics_delta": {
+      "tls_allowed": 23,
+      "tls_dropped": 39,
+      "ike_allowed": 20,
+      "ike_dropped": 20,
+      "active_conns_end": 0
+    },
+    "vm_runtime_stats": {
+      "collected": true,
+      "pid": "398",
+      "rss_kb": "1288",
+      "mem_mb": "969",
+      "cpu": "AMD EPYC 7B12",
+      "sec": "\u2192 Overall exposure level for runux-crypto-fw.service: 1.2 OK :-)",
+      "up": "up 1 minute",
+      "rss_mb": 1.26
+    }
+  },
+  "total_benchmark_wall_sec": 70.05,
+  "integrity_sha256": "21b49374b19f6c30bc8abc6096382b1203a131d0c5ee3e8821f555f8298284a3"
+}

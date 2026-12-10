@@ -1,0 +1,45 @@
+# Plan B [P1.4 / Wave B3.4] — Nebula Zero-Trust Overlay Mesh (AES-256-GCM + Strict Revocation & Default-Drop Firewall)
+# Epistemic basis: OFFICIAL_POLICY (NSA PP-26-4956, CNSA 2.0 AES-256-GCM AEAD, Zero-Trust Mesh).
+# Cryptographic boundary note (RT-B34-M3): Upstream Nebula protobuf certs support Curve25519 / NIST 256-bit curves only
+# (NOT P-384). Pair this AES-256-GCM overlay with an RFC 8784 PPK / Rosenpass / PQC underlay for HNDL defense, and enforce
+# immediate disconnect on expired/revoked certs (`disconnect_invalid: true`) plus strict default-drop firewall rules.
+pki:
+  ca: /etc/nebula/ca.crt
+  cert: /etc/nebula/host.crt
+  key: /etc/nebula/host.key
+  disconnect_invalid: true
+
+cipher: aes
+
+lighthouse:
+  am_lighthouse: false
+  interval: 60
+  hosts:
+    - "10.100.0.1"
+
+listen:
+  host: 0.0.0.0
+  port: 4242
+
+punchy:
+  punch: true
+  respond: true
+
+tun:
+  disabled: false
+  dev: nebula1
+  mtu: 1300
+
+firewall:
+  outbound_action: drop
+  inbound_action: drop
+  outbound:
+    - port: 443
+      proto: tcp
+      groups:
+        - prod-api
+  inbound:
+    - port: 8443
+      proto: tcp
+      groups:
+        - prod-gateway
