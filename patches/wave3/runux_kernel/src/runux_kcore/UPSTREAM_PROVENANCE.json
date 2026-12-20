@@ -1,0 +1,37 @@
+{
+  "schema": "socrateai.runux_kcore_provenance/v1",
+  "epistemic_tier": "VERIFIED_CODE",
+  "upstream_repo": "https://github.com/xaviercallens/runux",
+  "upstream_commit": "7e60f35",
+  "upstream_path": "crates/kcore/src",
+  "upstream_license": "MIT",
+  "companion_kernel_repo": "https://github.com/xaviercallens/rust-linux-mini-kernel",
+  "companion_kernel_commit": "2813b68",
+  "notes": [
+    "Only pure-core, zero-alloc, zero-unsafe, MIT-licensed kcore modules are vendored verbatim (bit-for-bit unmodified).",
+    "crates/kcore/src/funnel.rs is intentionally excluded from the #![no_std] firewall crate because it requires alloc::vec::Vec; it remains a candidate for future large static allowlist caches.",
+    "udp.rs uses index loops written for Charon/Aeneas Lean 4 translation in upstream xaviercallens/runux."
+  ],
+  "files": {
+    "bitmap.rs": {
+      "sha256": "9f1c840bd51e0fe886b21c83231feeccb547f95357e5e1fe6a90323dfdcc5740",
+      "lines": 152,
+      "purpose": "O(1) fixed-capacity bit/slot allocator with double-free and out-of-range rejection"
+    },
+    "logring.rs": {
+      "sha256": "2db8559a69923fab18580d0012f3f02b5c508976fcb0f650a1738ccf020f29f5",
+      "lines": 59,
+      "purpose": "Fixed-size zero-allocation byte ring buffer for bounded forensic telemetry retention"
+    },
+    "queue.rs": {
+      "sha256": "a130e38ca05c14a87170f5ee9983be38610cacb6c226b7fa2564f6014aa1671c",
+      "lines": 56,
+      "purpose": "Bounded FIFO message queue for non-blocking audit event backpressure"
+    },
+    "udp.rs": {
+      "sha256": "56821c8cfaa85fa918d6bbb49ced40f43039447d90184210df8e2e93aaf1fe96",
+      "lines": 168,
+      "purpose": "Zero-alloc Ethernet/ARP/IPv4/UDP parser and RFC 1071 header checksum verifier"
+    }
+  }
+}

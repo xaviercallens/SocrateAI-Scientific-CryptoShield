@@ -12,11 +12,13 @@ Format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/) and Sema
 ## [Unreleased]
 
 ### Added
+- **RunuX `kcore` Rust Kernel Integration (`patches/wave3/runux_kernel/src/runux_kcore/`, `src/socrate_crypto/runux_kcore_bundle.py`, `docs/RUNUX_KERNEL_INTEGRATION.md`):** Vendored verbatim pure-`core`, zero-`alloc`, zero-`unsafe`, MIT-licensed primitives from [`xaviercallens/runux`](https://github.com/xaviercallens/runux) (`7e60f35`: `bitmap.rs`, `logring.rs`, `queue.rs`, `udp.rs`) with SHA-256 provenance (`UPSTREAM_PROVENANCE.json`), `deny.toml` license gate, `BoundedSlotPool`/`EspSaSlotTable`, `TelemetryRing<16384>`, `AuditEventQueue<256>`, RFC 1071 checksum-verified Ethernet/IPv4/UDP IKEv2 & QUIC frame guards, additive `/metrics` fields, and `GET /runux-status`.
 - **Modular `socrate_crypto.rules` Package (Monolith Split Wave 1):** Extracted X.509 certificate & live TLS auditing (`rules/pki_x509.py`) and binary/ASN.1/PKCS#12/BIP-39 secret inspection (`rules/binary_secrets.py`) out of `tls_pki_auditor.py` (`-861` lines) with 100% backward-compatible re-exports and SHA-256 cache fingerprinting across the split modules.
 - **Weekly OSS Precision & Speed Benchmark (`precision_benchmark.py`, `scripts/oss_precision_benchmark.py`, `.github/workflows/oss-precision-benchmark.yml`):** Curated 25-repository OSS benchmark corpus + offline labeled ground-truth precision/recall gate (`>= 98%` precision, `0` FPs).
 
 ### Fixed
 - **JS/TS JSDoc Comment False Positives:** Enabled multiline `/* ... */` / `/** ... */` comment stripping on `.js`, `.jsx`, `.ts`, `.tsx`, `.mjs`, `.cjs` files before active code rules while keeping runtime string literals and fail-closed `sec-*` secret checks intact.
+- **`runux-crypto-fw` Hard `per_ip` Bound & Zero Release Warnings:** Enforced explicit `max_tracked_ips` upper bound inside `Metrics::try_acquire_ip` (sized from `--max-conns`) and gated test-only `Metrics::new()` under `#[cfg(test)]`.
 
 ---
 
