@@ -63,6 +63,10 @@ from .nist_seeds import summary_dict as nist_seeds_summary
 from .oci_cert_auditor import audit_oci_image_cert_store
 from .patch_kit import generate_patch_kit, generate_wave2_patch_kit
 from .release_dress_rehearsal import run_v1_dress_rehearsal
+from .pqc_keylength_sweep import (
+    render_keylength_sweep_markdown,
+    run_full_keylength_sweep,
+)
 from .pqc_quantum_resistance import (
     render_pqc_resistance_markdown,
     run_full_pqc_resistance_suite,
@@ -647,6 +651,16 @@ def main(argv: Optional[List[str]] = None) -> int:
     p_dp.add_argument("--drift", type=Path, required=True, help="Path to drift JSON produced by `quick-protect --drift-out`.")
     p_dp.add_argument("--existing", type=Path, default=None, help="Optional JSON array of currently open drift issues (number, title, body).")
     p_dp.add_argument("--out", type=Path, default=None, help="Optional output JSON plan path (refuses symlinks fail-closed).")
+
+    p_ks = sub.add_parser(
+        "keylength-sweep",
+        help="Step-by-step quantum decryption key-length resistance sweep starting from 2-bit keys (Grover, Shor QFT, Toy LWE LLL & FIPS 203 Core-SVP).",
+    )
+    p_ks.add_argument("--min-bits", type=int, default=2, help="Starting symmetric key bit-width (default: 2).")
+    p_ks.add_argument("--max-bits", type=int, default=12, help="Ending live-simulated symmetric key bit-width (default: 12, max: 14).")
+    p_ks.add_argument("--format", choices=["json", "md"], default="json", help="Output format: 'json' (default) or 'md'.")
+    p_ks.add_argument("--out", type=Path, default=None, help="Optional output file path (refuses symlinks fail-closed).")
+    p_ks.add_argument("--strict", action="store_true", help="Exit 1 if any sweep gate fails.")
 
     args = parser.parse_args(argv)
 
@@ -1474,6 +1488,30 @@ def main(argv: Optional[List[str]] = None) -> int:
         except (OSError, ValueError, UnicodeDecodeError, json.JSONDecodeError) as exc:
             print(
                 json.dumps({"tool": "SocrateAI-CryptoShield-Drift-Plan", "error": sanitize_doctor_text(str(exc))}, indent=2),
+                file=sys.stderr,
+            )
+            return 2
+
+    if args.command == "keylength-sweep":
+        try:
+            if args.out is not None:
+                reject_symlink_components(args.out)
+            rep = run_full_keylength_sweep(live_min_bits=args.min_bits, live_max_bits=args.max_bits)
+            out_text = (
+                render_keylength_sweep_markdown(rep)
+                if args.format == "md"
+                else (json.dumps(rep, indent=2, allow_nan=False) + "\n")
+            )
+            if args.out is not None:
+                atomic_write_text(args.out, out_text)
+            else:
+                print(out_text, end="")
+            if args.strict and not rep["all_gates_passed"]:
+                return 1
+            return 0
+        except (OSError, ValueError, UnicodeDecodeError) as exc:
+            print(
+                json.dumps({"tool": "SocrateAI-CryptoShield-Keylength-Sweep", "error": sanitize_doctor_text(str(exc))}, indent=2),
                 file=sys.stderr,
             )
             return 2

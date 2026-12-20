@@ -1,0 +1,135 @@
+{
+  "schema": "socrateai.cryptoshield.alice_bob_keylength_sweep/v1",
+  "epistemic_tag": "SIMULATED_EMULATOR",
+  "remote_qpu_calls": 0,
+  "shots_per_circuit": 1024,
+  "elapsed_seconds": 2.86,
+  "all_gates_passed": true,
+  "sweeps": [
+    {
+      "key_bits": 2,
+      "keyspace_size": 4,
+      "grover_iterations": 1,
+      "target_key_msb": "10",
+      "ciphertext_hex": "0xeb",
+      "backends": {
+        "EMU:40Q:LOGICAL_NOISELESS": {
+          "top_measured_key_bits": "10",
+          "target_probability": 1.0,
+          "decoy_no_oracle_probability": 0.2412,
+          "decrypted_byte_hex": "0x5a",
+          "plaintext_match": true,
+          "passed": true
+        },
+        "EMU:40Q:LOGICAL_TARGET": {
+          "top_measured_key_bits": "10",
+          "target_probability": 1.0,
+          "decoy_no_oracle_probability": 0.2598,
+          "decrypted_byte_hex": "0x5a",
+          "plaintext_match": true,
+          "passed": true
+        }
+      }
+    },
+    {
+      "key_bits": 3,
+      "keyspace_size": 8,
+      "grover_iterations": 2,
+      "target_key_msb": "101",
+      "ciphertext_hex": "0xd3",
+      "backends": {
+        "EMU:40Q:LOGICAL_NOISELESS": {
+          "top_measured_key_bits": "101",
+          "target_probability": 0.9395,
+          "decoy_no_oracle_probability": 0.123,
+          "decrypted_byte_hex": "0x5a",
+          "plaintext_match": true,
+          "passed": true
+        },
+        "EMU:40Q:LOGICAL_TARGET": {
+          "top_measured_key_bits": "101",
+          "target_probability": 0.9473,
+          "decoy_no_oracle_probability": 0.1279,
+          "decrypted_byte_hex": "0x5a",
+          "plaintext_match": true,
+          "passed": true
+        }
+      }
+    },
+    {
+      "key_bits": 4,
+      "keyspace_size": 16,
+      "grover_iterations": 3,
+      "target_key_msb": "1011",
+      "ciphertext_hex": "0x30",
+      "backends": {
+        "EMU:40Q:LOGICAL_NOISELESS": {
+          "top_measured_key_bits": "1011",
+          "target_probability": 0.9629,
+          "decoy_no_oracle_probability": null,
+          "decrypted_byte_hex": "0x5a",
+          "plaintext_match": true,
+          "passed": true
+        },
+        "EMU:40Q:LOGICAL_TARGET": {
+          "top_measured_key_bits": "1011",
+          "target_probability": 0.9668,
+          "decoy_no_oracle_probability": null,
+          "decrypted_byte_hex": "0x5a",
+          "plaintext_match": true,
+          "passed": true
+        }
+      }
+    },
+    {
+      "key_bits": 5,
+      "keyspace_size": 32,
+      "grover_iterations": 4,
+      "target_key_msb": "10110",
+      "ciphertext_hex": "0x5e",
+      "backends": {
+        "EMU:40Q:LOGICAL_NOISELESS": {
+          "top_measured_key_bits": "10110",
+          "target_probability": 1.0,
+          "decoy_no_oracle_probability": null,
+          "decrypted_byte_hex": "0x5a",
+          "plaintext_match": true,
+          "passed": true
+        },
+        "EMU:40Q:LOGICAL_TARGET": {
+          "top_measured_key_bits": "10110",
+          "target_probability": 0.998,
+          "decoy_no_oracle_probability": null,
+          "decrypted_byte_hex": "0x5a",
+          "plaintext_match": true,
+          "passed": true
+        }
+      }
+    },
+    {
+      "key_bits": 6,
+      "keyspace_size": 64,
+      "grover_iterations": 6,
+      "target_key_msb": "101101",
+      "ciphertext_hex": "0x5e",
+      "backends": {
+        "EMU:40Q:LOGICAL_NOISELESS": {
+          "top_measured_key_bits": "101101",
+          "target_probability": 1.0,
+          "decoy_no_oracle_probability": null,
+          "decrypted_byte_hex": "0x5a",
+          "plaintext_match": true,
+          "passed": true
+        },
+        "EMU:40Q:LOGICAL_TARGET": {
+          "top_measured_key_bits": "101101",
+          "target_probability": 0.998,
+          "decoy_no_oracle_probability": null,
+          "decrypted_byte_hex": "0x5a",
+          "plaintext_match": true,
+          "passed": true
+        }
+      }
+    }
+  ]
+}
