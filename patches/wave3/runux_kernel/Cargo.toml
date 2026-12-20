@@ -12,3 +12,7 @@ path = "src/lib.rs"
 [[bin]]
 name = "runux-crypto-fw"
 path = "src/bin/runux_crypto_fw.rs"
+
+[[bin]]
+name = "runux-pqc-probe"
+path = "src/bin/runux_pqc_probe.rs"

@@ -58,6 +58,22 @@ CryptoShield uses a single [`CHANGELOG.md`](CHANGELOG.md) and **Semantic Version
    - Register `xaviercallens/SocrateAI-Scientific-CryptoShield` + `.github/workflows/release.yml` + environment `pypi` on [pypi.org/manage/account/publishing](https://pypi.org/manage/account/publishing/), then push tag `v2.25.1` to publish the first signed wheel + provenance + SBOM automatically.
    - Enable branch protection on `main` requiring 1 reviewer (`.github/CODEOWNERS`) and passing `cryptoshield-verify` + `py-compat` checks.
 
+### Phase 4 — `v2.28.0` (Standardized PQC Encryption in Rust + RunuX & Quantum Resistance Loop)
+*Goal: Provide a pure-`core`, zero-`unsafe` `#![no_std]` post-quantum encryption layer integrated with RunuX and continuously stress-tested against `SocrateAI-Scientific-QuantumComputing`.*
+
+1. **RunuX `kcore` Kernel Foundation (PR #30 — Integrated):**
+   - Pure-`core`, MIT-licensed `bitmap.rs`, `logring.rs`, `queue.rs`, `udp.rs` vendored bit-for-bit from `xaviercallens/runux@7e60f35` with SHA-256 provenance (`UPSTREAM_PROVENANCE.json`), `deny.toml` license gate, bounded `TelemetryRing<16384>`, `AuditEventQueue<256>`, hard `max_tracked_ips` cap, and `GET /runux-status`.
+2. **Standardized Pure-`core` Post-Quantum Encryption (`patches/wave3/runux_kernel/src/`):**
+   - **`fips202.rs`**: `#![no_std]`, zero-`alloc`, zero-`unsafe` `SHA3-256`, `SHA3-512`, `SHAKE128`, `SHAKE256` (`Keccak-f[1600]`), bit-for-bit verified against NIST FIPS 202 KATs (`hashlib`).
+   - **`mlkem_fips203.rs`**: Pure-`core` reference **FIPS 203 `ML-KEM-768` (NIST Category 3) and `ML-KEM-1024` (NIST Category 5)** with NTT/invNTT, `Compress_d`/`Decompress_d`, `SampleNTT`, `SamplePolyCBD`, IND-CCA2 implicit rejection `J(z || c)`, and `AtomicU8 SeqCst` Drop zeroization.
+   - **`pqc_envelope.rs`**: Standardized **RFC 10024 / NIST SP 800-227 Hybrid KEM Combiner** (`SecP384r1MLKEM1024`, `X25519MLKEM768`, `ML-KEM-1024+PPK256`, `ML-KEM-768+PPK256`) + `SHAKE256` stream & keyed `SHA3-256` Encrypt-then-MAC (`ct_eq` verified), RunuX `kcore::udp::checksum` frame integrity, monotonic nonce anti-replay, downgrade rejection, and `Drop` zeroization.
+   - **Honest labeling**: Marked `EXPERIMENTAL_REFERENCE_CRYPTO` until independently audited for micro-architectural side channels / FIPS 140-3; regulated production deployments pair with OpenSSL 3.5+, liboqs, BoringSSL, or RustCrypto `ml-kem` + `aes-gcm-siv`.
+3. **Continuous Quantum Resistance Testing Loop (`src/socrate_crypto/qc_resistance_bench.py`):**
+   - Anchored with SHA-256 provenance to [`xaviercallens/SocrateAI-Scientific-QuantumComputing@6feeb17`](https://github.com/xaviercallens/SocrateAI-Scientific-QuantumComputing) (`cat_minimax` Alice & Bob 2026 physical-qubit estimates for `RSA-2048` / `ECDLP-256` + Wave 18 Zeckendorf-Regev `6.9689×` logical-qubit reduction & `3/3` subset-consensus LLL recovery at `25%` corrupt shots).
+   - Executable resistance battery verifying: (a) classical RSA/ECC vulnerability on toy instances (`N=35, 77, 143`), (b) Grover `O(√N)` scaling vs `2^128` effective floor on `AES-256` / `RFC 8784 PPK-256` / `SHA3-256`, (c) Core-SVP lattice margins for `ML-KEM-768/1024`, and (d) live adversarial tamper/downgrade/implicit-rejection tests against the compiled `runux-pqc-probe` Rust binary.
+4. **Next Iteration (Phase 4b):**
+   - Verify `mlkem_fips203.rs` against official NIST ACVP `ML-KEM` JSON vectors in CI, add optional audited `ml-kem` + `aes-gcm-siv` production feature gate (keeping offline `#![no_std]` default build zero-dependency), and wire periodic `SocrateAI-Scientific-QuantumComputing` anchor refreshes into the weekly loop.
+
 ---
 
 ## 10 Curated `good first issue` Blueprints (Direction 6)
