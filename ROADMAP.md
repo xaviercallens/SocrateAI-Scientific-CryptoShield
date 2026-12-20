@@ -71,8 +71,9 @@ CryptoShield uses a single [`CHANGELOG.md`](CHANGELOG.md) and **Semantic Version
 3. **Continuous Quantum Resistance Testing Loop (`src/socrate_crypto/qc_resistance_bench.py`):**
    - Anchored with SHA-256 provenance to [`xaviercallens/SocrateAI-Scientific-QuantumComputing@6feeb17`](https://github.com/xaviercallens/SocrateAI-Scientific-QuantumComputing) (`cat_minimax` Alice & Bob 2026 physical-qubit estimates for `RSA-2048` / `ECDLP-256` + Wave 18 Zeckendorf-Regev `6.9689×` logical-qubit reduction & `3/3` subset-consensus LLL recovery at `25%` corrupt shots).
    - Executable resistance battery verifying: (a) classical RSA/ECC vulnerability on toy instances (`N=35, 77, 143`), (b) Grover `O(√N)` scaling vs `2^128` effective floor on `AES-256` / `RFC 8784 PPK-256` / `SHA3-256`, (c) Core-SVP lattice margins for `ML-KEM-768/1024`, and (d) live adversarial tamper/downgrade/implicit-rejection tests against the compiled `runux-pqc-probe` Rust binary.
-4. **Next Iteration (Phase 4b):**
-   - Verify `mlkem_fips203.rs` against official NIST ACVP `ML-KEM` JSON vectors in CI, add optional audited `ml-kem` + `aes-gcm-siv` production feature gate (keeping offline `#![no_std]` default build zero-dependency), and wire periodic `SocrateAI-Scientific-QuantumComputing` anchor refreshes into the weekly loop.
+4. **Next Iteration (Phase 4b/4c — Implemented & Planned, see [`docs/IMPLEMENTATION_PLAN_OSS_RUST_PQC_JEPA_SECLM.md`](docs/IMPLEMENTATION_PLAN_OSS_RUST_PQC_JEPA_SECLM.md)):**
+   - **Shipped:** Full cross-language FIPS 203 `ML-KEM-768` & `ML-KEM-1024` KAT parity (`pqc_acvp_verifier.py`), Toy LWE structural resistance check, free OSS GitHub Actions workflow ([`.github/workflows/pqc-quantum-resistance-loop.yml`](.github/workflows/pqc-quantum-resistance-loop.yml)), loop runner (`scripts/run_pqc_quantum_loop.py`), and SHA-256-sealed, length-deconfounded **`jepa-SecLM`** dataset exporter for **`xaviercallens/HiveMind`** (`artifacts/jepa_seclm/pqc_rust_jepa_seclm_v1.jsonl`).
+   - **Next (Phase 4c/4d):** Optional audited RustCrypto feature gate (`ml-kem` + `aes-gcm-siv` + `ml-dsa`), official NIST ACVP JSON fixtures, comment-free compiled `200+` candidate `jepa-SecLM` expansion, and `HiveMind` `ker(V_0)` `SIGReg` / `DAPO` training hand-off.
 
 ---
 

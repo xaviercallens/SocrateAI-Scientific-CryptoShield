@@ -310,12 +310,79 @@ fn run_adversarial_and_bench(iters: usize) -> String {
     )
 }
 
+fn to_arr32(hex_str: &str) -> Result<[u8; 32], String> {
+    let v = from_hex(hex_str)?;
+    v.try_into().map_err(|_| "expected exactly 32 bytes (64 hex chars)".to_string())
+}
+
+fn run_mlkem_kat(variant: &str, d_hex: &str, z_hex: &str, m_hex: &str) -> Result<String, String> {
+    let d = to_arr32(d_hex)?;
+    let z = to_arr32(z_hex)?;
+    let m = to_arr32(m_hex)?;
+    match variant {
+        "768" => {
+            let (ek, dk) = mlkem768::keygen_internal(&d, &z);
+            let (ct, ss_enc) = mlkem768::encaps_internal(&ek, &m).map_err(|e| format!("{e:?}"))?;
+            let ss_dec = mlkem768::decaps_internal(&dk, &ct);
+            let mut bad_ct = ct;
+            bad_ct[0] ^= 0x01;
+            let ss_rej = mlkem768::decaps_internal(&dk, &bad_ct);
+            Ok(format!(
+                concat!(
+                    "{{\"variant\":\"ML-KEM-768\",\"ek_sha3_256\":\"{}\",\"dk_sha3_256\":\"{}\",",
+                    "\"ct_sha3_256\":\"{}\",\"ss_hex\":\"{}\",\"ss_dec_matches\":{},\"ss_reject_hex\":\"{}\"}}"
+                ),
+                to_hex(&sha3_256(&ek)),
+                to_hex(&sha3_256(&dk)),
+                to_hex(&sha3_256(&ct)),
+                to_hex(&ss_enc.to_bytes()),
+                ss_enc.ct_eq_bytes(&ss_dec.to_bytes()),
+                to_hex(&ss_rej.to_bytes()),
+            ))
+        }
+        "1024" => {
+            let (ek, dk) = mlkem1024::keygen_internal(&d, &z);
+            let (ct, ss_enc) = mlkem1024::encaps_internal(&ek, &m).map_err(|e| format!("{e:?}"))?;
+            let ss_dec = mlkem1024::decaps_internal(&dk, &ct);
+            let mut bad_ct = ct;
+            bad_ct[0] ^= 0x01;
+            let ss_rej = mlkem1024::decaps_internal(&dk, &bad_ct);
+            Ok(format!(
+                concat!(
+                    "{{\"variant\":\"ML-KEM-1024\",\"ek_sha3_256\":\"{}\",\"dk_sha3_256\":\"{}\",",
+                    "\"ct_sha3_256\":\"{}\",\"ss_hex\":\"{}\",\"ss_dec_matches\":{},\"ss_reject_hex\":\"{}\"}}"
+                ),
+                to_hex(&sha3_256(&ek)),
+                to_hex(&sha3_256(&dk)),
+                to_hex(&sha3_256(&ct)),
+                to_hex(&ss_enc.to_bytes()),
+                ss_enc.ct_eq_bytes(&ss_dec.to_bytes()),
+                to_hex(&ss_rej.to_bytes()),
+            ))
+        }
+        other => Err(format!("unsupported ML-KEM variant: {other} (expected 768|1024)")),
+    }
+}
+
 fn main() {
     let args: Vec<String> = env::args().collect();
     match args.get(1).map(String::as_str) {
         Some("fips202-kat") => {
             let msg_hex = args.get(2).map(String::as_str).unwrap_or("");
             match run_fips202_kat(msg_hex) {
+                Ok(json) => println!("{json}"),
+                Err(e) => {
+                    eprintln!("error: {e}");
+                    std::process::exit(2);
+                }
+            }
+        }
+        Some("mlkem-kat") => {
+            if args.len() != 6 {
+                eprintln!("Usage: runux-pqc-probe mlkem-kat <768|1024> <d_hex> <z_hex> <m_hex>");
+                std::process::exit(2);
+            }
+            match run_mlkem_kat(&args[2], &args[3], &args[4], &args[5]) {
                 Ok(json) => println!("{json}"),
                 Err(e) => {
                     eprintln!("error: {e}");
@@ -332,7 +399,7 @@ fn main() {
             println!("{}", run_adversarial_and_bench(iters));
         }
         _ => {
-            eprintln!("Usage: runux-pqc-probe <fips202-kat [hex] | bench-and-test [iters]>");
+            eprintln!("Usage: runux-pqc-probe <fips202-kat [hex] | mlkem-kat <768|1024> <d> <z> <m> | bench-and-test [iters]>");
             std::process::exit(2);
         }
     }

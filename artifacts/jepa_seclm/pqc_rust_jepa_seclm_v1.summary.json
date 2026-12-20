@@ -1,0 +1,42 @@
+{
+  "schema": "hivemind.jepa_x2.honest_auroc/1",
+  "oracle_schema": "hivemind.jepa_x.seclm_pqc_oracle/1",
+  "domain": "rust_pqc_cryptoshield",
+  "epistemic_tag": "VERIFIED_MATH / OFFICIAL_POLICY",
+  "target_consumer": "xaviercallens/HiveMind (jepa-SecLM ker(V_0) training)",
+  "candidates": {
+    "n": 48,
+    "oracle_pass": 24,
+    "oracle_fail": 24,
+    "train_tasks": 6,
+    "test_tasks": 6,
+    "by_kind_and_label": [
+      [
+        "localrename",
+        true
+      ],
+      [
+        "mutant",
+        false
+      ],
+      [
+        "reference",
+        true
+      ],
+      [
+        "wrong",
+        false
+      ]
+    ],
+    "dedup_rule": "char 5-gram Jaccard < 0.85 vs every train reference"
+  },
+  "audits": {
+    "length_auroc": 0.5573,
+    "length_deconfounded": true,
+    "max_test_train_jaccard": 0.3046,
+    "zero_leakage_dedup_ok": true,
+    "zero_secret_risk_score": 0,
+    "disjoint_splits": true
+  },
+  "candidate_set_sha256": "7a5f00b0cc9d080a05a2819591da29f118297b0f1513e2c1ae14c108cfe203e2"
+}

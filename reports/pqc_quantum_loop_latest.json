@@ -1,0 +1,292 @@
+{
+  "schema": "socrateai.cryptoshield.oss_pqc_quantum_loop/v1",
+  "all_passed": true,
+  "runux_kcore_provenance": {
+    "passed": true,
+    "upstream_repo": "https://github.com/xaviercallens/runux",
+    "upstream_commit": "7e60f35",
+    "files_verified": 4,
+    "errors": []
+  },
+  "qc_resistance": {
+    "schema": "socrateai.cryptoshield.qc_resistance_report/v1",
+    "qc_upstream_repo": "https://github.com/xaviercallens/SocrateAI-Scientific-QuantumComputing",
+    "qc_upstream_commit": "6feeb17",
+    "all_passed": true,
+    "fips202_cross_language": {
+      "epistemic_tag": "VERIFIED_MATH",
+      "cases_checked": 5,
+      "all_matched": true,
+      "results": [
+        {
+          "case": "empty",
+          "length": 0,
+          "matched": true
+        },
+        {
+          "case": "abc",
+          "length": 3,
+          "matched": true
+        },
+        {
+          "case": "rate_sha3_256_136",
+          "length": 136,
+          "matched": true
+        },
+        {
+          "case": "rate_shake128_168",
+          "length": 168,
+          "matched": true
+        },
+        {
+          "case": "multi_block_512",
+          "length": 512,
+          "matched": true
+        }
+      ]
+    },
+    "rust_pqc_probe": {
+      "epistemic_tag": "EXPERIMENTAL_REFERENCE_CRYPTO",
+      "runux_kcore_commit": "7e60f35",
+      "iterations": 20,
+      "all_passed": true,
+      "mlkem768_ek_bytes": 1184,
+      "mlkem768_ct_bytes": 1088,
+      "mlkem1024_ek_bytes": 1568,
+      "mlkem1024_ct_bytes": 1568,
+      "timings_us": {
+        "mlkem768_keygen": 152.14,
+        "mlkem768_encaps": 186.72,
+        "mlkem768_decaps": 156.71,
+        "mlkem1024_keygen": 232.95,
+        "mlkem1024_encaps": 278.63,
+        "mlkem1024_decaps": 249.64
+      },
+      "checks": {
+        "mlkem768_roundtrip": true,
+        "mlkem1024_roundtrip": true,
+        "ek_modulus_rejected": true,
+        "ind_cca2_implicit_reject": true,
+        "envelope_roundtrip": true,
+        "replay_rejected": true,
+        "tag_tamper_rejected": true,
+        "kem_tamper_rejected": true,
+        "hdr_csum_rejected": true,
+        "classical_downgrade_rejected": true,
+        "zero_secret_rejected": true,
+        "missing_ppk_rejected": true
+      },
+      "runux_ring_events": 2,
+      "mlkem1024_ek_sha3_256": "2afb998a91511cc1772528936fad4fbe97ffabbaba86d380beb7a63e1ab63279"
+    },
+    "toy_shor_rsa_breaks": {
+      "epistemic_tag": "VERIFIED_MATH",
+      "broken_count": 3,
+      "total": 3,
+      "cases": [
+        {
+          "modulus_n": 35,
+          "expected": [
+            5,
+            7
+          ],
+          "factored": [
+            5,
+            7
+          ],
+          "broken": true
+        },
+        {
+          "modulus_n": 77,
+          "expected": [
+            7,
+            11
+          ],
+          "factored": [
+            7,
+            11
+          ],
+          "broken": true
+        },
+        {
+          "modulus_n": 143,
+          "expected": [
+            11,
+            13
+          ],
+          "factored": [
+            11,
+            13
+          ],
+          "broken": true
+        }
+      ]
+    },
+    "grover_scaling": {
+      "epistemic_tag": "VERIFIED_MATH",
+      "target_pi_over_4": 0.7854,
+      "asymmetric_symmetric_floor_bits": {
+        "AES-128 / 128-bit key": 64,
+        "AES-256 / RFC-8784-PPK-256 / SHA3-256": 128
+      },
+      "rows": [
+        {
+          "bits": 6,
+          "search_space_N": 64,
+          "grover_optimal_queries": 6,
+          "grover_success_prob": 0.996586,
+          "classical_expected_queries": 32.0,
+          "empirical_speedup": 5.33,
+          "sqrt_n_ratio": 0.75
+        },
+        {
+          "bits": 8,
+          "search_space_N": 256,
+          "grover_optimal_queries": 12,
+          "grover_success_prob": 0.999947,
+          "classical_expected_queries": 128.0,
+          "empirical_speedup": 10.67,
+          "sqrt_n_ratio": 0.75
+        },
+        {
+          "bits": 10,
+          "search_space_N": 1024,
+          "grover_optimal_queries": 25,
+          "grover_success_prob": 0.999461,
+          "classical_expected_queries": 512.0,
+          "empirical_speedup": 20.48,
+          "sqrt_n_ratio": 0.7812
+        }
+      ]
+    },
+    "resistance_matrix": [
+      {
+        "primitive": "RSA-2048",
+        "status": "QUANTUM_BROKEN",
+        "attack_model": "Shor / Zeckendorf-Fibonacci Regev + Subset-Consensus LLL",
+        "qc_anchor": "14,400 logical qubits (6.9689x vs square tree); 22,593 LdpcCat / 50,527 LdpcElevator physical qubits",
+        "epistemic_tag": "EXTRAPOLATED"
+      },
+      {
+        "primitive": "ECDLP-256 (P-256 / secp256k1)",
+        "status": "QUANTUM_BROKEN",
+        "attack_model": "Shor ECDLP (cat-qubit LDPC / Elevator)",
+        "qc_anchor": "29,588 LdpcCat / 66,714 LdpcElevator physical qubits; ANB-2023 126,260 qubits / 7.57 h",
+        "epistemic_tag": "EXTRAPOLATED"
+      },
+      {
+        "primitive": "X25519 + ML-KEM-768 (RFC 10024 / FIPS 203 Cat 3)",
+        "status": "QUANTUM_RESISTANT",
+        "attack_model": "Core-SVP Lattice Sieve + Grover on SHAKE256/SHA3-256",
+        "qc_anchor": "NIST Category 3 (~165-bit quantum Core-SVP; immune to Shor/Regev)",
+        "epistemic_tag": "OFFICIAL_POLICY"
+      },
+      {
+        "primitive": "SecP384r1 + ML-KEM-1024 + PPK-256 (CNSA 2.0 / PP-26-4956)",
+        "status": "QUANTUM_RESISTANT_CNSA2",
+        "attack_model": "Core-SVP Lattice Sieve + Grover on 256-bit PPK & SHA3-256",
+        "qc_anchor": "NIST Category 5 (~232-bit quantum Core-SVP) + 2^128 Grover floor from RFC 8784 PPK-256",
+        "epistemic_tag": "OFFICIAL_POLICY"
+      }
+    ],
+    "mlkem_published_security": {
+      "ML-KEM-768": {
+        "nist_category": 3,
+        "classical_core_svp_bits": 182,
+        "quantum_core_svp_bits": 165,
+        "epistemic_tag": "PUBLISHED_VALUE",
+        "source": "NIST FIPS 203 (Aug 2024) / CRYSTALS-Kyber Core-SVP"
+      },
+      "ML-KEM-1024": {
+        "nist_category": 5,
+        "classical_core_svp_bits": 256,
+        "quantum_core_svp_bits": 232,
+        "epistemic_tag": "PUBLISHED_VALUE",
+        "source": "NIST FIPS 203 (Aug 2024) / CRYSTALS-Kyber Core-SVP"
+      }
+    }
+  },
+  "fips203_cross_language": {
+    "epistemic_tag": "VERIFIED_MATH",
+    "standard": "NIST FIPS 203 (Final, Aug 2024)",
+    "vectors_checked": 4,
+    "all_matched": true,
+    "checks": [
+      {
+        "variant": "ML-KEM-768",
+        "matched": true,
+        "ek_sha3_256": "f1347d50af257fa3"
+      },
+      {
+        "variant": "ML-KEM-768",
+        "matched": true,
+        "ek_sha3_256": "a24e16d8f8f9383a"
+      },
+      {
+        "variant": "ML-KEM-1024",
+        "matched": true,
+        "ek_sha3_256": "2afb998a91511cc1"
+      },
+      {
+        "variant": "ML-KEM-1024",
+        "matched": true,
+        "ek_sha3_256": "078bcf7f06ae3eb7"
+      }
+    ]
+  },
+  "toy_lwe": {
+    "epistemic_tag": "VERIFIED_MATH",
+    "parameters": {
+      "q": 97,
+      "n": 4,
+      "samples": 6,
+      "noise_bound": 1
+    },
+    "exact_subgroup_holds": false,
+    "exact_matches": 1,
+    "bounded_error_matches": 6,
+    "interpretation": "Noise `e in {-1, 0, 1}` destroys exact abelian subgroup linearity needed by naive Gaussian/period solvers. Full ML-KEM security relies on Module-LWE Core-SVP estimates (165b/232b quantum), not this toy illustration."
+  },
+  "jepa_seclm": {
+    "schema": "hivemind.jepa_x2.honest_auroc/1",
+    "oracle_schema": "hivemind.jepa_x.seclm_pqc_oracle/1",
+    "domain": "rust_pqc_cryptoshield",
+    "epistemic_tag": "VERIFIED_MATH / OFFICIAL_POLICY",
+    "target_consumer": "xaviercallens/HiveMind (jepa-SecLM ker(V_0) training)",
+    "candidates": {
+      "n": 48,
+      "oracle_pass": 24,
+      "oracle_fail": 24,
+      "train_tasks": 6,
+      "test_tasks": 6,
+      "by_kind_and_label": [
+        [
+          "localrename",
+          true
+        ],
+        [
+          "mutant",
+          false
+        ],
+        [
+          "reference",
+          true
+        ],
+        [
+          "wrong",
+          false
+        ]
+      ],
+      "dedup_rule": "char 5-gram Jaccard < 0.85 vs every train reference"
+    },
+    "audits": {
+      "length_auroc": 0.5573,
+      "length_deconfounded": true,
+      "max_test_train_jaccard": 0.3046,
+      "zero_leakage_dedup_ok": true,
+      "zero_secret_risk_score": 0,
+      "disjoint_splits": true
+    },
+    "candidate_set_sha256": "7a5f00b0cc9d080a05a2819591da29f118297b0f1513e2c1ae14c108cfe203e2"
+  }
+}
