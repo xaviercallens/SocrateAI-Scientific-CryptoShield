@@ -1,0 +1,160 @@
+{
+  "schema": "socrateai.cryptoshield.qc_resistance_anchors/v1",
+  "upstream_repo": "https://github.com/xaviercallens/SocrateAI-Scientific-QuantumComputing",
+  "upstream_commit": "6feeb17",
+  "epistemic_note": "Values copied verbatim from SocrateAI-Scientific-QuantumComputing@6feeb17. Upstream tags cat_minimax as proposed tier N (awaiting H-TIER) with Elevator gamma_gate sensitivity Tier C, and Wave 18 four_domain_algorithms as proposed tier B / N (awaiting H-TIER).",
+  "sources": {
+    "cat_minimax_report": {
+      "path": "solvers/cat_minimax/out_wave1_minimax_report.json",
+      "sha256": "bb5a9502c947aee1c7966916b08c37e76784d10e12c3e3e208009c435296e3c4",
+      "prereg_id": "QC2-P2",
+      "epistemic_status": "proposed tier N (awaiting H-TIER); Elevator gamma_gate sensitivity explicitly marked Tier C"
+    },
+    "wave18_four_domain_report": {
+      "path": "solvers/four_domain_algorithms/out_w18_four_domain_quantum_algorithms.json",
+      "sha256": "57bf7cb9f84a349eabc1d2a47850d0132bd5264a8888b483c4b0955585e749bd",
+      "prereg_id": "QC-W18-FOUR-DOMAIN-QUANTUM-ALGORITHMS-V24",
+      "epistemic_status": "proposed tier B / N \u2014 awaiting H-TIER"
+    }
+  },
+  "cat_qubit_2026_benchmarks": {
+    "RSA2048_LdpcCat_pZ_5e-4_13_16": {
+      "id": "RSA2048_LdpcCat_pZ_5e-4_13_16",
+      "workload": "RSA-2048",
+      "estimated_qubits": 22593,
+      "published_qubits": 22593,
+      "rel_error": 0.0,
+      "source": "arXiv:2610.37839v2 Eq. 129 & Table 1"
+    },
+    "RSA2048_LdpcElevator_pZ_5e-4_dZ17": {
+      "id": "RSA2048_LdpcElevator_pZ_5e-4_dZ17",
+      "workload": "RSA-2048",
+      "estimated_qubits": 44850,
+      "published_qubits": 44850,
+      "rel_error": 0.0,
+      "source": "arXiv:2610.37839v2 Table 32 (~45,000 in abstract)"
+    },
+    "RSA2048_RepCat_pZ_5e-4_d15": {
+      "id": "RSA2048_RepCat_pZ_5e-4_d15",
+      "workload": "RSA-2048",
+      "estimated_qubits": 49649,
+      "published_qubits": 49649,
+      "rel_error": 0.0,
+      "source": "arXiv:2610.37839v2 Eq. 106 & Sec. C.7.2"
+    },
+    "RSA2048_RepElevator_pZ_5e-4_dZ17": {
+      "id": "RSA2048_RepElevator_pZ_5e-4_dZ17",
+      "workload": "RSA-2048",
+      "estimated_qubits": 98560,
+      "published_qubits": 98560,
+      "rel_error": 0.0,
+      "source": "arXiv:2610.37839v2 Sec. C.9.4 & Table 32"
+    },
+    "ECDLP256_LdpcCat_pZ_5e-4_13_16": {
+      "id": "ECDLP256_LdpcCat_pZ_5e-4_13_16",
+      "workload": "ECDLP-256 (secp256k1)",
+      "estimated_qubits": 29588,
+      "published_qubits": 29588,
+      "rel_error": 0.0,
+      "source": "arXiv:2610.37839v2 Eq. 173 & Table 1"
+    },
+    "anb_2023_ecdlp256_fixed_qubits": 126260,
+    "anb_2023_ecdlp256_fixed_hours": 7.573722061389,
+    "minimax_winners": {
+      "RSA-2048": {
+        "winner_label": "LdpcElevator(base=(15,16), d_Z=19, gamma_C=1.00)",
+        "winner_qubits": 50527,
+        "fragile_qubits": 22593,
+        "phi_chip_nat": 0.973107244308
+      },
+      "ECDLP-256 (secp256k1)": {
+        "winner_label": "LdpcElevator(base=(13,16), d_Z=17, gamma_C=1.00)",
+        "winner_qubits": 66714,
+        "fragile_qubits": 29588,
+        "phi_chip_nat": 0.905184835146
+      }
+    }
+  },
+  "wave18_zeckendorf_regev_lll": {
+    "track_A": {
+      "exponents_audited": 511,
+      "adjacent_active_bit_violations": 0,
+      "reversible_uncomputation_verified": true,
+      "zeckendorf_total_active_multiplies": 1824,
+      "dense_fibonacci_total_active_multiplies": 3245,
+      "active_multiply_stage_reduction_pct": 43.7904,
+      "rsa2048_regev_square_tree_logical_qubits": 100352,
+      "rsa2048_fibonacci_regev_logical_qubits": 14400,
+      "rsa2048_logical_space_reduction_factor": 6.9689,
+      "semiprime_qft_clean_recovery_rate": "3/3",
+      "nc_w18_p1_full_batch_25pct_corrupt_recovery_rate": "0/3",
+      "subset_consensus_25pct_corrupt_recovery_rate": "3/3",
+      "semiprime_cases": [
+        {
+          "modulus_n": 35,
+          "expected_factors": [
+            5,
+            7
+          ],
+          "clean_lll_factors": [
+            5,
+            7
+          ],
+          "nc_w18_p1_full_batch_25pct_corrupt_factors": null,
+          "subset_consensus_25pct_corrupt_factors": [
+            5,
+            7
+          ]
+        },
+        {
+          "modulus_n": 77,
+          "expected_factors": [
+            7,
+            11
+          ],
+          "clean_lll_factors": [
+            7,
+            11
+          ],
+          "nc_w18_p1_full_batch_25pct_corrupt_factors": null,
+          "subset_consensus_25pct_corrupt_factors": [
+            7,
+            11
+          ]
+        },
+        {
+          "modulus_n": 143,
+          "expected_factors": [
+            11,
+            13
+          ],
+          "clean_lll_factors": [
+            11,
+            13
+          ],
+          "nc_w18_p1_full_batch_25pct_corrupt_factors": null,
+          "subset_consensus_25pct_corrupt_factors": [
+            11,
+            13
+          ]
+        }
+      ]
+    },
+    "track_B": {
+      "lean4_theorems_certified": [
+        "fibStep_left_inverse",
+        "fibStep_right_inverse",
+        "zeckEncode10_exact_reconstruction",
+        "zeckEncode10_no_adjacent_ones",
+        "fibonacci_regev_rsa2048_space_reduction",
+        "subsetConsensusRegev_survives_25pct_corrupt_shots"
+      ],
+      "ldpc_cat_d16_physical_data_qubits": 50426,
+      "rep_cat_d15_physical_data_qubits": 417600,
+      "serial_reactive_injection_layers_per_shot": 92682,
+      "reaction_overhead_per_shot_baseline_10us_s": 0.9268,
+      "reaction_overhead_per_shot_fpga_19_67ns_s": 0.001823,
+      "fpga_reaction_speedup_factor": 508.39
+    }
+  }
+}
