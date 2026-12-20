@@ -1,0 +1,152 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 980 620" width="980" height="620" style="background:#0f172a;font-family:ui-monospace,SFMono-Regular,Menlo,monospace;">
+<text x="490" y="28" text-anchor="middle" fill="#f8fafc" font-size="16" font-weight="bold">SocrateAI CryptoShield — Courbes Clé / Qubits / Complexité (Linux Live 2→22 bits)</text>
+<rect x="20" y="48" width="460" height="260" rx="8" fill="#1e293b" stroke="#334155" stroke-width="1"/>
+<text x="250.0" y="69" text-anchor="middle" fill="#e2e8f0" font-size="12" font-weight="bold">1. Grover vs Force Brute Classique (log₂ requêtes)</text>
+<line x1="78" y1="266.0" x2="456" y2="266.0" stroke="#334155" stroke-dasharray="3,3"/>
+<text x="70" y="270.0" text-anchor="end" fill="#94a3b8" font-size="10">2^0</text>
+<line x1="78" y1="232.5" x2="456" y2="232.5" stroke="#334155" stroke-dasharray="3,3"/>
+<text x="70" y="236.5" text-anchor="end" fill="#94a3b8" font-size="10">2^4</text>
+<line x1="78" y1="199.1" x2="456" y2="199.1" stroke="#334155" stroke-dasharray="3,3"/>
+<text x="70" y="203.1" text-anchor="end" fill="#94a3b8" font-size="10">2^8</text>
+<line x1="78" y1="165.6" x2="456" y2="165.6" stroke="#334155" stroke-dasharray="3,3"/>
+<text x="70" y="169.6" text-anchor="end" fill="#94a3b8" font-size="10">2^12</text>
+<line x1="78" y1="132.2" x2="456" y2="132.2" stroke="#334155" stroke-dasharray="3,3"/>
+<text x="70" y="136.2" text-anchor="end" fill="#94a3b8" font-size="10">2^16</text>
+<line x1="78" y1="98.7" x2="456" y2="98.7" stroke="#334155" stroke-dasharray="3,3"/>
+<text x="70" y="102.7" text-anchor="end" fill="#94a3b8" font-size="10">2^20</text>
+<text x="78.0" y="282" text-anchor="middle" fill="#94a3b8" font-size="10">2b</text>
+<text x="134.7" y="282" text-anchor="middle" fill="#94a3b8" font-size="10">5b</text>
+<text x="191.4" y="282" text-anchor="middle" fill="#94a3b8" font-size="10">8b</text>
+<text x="248.1" y="282" text-anchor="middle" fill="#94a3b8" font-size="10">11b</text>
+<text x="304.8" y="282" text-anchor="middle" fill="#94a3b8" font-size="10">14b</text>
+<text x="361.5" y="282" text-anchor="middle" fill="#94a3b8" font-size="10">17b</text>
+<text x="418.2" y="282" text-anchor="middle" fill="#94a3b8" font-size="10">20b</text>
+<polyline fill="none" stroke="#f97316" stroke-width="2.5" points="78.0,257.6 96.9,249.3 115.8,240.9 134.7,232.5 153.6,224.2 172.5,215.8 191.4,207.5 210.3,199.1 229.2,190.7 248.1,182.4 267.0,174.0 285.9,165.6 304.8,157.3 323.7,148.9 342.6,140.5 361.5,132.2 380.4,123.8 399.3,115.5 418.2,107.1 437.1,98.7 456.0,90.4"/>
+<polyline fill="none" stroke="#38bdf8" stroke-width="2.5" points="78.0,266.0 96.9,257.6 115.8,252.7 134.7,249.3 153.6,244.4 172.5,240.9 191.4,236.0 210.3,231.8 229.2,227.2 248.1,223.1 267.0,218.8 285.9,214.6 304.8,210.4 323.7,206.2 342.6,202.0 361.5,197.8 380.4,193.6 399.3,189.5 418.2,185.3 437.1,181.1 456.0,176.9"/>
+<circle cx="78.0" cy="266.0" r="2.6" fill="#38bdf8"/>
+<circle cx="96.9" cy="257.6" r="2.6" fill="#38bdf8"/>
+<circle cx="115.8" cy="252.7" r="2.6" fill="#38bdf8"/>
+<circle cx="134.7" cy="249.3" r="2.6" fill="#38bdf8"/>
+<circle cx="153.6" cy="244.4" r="2.6" fill="#38bdf8"/>
+<circle cx="172.5" cy="240.9" r="2.6" fill="#38bdf8"/>
+<circle cx="191.4" cy="236.0" r="2.6" fill="#38bdf8"/>
+<circle cx="210.3" cy="231.8" r="2.6" fill="#38bdf8"/>
+<circle cx="229.2" cy="227.2" r="2.6" fill="#38bdf8"/>
+<circle cx="248.1" cy="223.1" r="2.6" fill="#38bdf8"/>
+<circle cx="267.0" cy="218.8" r="2.6" fill="#38bdf8"/>
+<circle cx="285.9" cy="214.6" r="2.6" fill="#38bdf8"/>
+<circle cx="304.8" cy="210.4" r="2.6" fill="#38bdf8"/>
+<circle cx="323.7" cy="206.2" r="2.6" fill="#38bdf8"/>
+<circle cx="342.6" cy="202.0" r="2.6" fill="#38bdf8"/>
+<circle cx="361.5" cy="197.8" r="2.6" fill="#38bdf8"/>
+<circle cx="380.4" cy="193.6" r="2.6" fill="#38bdf8"/>
+<circle cx="399.3" cy="189.5" r="2.6" fill="#38bdf8"/>
+<circle cx="418.2" cy="185.3" r="2.6" fill="#38bdf8"/>
+<circle cx="437.1" cy="181.1" r="2.6" fill="#38bdf8"/>
+<circle cx="456.0" cy="176.9" r="2.6" fill="#38bdf8"/>
+<text x="88" y="98" fill="#f97316" font-size="10">■ Classique (pente 1.00)</text>
+<text x="88" y="112" fill="#38bdf8" font-size="10">■ Grover live (pente 0.507)</text>
+<rect x="500" y="48" width="460" height="260" rx="8" fill="#1e293b" stroke="#334155" stroke-width="1"/>
+<text x="730.0" y="69" text-anchor="middle" fill="#e2e8f0" font-size="12" font-weight="bold">2. Temps réel sur petite machine Linux (ms, log₁₀)</text>
+<line x1="558" y1="266.0" x2="936" y2="266.0" stroke="#334155" stroke-dasharray="3,3"/>
+<text x="550" y="270.0" text-anchor="end" fill="#94a3b8" font-size="10">0.10ms</text>
+<line x1="558" y1="229.2" x2="936" y2="229.2" stroke="#334155" stroke-dasharray="3,3"/>
+<text x="550" y="233.2" text-anchor="end" fill="#94a3b8" font-size="10">1ms</text>
+<line x1="558" y1="192.4" x2="936" y2="192.4" stroke="#334155" stroke-dasharray="3,3"/>
+<text x="550" y="196.4" text-anchor="end" fill="#94a3b8" font-size="10">10ms</text>
+<line x1="558" y1="155.6" x2="936" y2="155.6" stroke="#334155" stroke-dasharray="3,3"/>
+<text x="550" y="159.6" text-anchor="end" fill="#94a3b8" font-size="10">100ms</text>
+<line x1="558" y1="118.8" x2="936" y2="118.8" stroke="#334155" stroke-dasharray="3,3"/>
+<text x="550" y="122.8" text-anchor="end" fill="#94a3b8" font-size="10">1000ms</text>
+<line x1="558" y1="82.0" x2="936" y2="82.0" stroke="#334155" stroke-dasharray="3,3"/>
+<text x="550" y="86.0" text-anchor="end" fill="#94a3b8" font-size="10">10000ms</text>
+<text x="558.0" y="282" text-anchor="middle" fill="#94a3b8" font-size="10">2b</text>
+<text x="614.7" y="282" text-anchor="middle" fill="#94a3b8" font-size="10">5b</text>
+<text x="671.4" y="282" text-anchor="middle" fill="#94a3b8" font-size="10">8b</text>
+<text x="728.1" y="282" text-anchor="middle" fill="#94a3b8" font-size="10">11b</text>
+<text x="784.8" y="282" text-anchor="middle" fill="#94a3b8" font-size="10">14b</text>
+<text x="841.5" y="282" text-anchor="middle" fill="#94a3b8" font-size="10">17b</text>
+<text x="898.2" y="282" text-anchor="middle" fill="#94a3b8" font-size="10">20b</text>
+<polyline fill="none" stroke="#a78bfa" stroke-width="2.5" points="558.0,250.4 576.9,259.4 595.8,258.0 614.7,256.0 633.6,252.1 652.5,264.0 671.4,254.5 690.3,254.4 709.2,248.2 728.1,240.3 747.0,234.9 765.9,224.4 784.8,215.1 803.7,201.8 822.6,188.1 841.5,172.0 860.4,155.3 879.3,136.8 898.2,121.3 917.1,103.5 936.0,83.5"/>
+<circle cx="558.0" cy="250.4" r="2.8" fill="#a78bfa"/>
+<circle cx="576.9" cy="259.4" r="2.8" fill="#a78bfa"/>
+<circle cx="595.8" cy="258.0" r="2.8" fill="#a78bfa"/>
+<circle cx="614.7" cy="256.0" r="2.8" fill="#a78bfa"/>
+<circle cx="633.6" cy="252.1" r="2.8" fill="#a78bfa"/>
+<circle cx="652.5" cy="264.0" r="2.8" fill="#a78bfa"/>
+<circle cx="671.4" cy="254.5" r="2.8" fill="#a78bfa"/>
+<circle cx="690.3" cy="254.4" r="2.8" fill="#a78bfa"/>
+<circle cx="709.2" cy="248.2" r="2.8" fill="#a78bfa"/>
+<circle cx="728.1" cy="240.3" r="2.8" fill="#a78bfa"/>
+<circle cx="747.0" cy="234.9" r="2.8" fill="#a78bfa"/>
+<circle cx="765.9" cy="224.4" r="2.8" fill="#a78bfa"/>
+<circle cx="784.8" cy="215.1" r="2.8" fill="#a78bfa"/>
+<circle cx="803.7" cy="201.8" r="2.8" fill="#a78bfa"/>
+<circle cx="822.6" cy="188.1" r="2.8" fill="#a78bfa"/>
+<circle cx="841.5" cy="172.0" r="2.8" fill="#a78bfa"/>
+<circle cx="860.4" cy="155.3" r="2.8" fill="#a78bfa"/>
+<circle cx="879.3" cy="136.8" r="2.8" fill="#a78bfa"/>
+<circle cx="898.2" cy="121.3" r="2.8" fill="#a78bfa"/>
+<circle cx="917.1" cy="103.5" r="2.8" fill="#a78bfa"/>
+<circle cx="936.0" cy="83.5" r="2.8" fill="#a78bfa"/>
+<text x="568" y="98" fill="#cbd5e1" font-size="10">2 vCPU · 7.8 GB RAM</text>
+<rect x="20" y="336" width="460" height="260" rx="8" fill="#1e293b" stroke="#334155" stroke-width="1"/>
+<text x="250.0" y="357" text-anchor="middle" fill="#e2e8f0" font-size="12" font-weight="bold">3. Projection Taille de Clé → Qubits Logiques (EXTRAPOLATED)</text>
+<line x1="78" y1="554.0" x2="456" y2="554.0" stroke="#334155" stroke-dasharray="3,3"/>
+<text x="70" y="558.0" text-anchor="end" fill="#94a3b8" font-size="10">0</text>
+<line x1="78" y1="513.1" x2="456" y2="513.1" stroke="#334155" stroke-dasharray="3,3"/>
+<text x="70" y="517.1" text-anchor="end" fill="#94a3b8" font-size="10">2000</text>
+<line x1="78" y1="472.2" x2="456" y2="472.2" stroke="#334155" stroke-dasharray="3,3"/>
+<text x="70" y="476.2" text-anchor="end" fill="#94a3b8" font-size="10">4000</text>
+<line x1="78" y1="431.3" x2="456" y2="431.3" stroke="#334155" stroke-dasharray="3,3"/>
+<text x="70" y="435.3" text-anchor="end" fill="#94a3b8" font-size="10">6000</text>
+<line x1="78" y1="390.4" x2="456" y2="390.4" stroke="#334155" stroke-dasharray="3,3"/>
+<text x="70" y="394.4" text-anchor="end" fill="#94a3b8" font-size="10">8000</text>
+<text x="78.0" y="570" text-anchor="middle" fill="#94a3b8" font-size="10">0</text>
+<text x="172.5" y="570" text-anchor="middle" fill="#94a3b8" font-size="10">1024</text>
+<text x="267.0" y="570" text-anchor="middle" fill="#94a3b8" font-size="10">2048</text>
+<text x="361.5" y="570" text-anchor="middle" fill="#94a3b8" font-size="10">3072</text>
+<text x="456.0" y="570" text-anchor="middle" fill="#94a3b8" font-size="10">4096</text>
+<polyline fill="none" stroke="#ef4444" stroke-width="2.5" points="89.8,548.7 125.2,533.0 172.5,512.1 267.0,470.2 361.5,428.3 456.0,386.5"/>
+<polyline fill="none" stroke="#f59e0b" stroke-width="2.5" points="92.8,534.9 101.6,523.4 113.4,508.1 126.1,491.7"/>
+<polyline fill="none" stroke="#22c55e" stroke-width="2.5" points="89.8,485.7 95.7,451.5 101.6,417.4"/>
+<text x="88" y="386" fill="#ef4444" font-size="10">■ RSA Shor (2n+3, cassé poly)</text>
+<text x="88" y="400" fill="#f59e0b" font-size="10">■ ECC Shor (~5.85n, cassé poly)</text>
+<text x="88" y="414" fill="#22c55e" font-size="10">■ AES/PPK Grover (256b = sûr)</text>
+<rect x="500" y="336" width="460" height="260" rx="8" fill="#1e293b" stroke="#334155" stroke-width="1"/>
+<text x="730.0" y="357" text-anchor="middle" fill="#e2e8f0" font-size="12" font-weight="bold">4. Mur RAM Simulation Classique (complex128, log₁₀ GB)</text>
+<line x1="558" y1="525.7" x2="936" y2="525.7" stroke="#334155" stroke-dasharray="3,3"/>
+<text x="550" y="529.7" text-anchor="end" fill="#94a3b8" font-size="10">0MB</text>
+<line x1="558" y1="483.2" x2="936" y2="483.2" stroke="#334155" stroke-dasharray="3,3"/>
+<text x="550" y="487.2" text-anchor="end" fill="#94a3b8" font-size="10">1MB</text>
+<line x1="558" y1="440.8" x2="936" y2="440.8" stroke="#334155" stroke-dasharray="3,3"/>
+<text x="550" y="444.8" text-anchor="end" fill="#94a3b8" font-size="10">1GB</text>
+<line x1="558" y1="426.6" x2="936" y2="426.6" stroke="#334155" stroke-dasharray="3,3"/>
+<text x="550" y="430.6" text-anchor="end" fill="#94a3b8" font-size="10">10GB</text>
+<line x1="558" y1="398.3" x2="936" y2="398.3" stroke="#334155" stroke-dasharray="3,3"/>
+<text x="550" y="402.3" text-anchor="end" fill="#94a3b8" font-size="10">10^3GB</text>
+<line x1="558" y1="370.0" x2="936" y2="370.0" stroke="#334155" stroke-dasharray="3,3"/>
+<text x="550" y="374.0" text-anchor="end" fill="#94a3b8" font-size="10">10^5GB</text>
+<text x="558.0" y="570" text-anchor="middle" fill="#94a3b8" font-size="10">0b</text>
+<text x="652.5" y="570" text-anchor="middle" fill="#94a3b8" font-size="10">10b</text>
+<text x="747.0" y="570" text-anchor="middle" fill="#94a3b8" font-size="10">20b</text>
+<text x="832.0" y="570" text-anchor="middle" fill="#94a3b8" font-size="10">29b</text>
+<text x="936.0" y="570" text-anchor="middle" fill="#94a3b8" font-size="10">40b</text>
+<line x1="558" y1="428.0" x2="936" y2="428.0" stroke="#ef4444" stroke-width="1.5" stroke-dasharray="6,3"/>
+<text x="930" y="423.0" text-anchor="end" fill="#ef4444" font-size="10">Plafond Linux 8 GB (k≈29b)</text>
+<polyline fill="none" stroke="#10b981" stroke-width="2.5" points="576.9,542.5 633.6,517.1 671.4,499.9 709.2,482.9 747.0,466.0 765.9,457.3 784.8,448.8 803.7,440.3 822.6,431.9 832.0,427.6 841.5,423.2 860.4,414.7 936.0,380.6"/>
+<circle cx="576.9" cy="542.5" r="2.6" fill="#10b981"/>
+<circle cx="633.6" cy="517.1" r="2.6" fill="#10b981"/>
+<circle cx="671.4" cy="499.9" r="2.6" fill="#10b981"/>
+<circle cx="709.2" cy="482.9" r="2.6" fill="#10b981"/>
+<circle cx="747.0" cy="466.0" r="2.6" fill="#10b981"/>
+<circle cx="765.9" cy="457.3" r="2.6" fill="#10b981"/>
+<circle cx="784.8" cy="448.8" r="2.6" fill="#10b981"/>
+<circle cx="803.7" cy="440.3" r="2.6" fill="#10b981"/>
+<circle cx="822.6" cy="431.9" r="2.6" fill="#10b981"/>
+<circle cx="832.0" cy="427.6" r="2.6" fill="#10b981"/>
+<circle cx="841.5" cy="423.2" r="2.6" fill="#10b981"/>
+<circle cx="860.4" cy="414.7" r="2.6" fill="#10b981"/>
+<circle cx="936.0" cy="380.6" r="2.6" fill="#10b981"/>
+<text x="568" y="544" fill="#94a3b8" font-size="10">RSA live Shor: 4→12b (N=15..3599) 100% cassé</text>
+</svg>
