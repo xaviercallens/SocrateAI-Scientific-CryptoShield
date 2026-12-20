@@ -46,6 +46,7 @@ from .doctor import (
     run_environment_doctor,
     sanitize_doctor_text,
 )
+from .drift_issues import plan_drift_issues_from_files
 from .industry_plan_b import (
     audit_live_tls_endpoint,
     generate_industry_plan_b_kit,
@@ -59,6 +60,7 @@ from .jepa_sec_gwaya import (
 from .lattice_reconciliation import benchmark_e8_and_golay_reconciliation
 from .mini_cirg import analyze_firewall_telemetry_anomalies, run_gwaya_ci_gate, scan_amcp_fleet
 from .nist_seeds import summary_dict as nist_seeds_summary
+from .oci_cert_auditor import audit_oci_image_cert_store
 from .patch_kit import generate_patch_kit, generate_wave2_patch_kit
 from .release_dress_rehearsal import run_v1_dress_rehearsal
 from .pqc_quantum_resistance import (
@@ -624,6 +626,27 @@ def main(argv: Optional[List[str]] = None) -> int:
     p_pqc.add_argument("--format", choices=["json", "md"], default="json", help="Output format: 'json' (default) or 'md'.")
     p_pqc.add_argument("--out", type=Path, default=None, help="Optional output file path (refuses symlinks fail-closed).")
     p_pqc.add_argument("--strict", action="store_true", help="Exit 1 if any live quantum decryption or PQC resistance self-audit gate fails.")
+
+    p_oci = sub.add_parser(
+        "oci-audit",
+        help="Offline, read-only OCI / Docker-save container image certificate-store, keystore, and leaked-key auditor.",
+    )
+    p_oci.add_argument("--image", type=Path, required=True, help="Path to OCI/Docker tar archive or extracted image directory.")
+    p_oci.add_argument(
+        "--fail-on",
+        choices=["critical", "high", "medium", "low", "none"],
+        default="high",
+        help="Exit with code 1 when findings reach this severity (default: high).",
+    )
+    p_oci.add_argument("--out", type=Path, default=None, help="Optional output JSON report path (refuses symlinks fail-closed).")
+
+    p_dp = sub.add_parser(
+        "drift-plan",
+        help="Compute an idempotent GitHub Issue sync plan (create / skip_existing / close_resolved) from quick-protect --drift-out JSON.",
+    )
+    p_dp.add_argument("--drift", type=Path, required=True, help="Path to drift JSON produced by `quick-protect --drift-out`.")
+    p_dp.add_argument("--existing", type=Path, default=None, help="Optional JSON array of currently open drift issues (number, title, body).")
+    p_dp.add_argument("--out", type=Path, default=None, help="Optional output JSON plan path (refuses symlinks fail-closed).")
 
     args = parser.parse_args(argv)
 
@@ -1411,6 +1434,46 @@ def main(argv: Optional[List[str]] = None) -> int:
         except (OSError, ValueError, UnicodeDecodeError) as exc:
             print(
                 json.dumps({"tool": "SocrateAI-CryptoShield-PQC-Resistance", "error": sanitize_doctor_text(str(exc))}, indent=2),
+                file=sys.stderr,
+            )
+            return 2
+
+    if args.command == "oci-audit":
+        try:
+            reject_symlink_components(args.image)
+            if args.out is not None:
+                reject_symlink_components(args.out)
+            rep = audit_oci_image_cert_store(args.image, fail_on=args.fail_on)
+            out_text = json.dumps(rep, indent=2, allow_nan=False) + "\n"
+            if args.out is not None:
+                atomic_write_text(args.out, out_text)
+            else:
+                print(out_text, end="")
+            return int(rep["exit_code"])
+        except (OSError, ValueError, UnicodeDecodeError, json.JSONDecodeError) as exc:
+            print(
+                json.dumps({"tool": "SocrateAI-CryptoShield-OCI-Audit", "error": sanitize_doctor_text(str(exc))}, indent=2),
+                file=sys.stderr,
+            )
+            return 2
+
+    if args.command == "drift-plan":
+        try:
+            reject_symlink_components(args.drift)
+            if args.existing is not None:
+                reject_symlink_components(args.existing)
+            if args.out is not None:
+                reject_symlink_components(args.out)
+            rep = plan_drift_issues_from_files(args.drift, args.existing)
+            out_text = json.dumps(rep, indent=2, allow_nan=False) + "\n"
+            if args.out is not None:
+                atomic_write_text(args.out, out_text)
+            else:
+                print(out_text, end="")
+            return 0
+        except (OSError, ValueError, UnicodeDecodeError, json.JSONDecodeError) as exc:
+            print(
+                json.dumps({"tool": "SocrateAI-CryptoShield-Drift-Plan", "error": sanitize_doctor_text(str(exc))}, indent=2),
                 file=sys.stderr,
             )
             return 2

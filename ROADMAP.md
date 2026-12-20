@@ -50,10 +50,10 @@ CryptoShield uses a single [`CHANGELOG.md`](CHANGELOG.md) and **Semantic Version
 ### Phase 3 — `v2.27.0` (Container Cert Stores + Automated Drift Issue Opener)
 *Goal: Close the remaining enterprise infrastructure blind spots.*
 
-1. **Container Image Certificate Store Auditing (Direction 7):**
-   - Offline OCI image tar / `skopeo` / `docker save` layer scanner reading `/etc/ssl/certs`, `/etc/pki/ca-trust`, JVM `cacerts`, and app-bundled `.p12`/`.jks`/`.pem` files inside container layers without executing untrusted images.
-2. **Automated Drift Mode GitHub Action (Direction 7):**
-   - Consume `quick-protect --baseline .cryptoshield-baseline.json --drift-out drift.json` in a scheduled workflow that deduplicates by finding fingerprint and opens/updates **one GitHub Issue per newly weak endpoint or secret regression** (with `--explain` remediation inline).
+1. **Container Image Certificate Store Auditing (Direction 7 — Shipped):**
+   - Offline OCI image tar / `skopeo` / `docker save` layer scanner (`src/socrate_crypto/oci_cert_auditor.py`, CLI `socrate-crypto oci-audit --image <tar|dir>`) reading `/etc/ssl/certs`, `/etc/pki/ca-trust`, JVM `cacerts`, and app-bundled `.p12`/`.jks`/`.pem`/`.der`/`.key` files across ordered layers with whiteout support and zero image execution.
+2. **Automated Drift Mode GitHub Action (Direction 7 — Shipped):**
+   - `src/socrate_crypto/drift_issues.py` (`socrate-crypto drift-plan`) + SHA-pinned [`.github/workflows/cryptoshield-drift.yml`](.github/workflows/cryptoshield-drift.yml) consuming `quick-protect --baseline .cryptoshield-baseline.json --drift-out drift.json` to deduplicate by fingerprint and plan/open **one GitHub Issue per newly weak endpoint or secret regression** (with `explain` remediation inline, dry-run by default).
 3. **PyPI Trusted Publisher Activation (One-Time Maintainer Step):**
    - Register `xaviercallens/SocrateAI-Scientific-CryptoShield` + `.github/workflows/release.yml` + environment `pypi` on [pypi.org/manage/account/publishing](https://pypi.org/manage/account/publishing/), then push tag `v2.25.1` to publish the first signed wheel + provenance + SBOM automatically.
    - Enable branch protection on `main` requiring 1 reviewer (`.github/CODEOWNERS`) and passing `cryptoshield-verify` + `py-compat` checks.

@@ -263,6 +263,26 @@ CURATED_RULE_RECORDS: Dict[str, RuleRecord] = {
         reference="https://csrc.nist.gov/pubs/sp/800/57/pt1/r5/final",
         templates=(),
     ),
+    "sec-oci-private-key-in-layer": RuleRecord(
+        rule_id="sec-oci-private-key-in-layer",
+        family="secrets",
+        severity="CRITICAL",
+        standard="CWE-321 / CIS Docker Benchmark / NSA PP-26-4956",
+        file_types=(".tar", ".tar.gz", ".pem", ".key"),
+        summary="Private key material is baked into an effective OCI/Docker container image layer.",
+        why_matched=(
+            "Matched a PEM private key header (`-----BEGIN ... PRIVATE KEY-----`) in the effective "
+            "filesystem state of an OCI or Docker-save image after applying layer whiteouts."
+        ),
+        remediation=(
+            "Remove the private key from the Dockerfile/build context, purge it from image layers, "
+            "inject keys at runtime via mounted secrets/KMS/Vault, and rotate the exposed key immediately."
+        ),
+        suppressible=False,
+        false_positive_notes="Non-suppressible secret rule: rotate and remove leaked private key material from container images.",
+        reference="docs/THREAT_MODEL.md",
+        templates=(),
+    ),
 }
 
 
