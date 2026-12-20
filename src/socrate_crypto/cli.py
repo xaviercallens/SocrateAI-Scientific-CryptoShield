@@ -61,6 +61,10 @@ from .mini_cirg import analyze_firewall_telemetry_anomalies, run_gwaya_ci_gate, 
 from .nist_seeds import summary_dict as nist_seeds_summary
 from .patch_kit import generate_patch_kit, generate_wave2_patch_kit
 from .release_dress_rehearsal import run_v1_dress_rehearsal
+from .pqc_quantum_resistance import (
+    render_pqc_resistance_markdown,
+    run_full_pqc_resistance_suite,
+)
 from .quantum_models import (
     GIDNEY_2025_RSA2048_REFERENCE,
     estimate_chevignard_2026,
@@ -612,6 +616,14 @@ def main(argv: Optional[List[str]] = None) -> int:
     p_exp.add_argument("rule_id", nargs="?", default=None, help="Rule ID to explain (e.g. crypto-weak-hash, service-mesh-mtls-weak).")
     p_exp.add_argument("--list", action="store_true", help="List all explainable rule IDs.")
     p_exp.add_argument("--format", choices=["text", "json"], default="text", help="Output format: 'text' (Markdown, default) or 'json'.")
+
+    p_pqc = sub.add_parser(
+        "pqc-resistance",
+        help="Test post-quantum encryption & CryptoShield hybrid profiles against Shor QFT, Grover statevector, LLL/Core-SVP lattice, and Grover-Prange ISD/CNS quantum decryption algorithms.",
+    )
+    p_pqc.add_argument("--format", choices=["json", "md"], default="json", help="Output format: 'json' (default) or 'md'.")
+    p_pqc.add_argument("--out", type=Path, default=None, help="Optional output file path (refuses symlinks fail-closed).")
+    p_pqc.add_argument("--strict", action="store_true", help="Exit 1 if any live quantum decryption or PQC resistance self-audit gate fails.")
 
     args = parser.parse_args(argv)
 
@@ -1375,6 +1387,30 @@ def main(argv: Optional[List[str]] = None) -> int:
         except (OSError, ValueError, UnicodeDecodeError, RecursionError, json.JSONDecodeError) as exc:
             print(
                 json.dumps({"tool": "SocrateAI-CryptoShield-Quick-Protect", "error": sanitize_doctor_text(str(exc))}, indent=2),
+                file=sys.stderr,
+            )
+            return 2
+
+    if args.command == "pqc-resistance":
+        try:
+            if args.out is not None:
+                reject_symlink_components(args.out)
+            rep = run_full_pqc_resistance_suite()
+            out_text = (
+                render_pqc_resistance_markdown(rep)
+                if args.format == "md"
+                else (json.dumps(rep, indent=2, allow_nan=False) + "\n")
+            )
+            if args.out is not None:
+                atomic_write_text(args.out, out_text)
+            else:
+                print(out_text, end="")
+            if args.strict and not rep["all_gates_passed"]:
+                return 1
+            return 0
+        except (OSError, ValueError, UnicodeDecodeError) as exc:
+            print(
+                json.dumps({"tool": "SocrateAI-CryptoShield-PQC-Resistance", "error": sanitize_doctor_text(str(exc))}, indent=2),
                 file=sys.stderr,
             )
             return 2
