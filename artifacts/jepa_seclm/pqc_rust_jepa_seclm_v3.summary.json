@@ -1,0 +1,62 @@
+{
+  "schema": "hivemind.jepa_x2.honest_auroc/1",
+  "oracle_schema": "hivemind.jepa_x.seclm_pqc_oracle/3",
+  "domain": "rust_pqc_runux_oci_compiled_v3",
+  "epistemic_tag": "VERIFIED_MATH / OFFICIAL_POLICY",
+  "target_consumer": "xaviercallens/HiveMind (jepa-SecLM ker(V_0) SIGReg/DAPO)",
+  "candidates": {
+    "n": 208,
+    "oracle_pass": 104,
+    "oracle_fail": 104,
+    "train_tasks": 26,
+    "test_tasks": 26,
+    "families": [
+      "ct_zeroize",
+      "fips203",
+      "hybrid_kem",
+      "oci_safety",
+      "pki_tls",
+      "policy_custody",
+      "quantum_bounds",
+      "runux_kcore"
+    ],
+    "by_kind_and_label": [
+      [
+        "localrename",
+        true
+      ],
+      [
+        "mutant",
+        false
+      ],
+      [
+        "reference",
+        true
+      ],
+      [
+        "wrong",
+        false
+      ]
+    ],
+    "dedup_rule": "char 5-gram Jaccard < 0.85 vs every train reference"
+  },
+  "audits": {
+    "zero_comments": true,
+    "comment_hits": 0,
+    "length_auroc": 0.5458,
+    "length_deconfounded": true,
+    "max_test_train_jaccard": 0.3902,
+    "zero_leakage_dedup_ok": true,
+    "zero_secret_risk_score": 0,
+    "disjoint_splits": true,
+    "rustc_compile": {
+      "rustc_available": true,
+      "rustc_version": "rustc 1.100.0 (0ef1bc386 2026-11-09)",
+      "compiled_ok": 208,
+      "total": 208,
+      "all_compiled": true,
+      "stderr": ""
+    }
+  },
+  "candidate_set_sha256": "8129aed356257a81250a65314322539209c9e7ab2303c61c165d4981f5312135"
+}
