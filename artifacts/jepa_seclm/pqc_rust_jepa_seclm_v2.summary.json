@@ -1,0 +1,44 @@
+{
+  "schema": "hivemind.jepa_x2.honest_auroc/1",
+  "oracle_schema": "hivemind.jepa_x.seclm_pqc_oracle/2",
+  "domain": "rust_pqc_quantum_bounds_v2",
+  "epistemic_tag": "VERIFIED_MATH / OFFICIAL_POLICY",
+  "target_consumer": "xaviercallens/HiveMind (jepa-SecLM ker(V_0) SIGReg/DAPO)",
+  "candidates": {
+    "n": 64,
+    "oracle_pass": 32,
+    "oracle_fail": 32,
+    "train_tasks": 8,
+    "test_tasks": 8,
+    "by_kind_and_label": [
+      [
+        "localrename",
+        true
+      ],
+      [
+        "mutant",
+        false
+      ],
+      [
+        "reference",
+        true
+      ],
+      [
+        "wrong",
+        false
+      ]
+    ],
+    "dedup_rule": "char 5-gram Jaccard < 0.85 vs every train reference"
+  },
+  "audits": {
+    "zero_comments": true,
+    "comment_hits": 0,
+    "length_auroc": 0.5654,
+    "length_deconfounded": true,
+    "max_test_train_jaccard": 0.3046,
+    "zero_leakage_dedup_ok": true,
+    "zero_secret_risk_score": 0,
+    "disjoint_splits": true
+  },
+  "candidate_set_sha256": "3da789c68fe8e30e83b83a6463875ba6fcf9bc9ac36759326aef891ae81cecdf"
+}

@@ -16,6 +16,8 @@ on:
       - "src/socrate_crypto/qc_resistance_bench.py"
       - "src/socrate_crypto/pqc_acvp_verifier.py"
       - "src/socrate_crypto/jepa_seclm_dataset.py"
+      - "src/socrate_crypto/jepa_seclm_v2.py"
+      - "src/socrate_crypto/pqc_quantum_resistance.py"
       - "scripts/run_pqc_quantum_loop.py"
       - "research/quantum_computing_refs/**"
       - ".github/workflows/pqc-quantum-resistance-loop.yml"
@@ -68,3 +70,6 @@ jobs:
             artifacts/jepa_seclm/pqc_rust_jepa_seclm_v1.jsonl
             artifacts/jepa_seclm/pqc_rust_jepa_seclm_v1.sha256.json
             artifacts/jepa_seclm/pqc_rust_jepa_seclm_v1.summary.json
+            artifacts/jepa_seclm/pqc_rust_jepa_seclm_v2.jsonl
+            artifacts/jepa_seclm/pqc_rust_jepa_seclm_v2.sha256.json
+            artifacts/jepa_seclm/pqc_rust_jepa_seclm_v2.summary.json
