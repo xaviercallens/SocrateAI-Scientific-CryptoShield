@@ -177,6 +177,46 @@ SOURCE_REGISTRY: Dict[str, Dict[str, str]] = {
         "citation": "Ekera and Gartner, extension of Regev's algorithm to discrete logarithms (2024)",
         "source_status": UNVERIFIABLE_OFFLINE,
     },
+    "SHOR1997": {
+        "tag": PUBLISHED_VALUE,
+        "citation": "Shor, Polynomial-Time Algorithms for Prime Factorization and Discrete Logarithms on a Quantum Computer, SIAM J. Comput. 26(5), 1484-1509 (1997)",
+        "source_status": UNVERIFIABLE_OFFLINE,
+    },
+    "GROVER1996": {
+        "tag": PUBLISHED_VALUE,
+        "citation": "Grover, A Fast Quantum Mechanical Algorithm for Database Search, STOC 1996 (O(sqrt(N)) unstructured search)",
+        "source_status": UNVERIFIABLE_OFFLINE,
+    },
+    "JAQUES2020": {
+        "tag": PUBLISHED_VALUE,
+        "citation": "Jaques, Naehrig, Roetteler, Virdia, Implementing Grover Oracles for Quantum Key Search on AES and LowMC, EUROCRYPT 2020 (NIST MAXDEPTH cost bounds)",
+        "source_status": UNVERIFIABLE_OFFLINE,
+    },
+    "BDGL2016": {
+        "tag": PUBLISHED_VALUE,
+        "citation": "Becker, Ducas, Gama, Laarhoven, New Directions in Nearest Neighbor Searching with Applications to Lattice Sieving, SODA 2016 (classical Core-SVP exponent 0.292*beta)",
+        "source_status": UNVERIFIABLE_OFFLINE,
+    },
+    "LAARHOVEN2015": {
+        "tag": PUBLISHED_VALUE,
+        "citation": "Laarhoven, Mosca, van de Pol, Finding Shortest Lattice Vectors Faster Using Quantum Search, Des. Codes Cryptogr. 2015 (quantum Core-SVP exponent 0.265*beta)",
+        "source_status": UNVERIFIABLE_OFFLINE,
+    },
+    "CHAILLOUX-LOYER2021": {
+        "tag": PUBLISHED_VALUE,
+        "citation": "Chailloux and Loyer, Lattice Sieving via Quantum Random Walks, ASIACRYPT 2021 (quantum Core-SVP exponent 0.257*beta)",
+        "source_status": UNVERIFIABLE_OFFLINE,
+    },
+    "BERNSTEIN2010-ISD": {
+        "tag": PUBLISHED_VALUE,
+        "citation": "Bernstein, Grover vs. McEliece, PQCrypto 2010 (quantum Information Set Decoding Grover-Prange exponent)",
+        "source_status": UNVERIFIABLE_OFFLINE,
+    },
+    "CNS2017": {
+        "tag": PUBLISHED_VALUE,
+        "citation": "Chailloux, Naya-Plasencia, Schrottenloher, An Efficient Quantum Collision Search Algorithm and Implications on Symmetric Cryptography, ASIACRYPT 2017 (O(2^(2n/5)) time-space bound)",
+        "source_status": UNVERIFIABLE_OFFLINE,
+    },
     "X9.62-SEED-SHA1": {
         "tag": OFFICIAL_POLICY,
         "citation": "ANSI X9.62 / FIPS 186-4 Appendix D: verifiably random curve generation from a 160-bit SHA-1 seed (b^2 c = -27 mod p)",

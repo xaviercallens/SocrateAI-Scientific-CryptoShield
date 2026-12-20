@@ -1,0 +1,763 @@
+{
+  "schema": "cryptoshield_pqc_quantum_resistance/1.0",
+  "epistemic_tag": "VERIFIED_MATH",
+  "scope": "Live toy-scale quantum decryption simulations (Shor QFT, Grover statevector, LLL toy-LWE) paired with published quantum cryptanalysis bounds (Core-SVP, Grover-Prange ISD, MAXDEPTH, CNS). Does not claim mathematical proof of worst-case PQC hardness.",
+  "all_gates_passed": true,
+  "gate_checks": {
+    "NC_PQC_01_classical_rsa_and_dlp_broken_live_by_shor_qft": true,
+    "NC_PQC_02_grover_recovers_toy_keys_and_rejects_broken_oracle": true,
+    "NC_PQC_03_lll_decrypts_weak_toy_lwe_and_fails_on_hardened_noise": true,
+    "NC_PQC_04_all_nist_lattice_and_hqc_meet_quantum_floors": true,
+    "NC_PQC_05_cryptoshield_hybrid_profiles_ge_128_quantum_bits": true,
+    "NC_PQC_06_classical_asymmetric_profiles_flagged_vulnerable": true
+  },
+  "engines": {
+    "shor_qft": {
+      "engine": "shor_exact_statevector_qft",
+      "epistemic_tag": "VERIFIED_MATH",
+      "sources": [
+        "SHOR1997"
+      ],
+      "toy_rsa_decryption_cases": [
+        {
+          "modulus_n": 15,
+          "qft_register_qubits": 7,
+          "base_a": 7,
+          "qft_unitarity_sum": 1.0,
+          "dominant_qft_peak_k": 32,
+          "dominant_qft_peak_prob": 0.25,
+          "recovered_period_r": 4,
+          "recovered_factors": [
+            3,
+            5
+          ],
+          "rsa_plaintext": 11,
+          "rsa_ciphertext": 11,
+          "rsa_decrypted_via_shor": 11,
+          "classical_rsa_broken": true
+        },
+        {
+          "modulus_n": 21,
+          "qft_register_qubits": 7,
+          "base_a": 2,
+          "qft_unitarity_sum": 1.0,
+          "dominant_qft_peak_k": 64,
+          "dominant_qft_peak_prob": 0.171875,
+          "recovered_period_r": 6,
+          "recovered_factors": [
+            3,
+            7
+          ],
+          "rsa_plaintext": 13,
+          "rsa_ciphertext": 13,
+          "rsa_decrypted_via_shor": 13,
+          "classical_rsa_broken": true
+        },
+        {
+          "modulus_n": 33,
+          "qft_register_qubits": 8,
+          "base_a": 5,
+          "qft_unitarity_sum": 1.0,
+          "dominant_qft_peak_k": 205,
+          "dominant_qft_peak_prob": 0.088521,
+          "recovered_period_r": 10,
+          "recovered_factors": [
+            3,
+            11
+          ],
+          "rsa_plaintext": 19,
+          "rsa_ciphertext": 28,
+          "rsa_decrypted_via_shor": 19,
+          "classical_rsa_broken": true
+        },
+        {
+          "modulus_n": 35,
+          "qft_register_qubits": 8,
+          "base_a": 2,
+          "qft_unitarity_sum": 1.0,
+          "dominant_qft_peak_k": 64,
+          "dominant_qft_peak_prob": 0.085937,
+          "recovered_period_r": 12,
+          "recovered_factors": [
+            5,
+            7
+          ],
+          "rsa_plaintext": 17,
+          "rsa_ciphertext": 12,
+          "rsa_decrypted_via_shor": 17,
+          "classical_rsa_broken": true
+        }
+      ],
+      "all_toy_rsa_decrypted": true,
+      "toy_dlp_2d_qft": {
+        "field_prime_p": 23,
+        "generator_g": 4,
+        "subgroup_order_r": 11,
+        "public_key_h": 8,
+        "nonzero_dual_peaks_found": 10,
+        "sample_dual_peak_uv": [
+          1,
+          4
+        ],
+        "sample_dual_peak_prob": 0.090909,
+        "recovered_secret_x": 7,
+        "classical_dlp_broken": true
+      },
+      "pqc_shor_resistance_principle": "ML-KEM, ML-DSA, SLH-DSA, HQC, and AES-256 do not reduce to an abelian hidden-subgroup period-finding problem; Shor's QFT gives no polynomial-time break against them."
+    },
+    "grover_search": {
+      "engine": "grover_exact_statevector_and_maxdepth",
+      "epistemic_tag": "VERIFIED_MATH",
+      "sources": [
+        "GROVER1996",
+        "JAQUES2020"
+      ],
+      "live_toy_grover_recoveries": [
+        {
+          "key_bits": 4,
+          "search_space_size": 16,
+          "grover_iterations": 3,
+          "unitarity_norm_sum": 1.0,
+          "target_key_probability": 0.961319,
+          "argmax_key": 11,
+          "argmax_probability": 0.961319,
+          "key_recovered_with_high_prob": true,
+          "broken_oracle_negative_control": false
+        },
+        {
+          "key_bits": 6,
+          "search_space_size": 64,
+          "grover_iterations": 6,
+          "unitarity_norm_sum": 1.0,
+          "target_key_probability": 0.996586,
+          "argmax_key": 42,
+          "argmax_probability": 0.996586,
+          "key_recovered_with_high_prob": true,
+          "broken_oracle_negative_control": false
+        },
+        {
+          "key_bits": 8,
+          "search_space_size": 256,
+          "grover_iterations": 12,
+          "unitarity_norm_sum": 1.0,
+          "target_key_probability": 0.999947,
+          "argmax_key": 173,
+          "argmax_probability": 0.999947,
+          "key_recovered_with_high_prob": true,
+          "broken_oracle_negative_control": false
+        }
+      ],
+      "all_toy_keys_recovered": true,
+      "negative_control_broken_oracle": {
+        "key_bits": 6,
+        "search_space_size": 64,
+        "grover_iterations": 6,
+        "unitarity_norm_sum": 1.0,
+        "target_key_probability": 0.015625,
+        "argmax_key": 0,
+        "argmax_probability": 0.015625,
+        "key_recovered_with_high_prob": false,
+        "broken_oracle_negative_control": true
+      },
+      "negative_control_passed": true,
+      "symmetric_maxdepth_table": [
+        {
+          "profile": "AES-128-GCM",
+          "classical_key_bits": 128,
+          "ideal_grover_query_bits": 64.0,
+          "maxdepth_2_40_total_gate_log2": 121.4,
+          "maxdepth_2_64_total_gate_log2": 97.4,
+          "maxdepth_2_96_total_gate_log2": 80.7,
+          "meets_128bit_ideal_grover_floor": false,
+          "epistemic_tag": "PUBLISHED_VALUE",
+          "sources": [
+            "GROVER1996",
+            "JAQUES2020"
+          ]
+        },
+        {
+          "profile": "AES-192-GCM",
+          "classical_key_bits": 192,
+          "ideal_grover_query_bits": 96.0,
+          "maxdepth_2_40_total_gate_log2": 186.0,
+          "maxdepth_2_64_total_gate_log2": 162.0,
+          "maxdepth_2_96_total_gate_log2": 130.0,
+          "meets_128bit_ideal_grover_floor": false,
+          "epistemic_tag": "PUBLISHED_VALUE",
+          "sources": [
+            "GROVER1996",
+            "JAQUES2020"
+          ]
+        },
+        {
+          "profile": "AES-256-GCM-SIV",
+          "classical_key_bits": 256,
+          "ideal_grover_query_bits": 128.0,
+          "maxdepth_2_40_total_gate_log2": 250.6,
+          "maxdepth_2_64_total_gate_log2": 226.6,
+          "maxdepth_2_96_total_gate_log2": 194.6,
+          "meets_128bit_ideal_grover_floor": true,
+          "epistemic_tag": "PUBLISHED_VALUE",
+          "sources": [
+            "GROVER1996",
+            "JAQUES2020"
+          ]
+        },
+        {
+          "profile": "ChaCha20-Poly1305",
+          "classical_key_bits": 256,
+          "ideal_grover_query_bits": 128.0,
+          "maxdepth_2_40_total_gate_log2": 251.0,
+          "maxdepth_2_64_total_gate_log2": 227.0,
+          "maxdepth_2_96_total_gate_log2": 195.0,
+          "meets_128bit_ideal_grover_floor": true,
+          "epistemic_tag": "PUBLISHED_VALUE",
+          "sources": [
+            "GROVER1996",
+            "JAQUES2020"
+          ]
+        },
+        {
+          "profile": "IKEv2-RFC8784-PPK-256",
+          "classical_key_bits": 256,
+          "ideal_grover_query_bits": 128.0,
+          "maxdepth_2_40_total_gate_log2": 250.0,
+          "maxdepth_2_64_total_gate_log2": 226.0,
+          "maxdepth_2_96_total_gate_log2": 194.0,
+          "meets_128bit_ideal_grover_floor": true,
+          "epistemic_tag": "PUBLISHED_VALUE",
+          "sources": [
+            "GROVER1996",
+            "JAQUES2020"
+          ]
+        }
+      ]
+    },
+    "lattice_lll_coresvp": {
+      "engine": "lattice_lll_and_quantum_coresvp",
+      "epistemic_tag": "VERIFIED_MATH",
+      "sources": [
+        "FIPS203",
+        "FIPS204",
+        "BDGL2016",
+        "LAARHOVEN2015",
+        "CHAILLOUX-LOYER2021"
+      ],
+      "live_weak_toy_lwe_lll_attack": {
+        "dimension_n": 4,
+        "samples_m": 8,
+        "modulus_q": 97,
+        "true_error_linf": 1,
+        "secret_recovered": true,
+        "error_recovered": true,
+        "shortest_reduced_l2_sq": 7,
+        "lwe_bit_decrypted_correctly": true
+      },
+      "live_hardened_noise_lwe_negative_control": {
+        "dimension_n": 4,
+        "samples_m": 8,
+        "modulus_q": 97,
+        "true_error_linf": 24,
+        "secret_recovered": false,
+        "error_recovered": false,
+        "shortest_reduced_l2_sq": 44
+      },
+      "lll_positive_and_negative_controls_passed": true,
+      "nist_pqc_coresvp_profiles": [
+        {
+          "scheme": "ML-KEM-512",
+          "standard": "NIST FIPS 203",
+          "nist_category": 1,
+          "n_ring": 256,
+          "module_k": 2,
+          "modulus_q": 3329,
+          "bkz_blocksize_beta": 406,
+          "classical_bdgl_bits": 118.55,
+          "quantum_grover_sieve_bits": 107.59,
+          "quantum_random_walk_bits": 104.34,
+          "passes_nist_category_quantum_floor": true,
+          "epistemic_tag": "PUBLISHED_VALUE",
+          "sources": [
+            "FIPS203",
+            "BDGL2016",
+            "LAARHOVEN2015",
+            "CHAILLOUX-LOYER2021"
+          ]
+        },
+        {
+          "scheme": "ML-KEM-768",
+          "standard": "NIST FIPS 203",
+          "nist_category": 3,
+          "n_ring": 256,
+          "module_k": 3,
+          "modulus_q": 3329,
+          "bkz_blocksize_beta": 625,
+          "classical_bdgl_bits": 182.5,
+          "quantum_grover_sieve_bits": 165.62,
+          "quantum_random_walk_bits": 160.62,
+          "passes_nist_category_quantum_floor": true,
+          "epistemic_tag": "PUBLISHED_VALUE",
+          "sources": [
+            "FIPS203",
+            "BDGL2016",
+            "LAARHOVEN2015",
+            "CHAILLOUX-LOYER2021"
+          ]
+        },
+        {
+          "scheme": "ML-KEM-1024",
+          "standard": "NIST FIPS 203",
+          "nist_category": 5,
+          "n_ring": 256,
+          "module_k": 4,
+          "modulus_q": 3329,
+          "bkz_blocksize_beta": 873,
+          "classical_bdgl_bits": 254.92,
+          "quantum_grover_sieve_bits": 231.34,
+          "quantum_random_walk_bits": 224.36,
+          "passes_nist_category_quantum_floor": true,
+          "epistemic_tag": "PUBLISHED_VALUE",
+          "sources": [
+            "FIPS203",
+            "BDGL2016",
+            "LAARHOVEN2015",
+            "CHAILLOUX-LOYER2021"
+          ]
+        },
+        {
+          "scheme": "ML-DSA-44",
+          "standard": "NIST FIPS 204",
+          "nist_category": 2,
+          "n_ring": 256,
+          "module_k": 4,
+          "modulus_q": 8380417,
+          "bkz_blocksize_beta": 424,
+          "classical_bdgl_bits": 123.81,
+          "quantum_grover_sieve_bits": 112.36,
+          "quantum_random_walk_bits": 108.97,
+          "passes_nist_category_quantum_floor": true,
+          "epistemic_tag": "PUBLISHED_VALUE",
+          "sources": [
+            "FIPS204",
+            "BDGL2016",
+            "LAARHOVEN2015",
+            "CHAILLOUX-LOYER2021"
+          ]
+        },
+        {
+          "scheme": "ML-DSA-65",
+          "standard": "NIST FIPS 204",
+          "nist_category": 3,
+          "n_ring": 256,
+          "module_k": 6,
+          "modulus_q": 8380417,
+          "bkz_blocksize_beta": 656,
+          "classical_bdgl_bits": 191.55,
+          "quantum_grover_sieve_bits": 173.84,
+          "quantum_random_walk_bits": 168.59,
+          "passes_nist_category_quantum_floor": true,
+          "epistemic_tag": "PUBLISHED_VALUE",
+          "sources": [
+            "FIPS204",
+            "BDGL2016",
+            "LAARHOVEN2015",
+            "CHAILLOUX-LOYER2021"
+          ]
+        },
+        {
+          "scheme": "ML-DSA-87",
+          "standard": "NIST FIPS 204",
+          "nist_category": 5,
+          "n_ring": 256,
+          "module_k": 8,
+          "modulus_q": 8380417,
+          "bkz_blocksize_beta": 889,
+          "classical_bdgl_bits": 259.59,
+          "quantum_grover_sieve_bits": 235.59,
+          "quantum_random_walk_bits": 228.47,
+          "passes_nist_category_quantum_floor": true,
+          "epistemic_tag": "PUBLISHED_VALUE",
+          "sources": [
+            "FIPS204",
+            "BDGL2016",
+            "LAARHOVEN2015",
+            "CHAILLOUX-LOYER2021"
+          ]
+        }
+      ],
+      "all_nist_lattice_schemes_pass": true
+    },
+    "code_hash_isd_cns": {
+      "engine": "code_isd_and_hash_quantum_resistance",
+      "epistemic_tag": "VERIFIED_MATH",
+      "sources": [
+        "NIST-HQC-2025",
+        "FIPS205",
+        "SP800-208",
+        "BERNSTEIN2010-ISD",
+        "GROVER1996",
+        "CNS2017"
+      ],
+      "hqc_quantum_isd_profiles": [
+        {
+          "scheme": "HQC-128",
+          "nist_category": 1,
+          "code_length_2n": 35338,
+          "dimension_n": 17669,
+          "secret_weight_2w": 132,
+          "classical_prange_isd_bits": 132.35,
+          "quantum_grover_prange_bits": 66.18,
+          "meets_nist_category_grover_floor": true,
+          "epistemic_tag": "VERIFIED_MATH",
+          "sources": [
+            "NIST-HQC-2025",
+            "BERNSTEIN2010-ISD"
+          ]
+        },
+        {
+          "scheme": "HQC-192",
+          "nist_category": 3,
+          "code_length_2n": 71702,
+          "dimension_n": 35851,
+          "secret_weight_2w": 200,
+          "classical_prange_isd_bits": 200.4,
+          "quantum_grover_prange_bits": 100.2,
+          "meets_nist_category_grover_floor": true,
+          "epistemic_tag": "VERIFIED_MATH",
+          "sources": [
+            "NIST-HQC-2025",
+            "BERNSTEIN2010-ISD"
+          ]
+        },
+        {
+          "scheme": "HQC-256",
+          "nist_category": 5,
+          "code_length_2n": 115274,
+          "dimension_n": 57637,
+          "secret_weight_2w": 262,
+          "classical_prange_isd_bits": 262.43,
+          "quantum_grover_prange_bits": 131.21,
+          "meets_nist_category_grover_floor": true,
+          "epistemic_tag": "VERIFIED_MATH",
+          "sources": [
+            "NIST-HQC-2025",
+            "BERNSTEIN2010-ISD"
+          ]
+        }
+      ],
+      "hash_pqc_profiles": [
+        {
+          "scheme": "SLH-DSA-128 (FIPS 205)",
+          "nist_category": 1,
+          "security_param_bits": 128,
+          "digest_bits": 256,
+          "quantum_grover_preimage_bits": 64.0,
+          "quantum_cns_collision_bits": 102.4,
+          "effective_quantum_bits": 64.0,
+          "epistemic_tag": "PUBLISHED_VALUE",
+          "sources": [
+            "FIPS205",
+            "GROVER1996",
+            "CNS2017"
+          ]
+        },
+        {
+          "scheme": "SLH-DSA-192 (FIPS 205)",
+          "nist_category": 3,
+          "security_param_bits": 192,
+          "digest_bits": 384,
+          "quantum_grover_preimage_bits": 96.0,
+          "quantum_cns_collision_bits": 153.6,
+          "effective_quantum_bits": 96.0,
+          "epistemic_tag": "PUBLISHED_VALUE",
+          "sources": [
+            "FIPS205",
+            "GROVER1996",
+            "CNS2017"
+          ]
+        },
+        {
+          "scheme": "SLH-DSA-256 (FIPS 205)",
+          "nist_category": 5,
+          "security_param_bits": 256,
+          "digest_bits": 512,
+          "quantum_grover_preimage_bits": 128.0,
+          "quantum_cns_collision_bits": 204.8,
+          "effective_quantum_bits": 128.0,
+          "epistemic_tag": "PUBLISHED_VALUE",
+          "sources": [
+            "FIPS205",
+            "GROVER1996",
+            "CNS2017"
+          ]
+        },
+        {
+          "scheme": "LMS / XMSS-SHA2_20_256 (SP 800-208)",
+          "nist_category": 5,
+          "security_param_bits": 256,
+          "digest_bits": 256,
+          "quantum_grover_preimage_bits": 128.0,
+          "quantum_cns_collision_bits": 102.4,
+          "effective_quantum_bits": 102.4,
+          "epistemic_tag": "PUBLISHED_VALUE",
+          "sources": [
+            "SP800-208",
+            "GROVER1996",
+            "CNS2017"
+          ]
+        },
+        {
+          "scheme": "SHA-384 (CNSA 2.0 Hash)",
+          "nist_category": 3,
+          "security_param_bits": 384,
+          "digest_bits": 384,
+          "quantum_grover_preimage_bits": 192.0,
+          "quantum_cns_collision_bits": 153.6,
+          "effective_quantum_bits": 153.6,
+          "epistemic_tag": "PUBLISHED_VALUE",
+          "sources": [
+            "CNSA2.0",
+            "GROVER1996",
+            "CNS2017"
+          ]
+        },
+        {
+          "scheme": "SHA-512 (CNSA 2.0 Hash)",
+          "nist_category": 5,
+          "security_param_bits": 512,
+          "digest_bits": 512,
+          "quantum_grover_preimage_bits": 256.0,
+          "quantum_cns_collision_bits": 204.8,
+          "effective_quantum_bits": 204.8,
+          "epistemic_tag": "PUBLISHED_VALUE",
+          "sources": [
+            "CNSA2.0",
+            "GROVER1996",
+            "CNS2017"
+          ]
+        }
+      ],
+      "all_hqc_pass_category_floors": true
+    }
+  },
+  "profile_resistance_matrix": [
+    {
+      "profile": "RSA-2048",
+      "family": "Classical Asymmetric",
+      "shor_qft_status": "BROKEN_BY_SHOR",
+      "grover_or_isd_bits": null,
+      "quantum_lattice_bits": null,
+      "effective_quantum_bits": 0.0,
+      "verdict": "VULNERABLE_QUANTUM",
+      "epistemic_tag": "PUBLISHED_VALUE",
+      "sources": [
+        "SHOR1997",
+        "NIST-IR-8547-IPD-2024"
+      ]
+    },
+    {
+      "profile": "ECDH / ECDSA P-256",
+      "family": "Classical Asymmetric",
+      "shor_qft_status": "BROKEN_BY_SHOR",
+      "grover_or_isd_bits": null,
+      "quantum_lattice_bits": null,
+      "effective_quantum_bits": 0.0,
+      "verdict": "VULNERABLE_QUANTUM",
+      "epistemic_tag": "PUBLISHED_VALUE",
+      "sources": [
+        "SHOR1997",
+        "HANER2020"
+      ]
+    },
+    {
+      "profile": "ECDH / ECDSA P-384 (Standalone)",
+      "family": "Classical Asymmetric",
+      "shor_qft_status": "BROKEN_BY_SHOR",
+      "grover_or_isd_bits": null,
+      "quantum_lattice_bits": null,
+      "effective_quantum_bits": 0.0,
+      "verdict": "VULNERABLE_QUANTUM",
+      "epistemic_tag": "PUBLISHED_VALUE",
+      "sources": [
+        "SHOR1997",
+        "HANER2020"
+      ]
+    },
+    {
+      "profile": "X25519 (Standalone)",
+      "family": "Classical Asymmetric",
+      "shor_qft_status": "BROKEN_BY_SHOR",
+      "grover_or_isd_bits": null,
+      "quantum_lattice_bits": null,
+      "effective_quantum_bits": 0.0,
+      "verdict": "VULNERABLE_QUANTUM",
+      "epistemic_tag": "PUBLISHED_VALUE",
+      "sources": [
+        "SHOR1997",
+        "RFC7748"
+      ]
+    },
+    {
+      "profile": "AES-128-GCM",
+      "family": "Symmetric AEAD",
+      "shor_qft_status": "IMMUNE_NON_ABELIAN",
+      "grover_or_isd_bits": 64.0,
+      "quantum_lattice_bits": null,
+      "effective_quantum_bits": 64.0,
+      "verdict": "REDUCED_BY_GROVER_BELOW_128",
+      "epistemic_tag": "PUBLISHED_VALUE",
+      "sources": [
+        "GROVER1996",
+        "JAQUES2020"
+      ]
+    },
+    {
+      "profile": "AES-256-GCM-SIV (RFC 8452)",
+      "family": "Symmetric AEAD",
+      "shor_qft_status": "IMMUNE_NON_ABELIAN",
+      "grover_or_isd_bits": 128.0,
+      "quantum_lattice_bits": null,
+      "effective_quantum_bits": 128.0,
+      "verdict": "RESISTANT_QUANTUM_128PLUS",
+      "epistemic_tag": "PUBLISHED_VALUE",
+      "sources": [
+        "GROVER1996",
+        "JAQUES2020",
+        "CNSA2.0"
+      ]
+    },
+    {
+      "profile": "ML-KEM-512 (FIPS 203)",
+      "family": "PQC Lattice KEM",
+      "shor_qft_status": "IMMUNE_NON_ABELIAN",
+      "grover_or_isd_bits": null,
+      "quantum_lattice_bits": 104.34,
+      "effective_quantum_bits": 104.34,
+      "verdict": "RESISTANT_NIST_CAT1",
+      "epistemic_tag": "PUBLISHED_VALUE",
+      "sources": [
+        "FIPS203",
+        "CHAILLOUX-LOYER2021"
+      ]
+    },
+    {
+      "profile": "ML-KEM-768 (FIPS 203)",
+      "family": "PQC Lattice KEM",
+      "shor_qft_status": "IMMUNE_NON_ABELIAN",
+      "grover_or_isd_bits": null,
+      "quantum_lattice_bits": 160.62,
+      "effective_quantum_bits": 160.62,
+      "verdict": "RESISTANT_QUANTUM_128PLUS",
+      "epistemic_tag": "PUBLISHED_VALUE",
+      "sources": [
+        "FIPS203",
+        "CHAILLOUX-LOYER2021"
+      ]
+    },
+    {
+      "profile": "ML-KEM-1024 (FIPS 203 / CNSA 2.0)",
+      "family": "PQC Lattice KEM",
+      "shor_qft_status": "IMMUNE_NON_ABELIAN",
+      "grover_or_isd_bits": null,
+      "quantum_lattice_bits": 224.36,
+      "effective_quantum_bits": 224.36,
+      "verdict": "RESISTANT_QUANTUM_128PLUS",
+      "epistemic_tag": "PUBLISHED_VALUE",
+      "sources": [
+        "FIPS203",
+        "CNSA2.0",
+        "CHAILLOUX-LOYER2021"
+      ]
+    },
+    {
+      "profile": "ML-DSA-87 (FIPS 204 / CNSA 2.0)",
+      "family": "PQC Lattice Signature",
+      "shor_qft_status": "IMMUNE_NON_ABELIAN",
+      "grover_or_isd_bits": null,
+      "quantum_lattice_bits": 228.47,
+      "effective_quantum_bits": 228.47,
+      "verdict": "RESISTANT_QUANTUM_128PLUS",
+      "epistemic_tag": "PUBLISHED_VALUE",
+      "sources": [
+        "FIPS204",
+        "CNSA2.0",
+        "CHAILLOUX-LOYER2021"
+      ]
+    },
+    {
+      "profile": "HQC-256 (NIST Code-Based KEM)",
+      "family": "PQC Code-Based KEM",
+      "shor_qft_status": "IMMUNE_NON_ABELIAN",
+      "grover_or_isd_bits": 131.21,
+      "quantum_lattice_bits": null,
+      "effective_quantum_bits": 131.21,
+      "verdict": "RESISTANT_QUANTUM_128PLUS",
+      "epistemic_tag": "VERIFIED_MATH",
+      "sources": [
+        "NIST-HQC-2025",
+        "BERNSTEIN2010-ISD"
+      ]
+    },
+    {
+      "profile": "SLH-DSA-256 (FIPS 205 Hash-Based)",
+      "family": "PQC Hash Signature",
+      "shor_qft_status": "IMMUNE_NON_ABELIAN",
+      "grover_or_isd_bits": 128.0,
+      "quantum_lattice_bits": null,
+      "effective_quantum_bits": 128.0,
+      "verdict": "RESISTANT_QUANTUM_128PLUS",
+      "epistemic_tag": "PUBLISHED_VALUE",
+      "sources": [
+        "FIPS205",
+        "GROVER1996",
+        "CNS2017"
+      ]
+    },
+    {
+      "profile": "X25519MLKEM768 (TLS 1.3 Hybrid)",
+      "family": "CryptoShield Hybrid KEM",
+      "shor_qft_status": "HYBRID_SURVIVES_ECC_COLLAPSE",
+      "grover_or_isd_bits": null,
+      "quantum_lattice_bits": 160.62,
+      "effective_quantum_bits": 160.62,
+      "verdict": "RESISTANT_QUANTUM_128PLUS",
+      "epistemic_tag": "VERIFIED_MATH",
+      "sources": [
+        "FIPS203",
+        "RFC8446",
+        "CHAILLOUX-LOYER2021"
+      ]
+    },
+    {
+      "profile": "SecP384r1MLKEM1024 (TLS 1.3 CNSA Hybrid)",
+      "family": "CryptoShield Hybrid KEM",
+      "shor_qft_status": "HYBRID_SURVIVES_ECC_COLLAPSE",
+      "grover_or_isd_bits": null,
+      "quantum_lattice_bits": 224.36,
+      "effective_quantum_bits": 224.36,
+      "verdict": "RESISTANT_QUANTUM_128PLUS",
+      "epistemic_tag": "VERIFIED_MATH",
+      "sources": [
+        "FIPS203",
+        "CNSA2.0",
+        "CHAILLOUX-LOYER2021"
+      ]
+    },
+    {
+      "profile": "IKEv2 ECP-384 + RFC 8784 256-bit PPK",
+      "family": "CryptoShield Hybrid VPN",
+      "shor_qft_status": "HYBRID_SURVIVES_ECC_COLLAPSE",
+      "grover_or_isd_bits": 128.0,
+      "quantum_lattice_bits": null,
+      "effective_quantum_bits": 128.0,
+      "verdict": "RESISTANT_QUANTUM_128PLUS",
+      "epistemic_tag": "VERIFIED_MATH",
+      "sources": [
+        "RFC8784",
+        "GROVER1996",
+        "JAQUES2020"
+      ]
+    }
+  ],
+  "receipt_sha256": "065ddede972c03288314fb03424afd9f75e6cbeb76b4dfc96682043e73c903d4"
+}
