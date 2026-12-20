@@ -25,10 +25,12 @@ if str(SRC_DIR) not in sys.path:
     sys.path.insert(0, str(SRC_DIR))
 
 from socrate_crypto.jepa_seclm_dataset import export_jepa_seclm_artifacts
+from socrate_crypto.jepa_seclm_v2 import export_jepa_seclm_v2_artifacts
 from socrate_crypto.pqc_acvp_verifier import (
     run_toy_lwe_structural_resistance_check,
     verify_mlkem_cross_language_kats,
 )
+from socrate_crypto.pqc_quantum_resistance import run_full_pqc_resistance_suite
 from socrate_crypto.qc_resistance_bench import DEFAULT_PROBE_REL, run_qc_resistance_suite
 from socrate_crypto.runux_kcore_bundle import verify_runux_kcore_provenance
 
@@ -38,6 +40,8 @@ def render_markdown_summary(report: dict) -> str:
     timings = probe["timings_us"]
     mlkem = report["fips203_cross_language"]
     seclm = report["jepa_seclm"]
+    seclm_v2 = report["jepa_seclm_v2"]
+    q_suite_ok = report["pqc_quantum_decryption_suite"]["all_gates_passed"]
     lines = [
         "# Open-Source Rust PQC + Quantum Resistance + `jepa-SecLM` Loop Summary",
         "",
@@ -46,12 +50,14 @@ def render_markdown_summary(report: dict) -> str:
         f"- **FIPS 202 Cross-Language KATs:** `{report['qc_resistance']['fips202_cross_language']['cases_checked']}` cases, `all_matched={report['qc_resistance']['fips202_cross_language']['all_matched']}`",
         f"- **FIPS 203 Cross-Language KATs (`ML-KEM-768/1024`):** `{mlkem['vectors_checked']}` vectors, `all_matched={mlkem['all_matched']}`",
         f"- **Live Rust Adversarial Checks:** `{sum(1 for v in probe['checks'].values() if v)}/{len(probe['checks'])}` passed",
+        f"- **Quantum Decryption Suite (PR #32 — QFT Shor / Grover / LLL-LWE / ISD / CNS):** `all_gates_passed={q_suite_ok}`",
         f"- **Release Timings (µs):** `ML-KEM-768` `{timings['mlkem768_keygen']}/{timings['mlkem768_encaps']}/{timings['mlkem768_decaps']}` · `ML-KEM-1024` `{timings['mlkem1024_keygen']}/{timings['mlkem1024_encaps']}/{timings['mlkem1024_decaps']}`",
         f"- **Toy Shor RSA Breaks:** `{report['qc_resistance']['toy_shor_rsa_breaks']['broken_count']}/3` broken (`N=35,77,143`)",
         f"- **Toy LWE Subgroup Holds:** `{report['toy_lwe']['exact_subgroup_holds']}` (`{report['toy_lwe']['bounded_error_matches']}/{report['toy_lwe']['parameters']['samples']}` bounded-error matches)",
-        f"- **`jepa-SecLM` Shard (`HiveMind`):** `{seclm['candidates']['n']}` candidates (`{seclm['candidates']['oracle_pass']} pass / {seclm['candidates']['oracle_fail']} fail`), `length_auroc={seclm['audits']['length_auroc']}`, `max_test_train_jaccard={seclm['audits']['max_test_train_jaccard']}`, `sha256={seclm['candidate_set_sha256'][:16]}...`",
+        f"- **`jepa-SecLM` v1 (`HiveMind`):** `{seclm['candidates']['n']}` candidates, `length_auroc={seclm['audits']['length_auroc']}`, `sha256={seclm['candidate_set_sha256'][:16]}...`",
+        f"- **`jepa-SecLM` v2 comment-free (`HiveMind`):** `{seclm_v2['candidates']['n']}` candidates (`{seclm_v2['candidates']['oracle_pass']} pass / {seclm_v2['candidates']['oracle_fail']} fail`), `zero_comments={seclm_v2['audits']['zero_comments']}`, `length_auroc={seclm_v2['audits']['length_auroc']}`, `max_jaccard={seclm_v2['audits']['max_test_train_jaccard']}`, `sha256={seclm_v2['candidate_set_sha256'][:16]}...`",
         "",
-        "> **Epistemic Notice:** Rust FIPS 202/203 modules are tagged `EXPERIMENTAL_REFERENCE_CRYPTO` (not FIPS 140-3 validated). Pair with audited OpenSSL 3.5+ / BoringSSL / liboqs / RustCrypto `ml-kem` in regulated production.",
+        "> **Epistemic Notice:** Rust FIPS 202/203 modules are tagged `EXPERIMENTAL_REFERENCE_CRYPTO` (not FIPS 140-3 validated). Pair with audited OpenSSL 3.5+ / BoringSSL / liboqs / RustCrypto `ml-kem` in regulated production (see `patches/wave3/runux_kernel/Cargo.audited.toml.example`).",
     ]
     return "\n".join(lines) + "\n"
 
@@ -81,24 +87,37 @@ def main() -> int:
     qc_res = run_qc_resistance_suite(REPO_ROOT, probe_bin=probe_bin, iterations=args.iterations)
     fips203 = verify_mlkem_cross_language_kats(probe_bin)
     toy_lwe = run_toy_lwe_structural_resistance_check()
+    pqc_suite = run_full_pqc_resistance_suite()
     jepa_summary = export_jepa_seclm_artifacts(args.jepa_dir)
+    jepa_v2_summary = export_jepa_seclm_v2_artifacts(args.jepa_dir)
 
     all_passed = (
         kcore_prov["passed"]
         and qc_res["all_passed"]
         and fips203["all_matched"]
         and (not toy_lwe["exact_subgroup_holds"])
+        and pqc_suite["all_gates_passed"]
         and jepa_summary["audits"]["length_deconfounded"]
         and jepa_summary["audits"]["zero_leakage_dedup_ok"]
+        and jepa_v2_summary["audits"]["zero_comments"]
+        and jepa_v2_summary["audits"]["length_deconfounded"]
+        and jepa_v2_summary["audits"]["zero_leakage_dedup_ok"]
     )
     report = {
-        "schema": "socrateai.cryptoshield.oss_pqc_quantum_loop/v1",
+        "schema": "socrateai.cryptoshield.oss_pqc_quantum_loop/v2",
         "all_passed": all_passed,
         "runux_kcore_provenance": kcore_prov,
         "qc_resistance": qc_res,
         "fips203_cross_language": fips203,
         "toy_lwe": toy_lwe,
+        "pqc_quantum_decryption_suite": {
+            "schema": pqc_suite["schema"],
+            "all_gates_passed": pqc_suite["all_gates_passed"],
+            "gate_checks": pqc_suite["gate_checks"],
+            "receipt_sha256": pqc_suite["receipt_sha256"],
+        },
         "jepa_seclm": jepa_summary,
+        "jepa_seclm_v2": jepa_v2_summary,
     }
     args.out_json.parent.mkdir(parents=True, exist_ok=True)
     args.out_json.write_text(json.dumps(report, indent=2) + "\n", encoding="utf-8")

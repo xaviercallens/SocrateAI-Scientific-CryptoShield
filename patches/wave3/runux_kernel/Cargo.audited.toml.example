@@ -1,0 +1,38 @@
+# Optional Audited Production RustCrypto Profile (Example Template)
+#
+# The default `patches/wave3/runux_kernel/Cargo.toml` stays 100% zero-dependency
+# for airgapped/offline `#![no_std]` builds.
+#
+# For regulated production deployments requiring independently audited,
+# constant-time, assembly-hardened primitives (all MIT OR Apache-2.0, compatible
+# with `deny.toml`), copy these dependencies into a downstream wrapper crate
+# and run:
+#   cargo deny check licenses
+#   cargo test --release
+#
+# NOTE: Verify latest patched crate versions against RustSec (`cargo audit`)
+# before deploying.
+
+[package]
+name = "runux-pqc-audited-wrapper"
+version = "0.1.0"
+edition = "2021"
+license = "MIT OR Apache-2.0"
+description = "Downstream wrapper template pairing CryptoShield/RunuX PQC policy with audited RustCrypto crates"
+
+[dependencies]
+# Core zero-unsafe RunuX policy, RFC 8784 PPK keyring, and envelope framing
+runux-pp26-4956-crypto-guard = { path = "." }
+
+# Audited MIT/Apache-2.0 RustCrypto PQC & symmetric primitives (enable in online builds)
+ml-kem = { version = "0.2", default-features = false, features = ["zeroize"] }       # FIPS 203 (ML-KEM-768 / ML-KEM-1024)
+ml-dsa = { version = "0.1", default-features = false, features = ["zeroize"] }       # FIPS 204 (ML-DSA-65 / ML-DSA-87)
+aes-gcm-siv = { version = "0.11", default-features = false, features = ["aes"] }     # RFC 8452 nonce-misuse-resistant AEAD
+sha3 = { version = "0.10", default-features = false }                                # FIPS 202 SHA-3 / SHAKE
+zeroize = { version = "1.8", default-features = false, features = ["derive"] }       # Compiler-resistant Drop zeroization
+
+[profile.release]
+opt-level = 3
+lto = "thin"
+codegen-units = 1
+panic = "abort"

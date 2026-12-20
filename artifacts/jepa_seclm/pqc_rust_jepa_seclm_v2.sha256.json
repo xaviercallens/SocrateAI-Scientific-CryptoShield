@@ -1,0 +1,17 @@
+{
+  "schema": "socrateai.jepa_seclm_seal/v2",
+  "file": "pqc_rust_jepa_seclm_v2.jsonl",
+  "file_sha256": "5cd1659056c543e5f88900e0a9823dffce855915e6fc9bb7762205d14cd8b2cd",
+  "candidate_set_sha256": "3da789c68fe8e30e83b83a6463875ba6fcf9bc9ac36759326aef891ae81cecdf",
+  "n_rows": 64,
+  "audits": {
+    "zero_comments": true,
+    "comment_hits": 0,
+    "length_auroc": 0.5654,
+    "length_deconfounded": true,
+    "max_test_train_jaccard": 0.3046,
+    "zero_leakage_dedup_ok": true,
+    "zero_secret_risk_score": 0,
+    "disjoint_splits": true
+  }
+}

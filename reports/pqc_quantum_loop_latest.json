@@ -1,5 +1,5 @@
 {
-  "schema": "socrateai.cryptoshield.oss_pqc_quantum_loop/v1",
+  "schema": "socrateai.cryptoshield.oss_pqc_quantum_loop/v2",
   "all_passed": true,
   "runux_kcore_provenance": {
     "passed": true,
@@ -55,12 +55,12 @@
       "mlkem1024_ek_bytes": 1568,
       "mlkem1024_ct_bytes": 1568,
       "timings_us": {
-        "mlkem768_keygen": 152.14,
-        "mlkem768_encaps": 186.72,
-        "mlkem768_decaps": 156.71,
-        "mlkem1024_keygen": 232.95,
-        "mlkem1024_encaps": 278.63,
-        "mlkem1024_decaps": 249.64
+        "mlkem768_keygen": 149.28,
+        "mlkem768_encaps": 183.02,
+        "mlkem768_decaps": 151.12,
+        "mlkem1024_keygen": 240.64,
+        "mlkem1024_encaps": 285.18,
+        "mlkem1024_decaps": 243.67
       },
       "checks": {
         "mlkem768_roundtrip": true,
@@ -247,6 +247,19 @@
     "bounded_error_matches": 6,
     "interpretation": "Noise `e in {-1, 0, 1}` destroys exact abelian subgroup linearity needed by naive Gaussian/period solvers. Full ML-KEM security relies on Module-LWE Core-SVP estimates (165b/232b quantum), not this toy illustration."
   },
+  "pqc_quantum_decryption_suite": {
+    "schema": "cryptoshield_pqc_quantum_resistance/1.0",
+    "all_gates_passed": true,
+    "gate_checks": {
+      "NC_PQC_01_classical_rsa_and_dlp_broken_live_by_shor_qft": true,
+      "NC_PQC_02_grover_recovers_toy_keys_and_rejects_broken_oracle": true,
+      "NC_PQC_03_lll_decrypts_weak_toy_lwe_and_fails_on_hardened_noise": true,
+      "NC_PQC_04_all_nist_lattice_and_hqc_meet_quantum_floors": true,
+      "NC_PQC_05_cryptoshield_hybrid_profiles_ge_128_quantum_bits": true,
+      "NC_PQC_06_classical_asymmetric_profiles_flagged_vulnerable": true
+    },
+    "receipt_sha256": "065ddede972c03288314fb03424afd9f75e6cbeb76b4dfc96682043e73c903d4"
+  },
   "jepa_seclm": {
     "schema": "hivemind.jepa_x2.honest_auroc/1",
     "oracle_schema": "hivemind.jepa_x.seclm_pqc_oracle/1",
@@ -288,5 +301,49 @@
       "disjoint_splits": true
     },
     "candidate_set_sha256": "7a5f00b0cc9d080a05a2819591da29f118297b0f1513e2c1ae14c108cfe203e2"
+  },
+  "jepa_seclm_v2": {
+    "schema": "hivemind.jepa_x2.honest_auroc/1",
+    "oracle_schema": "hivemind.jepa_x.seclm_pqc_oracle/2",
+    "domain": "rust_pqc_quantum_bounds_v2",
+    "epistemic_tag": "VERIFIED_MATH / OFFICIAL_POLICY",
+    "target_consumer": "xaviercallens/HiveMind (jepa-SecLM ker(V_0) SIGReg/DAPO)",
+    "candidates": {
+      "n": 64,
+      "oracle_pass": 32,
+      "oracle_fail": 32,
+      "train_tasks": 8,
+      "test_tasks": 8,
+      "by_kind_and_label": [
+        [
+          "localrename",
+          true
+        ],
+        [
+          "mutant",
+          false
+        ],
+        [
+          "reference",
+          true
+        ],
+        [
+          "wrong",
+          false
+        ]
+      ],
+      "dedup_rule": "char 5-gram Jaccard < 0.85 vs every train reference"
+    },
+    "audits": {
+      "zero_comments": true,
+      "comment_hits": 0,
+      "length_auroc": 0.5654,
+      "length_deconfounded": true,
+      "max_test_train_jaccard": 0.3046,
+      "zero_leakage_dedup_ok": true,
+      "zero_secret_risk_score": 0,
+      "disjoint_splits": true
+    },
+    "candidate_set_sha256": "3da789c68fe8e30e83b83a6463875ba6fcf9bc9ac36759326aef891ae81cecdf"
   }
 }
