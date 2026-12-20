@@ -12,6 +12,10 @@ Format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/) and Sema
 ## [Unreleased]
 
 ### Added
+- **Empirical Encrypt → Quantum-Decrypt → Complexity → Increase-Key Loop (`pqc_complexity_loop.py`, `scripts/run_alice_bob_complexity_loop.py`, CLI `keylength-loop`, `reports/pqc_complexity_loop.{json,md}`, `reports/alice_bob_complexity_loop.{json,md}`):**
+  - Fits empirical OLS log-log complexity exponents directly from live Grover runs (`k = 2..13` bits: `log₂(Q) = 0.5136·k - 0.525`, `R² = 0.99945` vs. classical `1.0000·k`, `57.69×` speedup at `13` bits) and Shor RSA qubit scaling (`qubits = 2.0000·n + 3.00`, `R² = 1.00000`).
+  - Maps a 35-cell **2D Toy-LWE Noise × Dimension phase diagram** (`n = 2..6 × |e| ∈ {0,1,2,4,8,12,18}`, `q = 97`): `B=20` broken by Kannan LLL, `R=14` resisted with honest Regev bit decryption intact, `E=1` noise overflow (`n=4, |e|<=18`), showing transition `8→12` (`n=2`) tightening down to `2→4` (`n=6`).
+  - Live **Alice & Bob Qiskit SDK** complexity loop (`2..6` bits on `EMU:40Q:LOGICAL_NOISELESS` / `LOGICAL_TARGET`, circuit depth, multi-qubit gates, runtime) + `EMU:6Q:PHYSICAL_CATS` `100 µs` phase-flip bias sweep (`nbar = 4, 6, 8, 12`, `0` remote QPU calls).
 - **Step-by-Step Quantum Decryption Key-Length Resistance Sweep (`pqc_keylength_sweep.py`, `scripts/run_alice_bob_keylength_sweep.py`, CLI `keylength-sweep`, `reports/pqc_keylength_sweep.{json,md}`, `reports/alice_bob_keylength_sweep.{json,md}`):** Starting at **2-bit keys** and stepping upward `+1` bit at a time:
   - Live exact Grover statevector sweep (`2..12` bits, `11/11` broken live; `2`-bit broken in `1` query at `p=1.0000`, `12`-bit in `50` queries at `40.96×` speedup) + analytical extrapolation pinpointing **`256` bits** as the minimum `128`-bit ideal quantum-resistant symmetric/PPK floor.
   - Live exact Shor QFT RSA sweep (`4..8` bits, `N=15..143`, `8/8` decrypted `c → m` end-to-end) confirming no practical RSA modulus achieves post-quantum resistance.

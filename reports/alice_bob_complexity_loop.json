@@ -1,0 +1,157 @@
+{
+  "schema": "socrateai.cryptoshield.alice_bob_complexity_loop/v1",
+  "epistemic_tag": "SIMULATED_EMULATOR",
+  "remote_qpu_calls": 0,
+  "shots_per_circuit": 1024,
+  "elapsed_seconds": 2.71,
+  "all_gates_passed": true,
+  "logical_grover_complexity": {
+    "rows": [
+      {
+        "key_bits": 2,
+        "keyspace_size": 4,
+        "grover_iterations": 1,
+        "circuit_depth": 10,
+        "multi_qubit_gates": 2,
+        "backends": {
+          "EMU:40Q:LOGICAL_NOISELESS": {
+            "target_prob": 1.0,
+            "runtime_ms": 156.14,
+            "plaintext_match": true,
+            "passed": true
+          },
+          "EMU:40Q:LOGICAL_TARGET": {
+            "target_prob": 1.0,
+            "runtime_ms": 47.43,
+            "plaintext_match": true,
+            "passed": true
+          }
+        }
+      },
+      {
+        "key_bits": 3,
+        "keyspace_size": 8,
+        "grover_iterations": 2,
+        "circuit_depth": 22,
+        "multi_qubit_gates": 4,
+        "backends": {
+          "EMU:40Q:LOGICAL_NOISELESS": {
+            "target_prob": 0.9502,
+            "runtime_ms": 10.73,
+            "plaintext_match": true,
+            "passed": true
+          },
+          "EMU:40Q:LOGICAL_TARGET": {
+            "target_prob": 0.9541,
+            "runtime_ms": 121.3,
+            "plaintext_match": true,
+            "passed": true
+          }
+        }
+      },
+      {
+        "key_bits": 4,
+        "keyspace_size": 16,
+        "grover_iterations": 3,
+        "circuit_depth": 32,
+        "multi_qubit_gates": 6,
+        "backends": {
+          "EMU:40Q:LOGICAL_NOISELESS": {
+            "target_prob": 0.9678,
+            "runtime_ms": 11.89,
+            "plaintext_match": true,
+            "passed": true
+          },
+          "EMU:40Q:LOGICAL_TARGET": {
+            "target_prob": 0.9561,
+            "runtime_ms": 433.57,
+            "plaintext_match": true,
+            "passed": true
+          }
+        }
+      },
+      {
+        "key_bits": 5,
+        "keyspace_size": 32,
+        "grover_iterations": 4,
+        "circuit_depth": 42,
+        "multi_qubit_gates": 8,
+        "backends": {
+          "EMU:40Q:LOGICAL_NOISELESS": {
+            "target_prob": 0.999,
+            "runtime_ms": 16.04,
+            "plaintext_match": true,
+            "passed": true
+          },
+          "EMU:40Q:LOGICAL_TARGET": {
+            "target_prob": 1.0,
+            "runtime_ms": 657.66,
+            "plaintext_match": true,
+            "passed": true
+          }
+        }
+      },
+      {
+        "key_bits": 6,
+        "keyspace_size": 64,
+        "grover_iterations": 6,
+        "circuit_depth": 62,
+        "multi_qubit_gates": 12,
+        "backends": {
+          "EMU:40Q:LOGICAL_NOISELESS": {
+            "target_prob": 0.9971,
+            "runtime_ms": 38.34,
+            "plaintext_match": true,
+            "passed": true
+          },
+          "EMU:40Q:LOGICAL_TARGET": {
+            "target_prob": 0.9961,
+            "runtime_ms": 1062.59,
+            "plaintext_match": true,
+            "passed": true
+          }
+        }
+      }
+    ],
+    "grover_iterations_log2_fit": {
+      "slope": 0.617,
+      "intercept": -1.034,
+      "r_squared": 0.97297
+    },
+    "circuit_depth_log2_fit": {
+      "slope": 0.6197,
+      "intercept": 2.3466,
+      "r_squared": 0.95532
+    }
+  },
+  "physical_cat_phase_noise_sweep": {
+    "rows": [
+      {
+        "average_nb_photons": 4.0,
+        "phase_flip_error_prob": 0.0518,
+        "fidelity_plus_state": 0.9482,
+        "runtime_ms": 31.04
+      },
+      {
+        "average_nb_photons": 6.0,
+        "phase_flip_error_prob": 0.0615,
+        "fidelity_plus_state": 0.9385,
+        "runtime_ms": 17.22
+      },
+      {
+        "average_nb_photons": 8.0,
+        "phase_flip_error_prob": 0.0723,
+        "fidelity_plus_state": 0.9277,
+        "runtime_ms": 17.0
+      },
+      {
+        "average_nb_photons": 12.0,
+        "phase_flip_error_prob": 0.1143,
+        "fidelity_plus_state": 0.8857,
+        "runtime_ms": 17.89
+      }
+    ],
+    "phase_flip_grows_with_nbar": true,
+    "interpretation": "Higher photon number nbar exponentially suppresses bit-flips while increasing linear phase-flips, explaining why multi-qubit Grover key search requires fault-tolerant logical cat qubits (repetition code) rather than raw physical cats."
+  }
+}
