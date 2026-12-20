@@ -1160,12 +1160,14 @@ RUNUX_LIB_RS = """#![cfg_attr(not(test), no_std)]
 #![deny(clippy::all)]
 //! RunuX Cryptographic Policy & RFC 8784 PPK Guard Crate (`v0.3.0-wave3`).
 //!
-//! Integrates with `xaviercallens/rust-linux-mini-kernel`:
+//! Integrates with `xaviercallens/runux` (`7e60f35`) and `xaviercallens/rust-linux-mini-kernel`:
+//! - `runux_kcore`: Verified pure-`core`, zero-alloc, zero-unsafe RunuX primitives (`Bitmap`, `LogRing`, `Queue`, `udp`) + L2/L3/L4 RFC 1071 checksum-verified frame guards.
 //! - `pp26_4956_ebpf_guard`: Wire-level TLS 1.3 (incl. HRR) & IKEv2 filter + post-decrypt IKE_AUTH validator.
 //! - `esp_rfc8784_ppk`: Fail-closed RFC 8784 PPK keyring (`AtomicU8` SeqCst Drop zeroize), `ct_eq` & ESP SA guard.
 
 pub mod esp_rfc8784_ppk;
 pub mod pp26_4956_ebpf_guard;
+pub mod runux_kcore;
 """
 
 RUNUX_EBPF_GUARD_RS = r"""//! RunuX `ebpf_firewall` Extension — NSA PP-26-4956 Action 2/6 & RFC 8784 Wire Filter.
@@ -3254,6 +3256,10 @@ use runux_pp26_4956_crypto_guard::pp26_4956_ebpf_guard::{
     is_tls_hybrid_group, is_tls_pq_or_hybrid_group, FilterVerdict, TlsObservations, TlsPolicy,
     MAX_HANDSHAKE_FRAGMENTS, MAX_REASSEMBLED_HANDSHAKE_LEN, TLS_HRR_RANDOM,
 };
+use runux_pp26_4956_crypto_guard::runux_kcore::{
+    AuditEventQueue, TelemetryRing, UPSTREAM_COMMIT as RUNUX_KCORE_COMMIT,
+    UPSTREAM_REPO as RUNUX_KCORE_REPO,
+};
 use std::collections::HashMap;
 use std::env;
 use std::io::{self, Read, Write};
@@ -3268,6 +3274,8 @@ const DEFAULT_MAX_CONCURRENT_CONNS: usize = 256;
 const DEFAULT_MAX_CONNS_PER_IP: usize = 32;
 const DEFAULT_MAX_IKE_INFLIGHT: usize = 64;
 const MAX_HEALTH_CONNS: usize = 8;
+const RUNUX_RING_BYTES: usize = 16_384;
+const RUNUX_AUDIT_QUEUE_CAP: usize = 256;
 const DEFAULT_HANDSHAKE_TIMEOUT: Duration = Duration::from_secs(5);
 const DEFAULT_IDLE_TIMEOUT: Duration = Duration::from_secs(300);
 const DEFAULT_IKE_UPSTREAM_TIMEOUT: Duration = Duration::from_secs(1);
@@ -3377,10 +3385,18 @@ struct Metrics {
     ike_inflight: AtomicUsize,
     health_conns: AtomicUsize,
     per_ip: Mutex<HashMap<IpAddr, usize>>,
+    max_tracked_ips: AtomicUsize,
+    telemetry_ring: Mutex<TelemetryRing<RUNUX_RING_BYTES>>,
+    audit_queue: Mutex<AuditEventQueue<RUNUX_AUDIT_QUEUE_CAP>>,
 }
 
 impl Metrics {
+    #[cfg(test)]
     fn new() -> Self {
+        Self::with_max_tracked_ips(DEFAULT_MAX_CONCURRENT_CONNS)
+    }
+
+    fn with_max_tracked_ips(max_tracked_ips: usize) -> Self {
         Self {
             tls_allowed: AtomicU64::new(0),
             tls_dropped: AtomicU64::new(0),
@@ -3402,7 +3418,44 @@ impl Metrics {
             ike_inflight: AtomicUsize::new(0),
             health_conns: AtomicUsize::new(0),
             per_ip: Mutex::new(HashMap::new()),
+            max_tracked_ips: AtomicUsize::new(max_tracked_ips.max(1)),
+            telemetry_ring: Mutex::new(TelemetryRing::new()),
+            audit_queue: Mutex::new(AuditEventQueue::new()),
         }
+    }
+
+    fn record_audit_event(&self, proto: &str, verdict: &str, reason: &str) {
+        let proto_code = match proto {
+            "tls" => 1u32,
+            "ikev2" => 2u32,
+            "quic" => 3u32,
+            _ => 0u32,
+        };
+        let reason_code = match verdict {
+            "DROP" => 100u32,
+            "WOULD_DROP" => 200u32,
+            "ALLOW" => 300u32,
+            _ => 0u32,
+        };
+        if let Ok(mut ring) = self.telemetry_ring.lock() {
+            ring.push_event(proto.as_bytes());
+            ring.push_event(verdict.as_bytes());
+            ring.push_event(reason.as_bytes());
+        }
+        if let Ok(mut q) = self.audit_queue.lock() {
+            let _ = q.push_code(proto_code, reason_code);
+        }
+    }
+
+    fn runux_ring_events(&self) -> u64 {
+        self.telemetry_ring.lock().map(|r| r.events_pushed()).unwrap_or(0)
+    }
+
+    fn runux_queue_stats(&self) -> (usize, u64) {
+        self.audit_queue
+            .lock()
+            .map(|q| (q.len(), q.dropped_overflow()))
+            .unwrap_or((0, 0))
     }
 
     fn record_client_hello(&self, obs: &TlsObservations) {
@@ -3433,7 +3486,7 @@ impl Metrics {
         }
     }
 
-    /// Reserve one connection slot for `ip` (0 = unlimited); returns false when the cap is reached.
+    /// Reserve one connection slot for `ip` (0 = unlimited); returns false when the cap or hard IP-table bound is reached.
     fn try_acquire_ip(&self, ip: IpAddr, cap: usize) -> bool {
         if cap == 0 {
             return true;
@@ -3441,6 +3494,10 @@ impl Metrics {
         let Ok(mut map) = self.per_ip.lock() else {
             return false;
         };
+        let max_ips = self.max_tracked_ips.load(Ordering::Relaxed);
+        if !map.contains_key(&ip) && map.len() >= max_ips {
+            return false;
+        }
         let n = map.entry(ip).or_insert(0);
         if *n >= cap {
             return false;
@@ -3660,10 +3717,11 @@ fn read_handshake_allowing_one_ccs(
     }
 }
 
-/// Apply the firewall mode to a policy failure: count and log it, and return `true` when the
-/// connection or datagram may continue (monitor mode).
+/// Apply the firewall mode to a policy failure: count, record in the bounded RunuX audit ring/queue,
+/// log it, and return `true` when the connection or datagram may continue (monitor mode).
 fn policy_gate(
     cfg: &Config,
+    metrics: &Metrics,
     dropped: &AtomicU64,
     would_drop: &AtomicU64,
     proto: &str,
@@ -3677,6 +3735,7 @@ fn policy_gate(
     } else {
         would_drop.fetch_add(1, Ordering::Relaxed);
     }
+    metrics.record_audit_event(proto, verdict, reason);
     log_event(proto, dir, peer, verdict, reason);
     action == FwAction::Forward
 }
@@ -3706,7 +3765,7 @@ fn handle_tls_client(
     let would_dropped = std::cell::Cell::new(false);
     let gate = |dir: &str, reason: &str| {
         would_dropped.set(true);
-        policy_gate(cfg, &m.tls_dropped, &m.tls_would_drop, "tls", dir, peer, reason)
+        policy_gate(cfg, m, &m.tls_dropped, &m.tls_would_drop, "tls", dir, peer, reason)
     };
     let client_policy = cfg.tls_policy();
     let server_policy = cfg.server_tls_policy();
@@ -3886,6 +3945,7 @@ fn run_tls_proxy(listener: TcpListener, upstream: SocketAddr, cfg: Arc<Config>, 
         if !metrics.try_acquire_ip(peer.ip(), cfg.max_conns_per_ip) {
             metrics.per_ip_rejected.fetch_add(1, Ordering::Relaxed);
             metrics.tls_dropped.fetch_add(1, Ordering::Relaxed);
+            metrics.record_audit_event("tls", "DROP", "MAX_CONNS_PER_IP");
             log_event("tls", "client", peer, "DROP", "MAX_CONNS_PER_IP");
             continue;
         }
@@ -3893,6 +3953,7 @@ fn run_tls_proxy(listener: TcpListener, upstream: SocketAddr, cfg: Arc<Config>, 
         if metrics.active_conns.fetch_add(1, Ordering::AcqRel) >= cfg.max_conns {
             metrics.active_conns.fetch_sub(1, Ordering::AcqRel);
             metrics.tls_dropped.fetch_add(1, Ordering::Relaxed);
+            metrics.record_audit_event("tls", "DROP", "MAX_CONCURRENT_CONNS");
             log_event("tls", "client", peer, "DROP", "MAX_CONCURRENT_CONNS");
             continue;
         }
@@ -3938,13 +3999,14 @@ fn run_ike_proxy(sock: UdpSocket, upstream: SocketAddr, cfg: Arc<Config>, metric
         };
         let dec = inspect_ike_datagram(&cfg, &buf[..n]);
         if dec.verdict != FilterVerdict::Allow
-            && !policy_gate(&cfg, &metrics.ike_dropped, &metrics.ike_would_drop, "ikev2", "client", peer, &format!("{:?}", dec.reason))
+            && !policy_gate(&cfg, &metrics, &metrics.ike_dropped, &metrics.ike_would_drop, "ikev2", "client", peer, &format!("{:?}", dec.reason))
         {
             continue;
         }
         if metrics.ike_inflight.fetch_add(1, Ordering::AcqRel) >= cfg.max_ike_inflight {
             metrics.ike_inflight.fetch_sub(1, Ordering::AcqRel);
             metrics.ike_dropped.fetch_add(1, Ordering::Relaxed);
+            metrics.record_audit_event("ikev2", "DROP", "MAX_IKE_INFLIGHT");
             log_event("ikev2", "client", peer, "DROP", "MAX_IKE_INFLIGHT");
             continue;
         }
@@ -3972,7 +4034,7 @@ fn run_ike_proxy(sock: UdpSocket, upstream: SocketAddr, cfg: Arc<Config>, metric
                     if let Ok(rn) = up.recv(&mut resp) {
                         let rdec = inspect_ike_datagram(&cfg_c, &resp[..rn]);
                         if rdec.verdict == FilterVerdict::Allow
-                            || policy_gate(&cfg_c, &met_c.ike_dropped, &met_c.ike_would_drop, "ikev2", "server", peer, &format!("{:?}", rdec.reason))
+                            || policy_gate(&cfg_c, &met_c, &met_c.ike_dropped, &met_c.ike_would_drop, "ikev2", "server", peer, &format!("{:?}", rdec.reason))
                         {
                             let _ = reply_sock.send_to(&resp[..rn], peer);
                         }
@@ -3995,6 +4057,7 @@ fn run_quic_drop_listener(sock: UdpSocket, metrics: Arc<Metrics>) {
         let dec = inspect_quic_packet(&buf[..n]);
         if dec.verdict != FilterVerdict::Allow {
             metrics.quic_dropped.fetch_add(1, Ordering::Relaxed);
+            metrics.record_audit_event("quic", "DROP", "QUIC_BYPASS_BLOCKED");
             log_event("quic", "client", peer, "DROP", "QUIC_BYPASS_BLOCKED");
         }
     }
@@ -4003,6 +4066,7 @@ fn run_quic_drop_listener(sock: UdpSocket, metrics: Arc<Metrics>) {
 fn health_route_response(req_str: &str, cfg: &Config, metrics: &Metrics) -> (&'static str, String) {
     let first_line = req_str.lines().next().unwrap_or("").trim_end_matches('\r');
     if matches!(first_line, "GET /metrics HTTP/1.1" | "GET /metrics HTTP/1.0") {
+        let (queue_len, queue_dropped) = metrics.runux_queue_stats();
         (
             "200 OK",
             format!(
@@ -4015,7 +4079,8 @@ fn health_route_response(req_str: &str, cfg: &Config, metrics: &Metrics) -> (&'s
                     "\"active_conns\":{},\"ike_inflight\":{},\"require_hybrid_pqc\":{},\"strict_client_groups\":{},",
                     "\"strict_client_ciphers\":{},\"ppk_mandatory\":{},\"allow_ech\":{},\"ike_udp_encap\":{},",
                     "\"max_conns\":{},\"max_conns_per_ip\":{},\"max_ike_inflight\":{},",
-                    "\"handshake_timeout_secs\":{},\"idle_timeout_secs\":{}}}"
+                    "\"handshake_timeout_secs\":{},\"idle_timeout_secs\":{},",
+                    "\"runux_kcore_commit\":\"{}\",\"runux_ring_events\":{},\"runux_queue_len\":{},\"runux_queue_dropped\":{}}}"
                 ),
                 cfg.mode.as_str(),
                 metrics.tls_allowed.load(Ordering::Relaxed),
@@ -4047,6 +4112,30 @@ fn health_route_response(req_str: &str, cfg: &Config, metrics: &Metrics) -> (&'s
                 cfg.max_ike_inflight,
                 cfg.handshake_timeout.as_secs(),
                 cfg.idle_timeout.map(|d| d.as_secs()).unwrap_or(0),
+                RUNUX_KCORE_COMMIT,
+                metrics.runux_ring_events(),
+                queue_len,
+                queue_dropped,
+            ),
+        )
+    } else if matches!(first_line, "GET /runux-status HTTP/1.1" | "GET /runux-status HTTP/1.0") {
+        let (queue_len, queue_dropped) = metrics.runux_queue_stats();
+        (
+            "200 OK",
+            format!(
+                concat!(
+                    "{{\"engine\":\"runux-kcore\",\"upstream_repo\":\"{}\",\"commit\":\"{}\",",
+                    "\"ring_capacity_bytes\":{},\"events_pushed\":{},\"queue_capacity\":{},",
+                    "\"queue_len\":{},\"queue_dropped\":{},\"max_tracked_ips\":{}}}"
+                ),
+                RUNUX_KCORE_REPO,
+                RUNUX_KCORE_COMMIT,
+                RUNUX_RING_BYTES,
+                metrics.runux_ring_events(),
+                RUNUX_AUDIT_QUEUE_CAP,
+                queue_len,
+                queue_dropped,
+                metrics.max_tracked_ips.load(Ordering::Relaxed),
             ),
         )
     } else if matches!(first_line, "GET /healthz HTTP/1.1" | "GET /healthz HTTP/1.0") {
@@ -4287,7 +4376,7 @@ fn main() {
         }
     });
 
-    let metrics = Arc::new(Metrics::new());
+    let metrics = Arc::new(Metrics::with_max_tracked_ips(cfg.max_conns));
     let mut handles = Vec::new();
 
     if let Some((listener, upstream)) = tls_bound {
@@ -4784,6 +4873,42 @@ mod tests {
         assert_eq!(metrics.ch_inspected.load(Ordering::Relaxed), 1);
         assert_eq!(metrics.ch_hybrid_offered.load(Ordering::Relaxed), 0);
         assert_eq!(metrics.sh_hybrid_selected.load(Ordering::Relaxed), 0);
+        assert!(metrics.runux_ring_events() >= 6, "both WOULD_DROP events recorded in RunuX ring");
+        assert_eq!(metrics.runux_queue_stats(), (2, 0));
+    }
+
+    #[test]
+    fn runux_kcore_bounded_ip_table_queue_overflow_and_status_route() {
+        let cfg = parse_args_from(&s(&["bin", "--health-listen", "127.0.0.1:0"])).unwrap();
+        let m = Metrics::with_max_tracked_ips(2);
+        let ip1: IpAddr = "192.0.2.1".parse().unwrap();
+        let ip2: IpAddr = "192.0.2.2".parse().unwrap();
+        let ip3: IpAddr = "192.0.2.3".parse().unwrap();
+        assert!(m.try_acquire_ip(ip1, 4));
+        assert!(m.try_acquire_ip(ip2, 4));
+        assert!(!m.try_acquire_ip(ip3, 4), "hard max_tracked_ips bound must reject new IP");
+        assert!(m.try_acquire_ip(ip1, 4), "existing tracked IP remains usable below per-IP cap");
+        m.release_ip(ip1);
+        m.release_ip(ip1);
+        assert!(m.try_acquire_ip(ip3, 4), "freed IP slot must accept a new IP");
+
+        for _ in 0..(RUNUX_AUDIT_QUEUE_CAP + 5) {
+            m.record_audit_event("quic", "DROP", "QUIC_BYPASS_BLOCKED");
+        }
+        assert_eq!(m.runux_queue_stats(), (RUNUX_AUDIT_QUEUE_CAP, 5));
+        assert_eq!(m.runux_ring_events(), (RUNUX_AUDIT_QUEUE_CAP as u64 + 5) * 3);
+
+        let (st_m, body_m) = health_route_response("GET /metrics HTTP/1.1\r\n", &cfg, &m);
+        assert_eq!(st_m, "200 OK");
+        assert!(body_m.contains("\"runux_kcore_commit\":\"7e60f35\""));
+        assert!(body_m.contains("\"runux_queue_dropped\":5"));
+
+        let (st_r, body_r) = health_route_response("GET /runux-status HTTP/1.1\r\n", &cfg, &m);
+        assert_eq!(st_r, "200 OK");
+        assert!(body_r.contains("\"engine\":\"runux-kcore\""));
+        assert!(body_r.contains("\"upstream_repo\":\"xaviercallens/runux\""));
+        assert!(body_r.contains("\"max_tracked_ips\":2"));
+        assert!(body_r.contains("\"queue_dropped\":5"));
     }
 }
 """
@@ -4816,6 +4941,19 @@ def generate_wave3_patch_kit(out_dir: Path) -> Dict[str, Any]:
                     "drop_zeroize": "AtomicU8 Ordering::SeqCst + compiler_fence(SeqCst) on PpkSecret & EspChildSa",
                     "reserved_spi_rejected": "spi < 256 (RFC 4303 §2.1)",
                     "host_toolchain_verified": "rustc 1.100.1 / cargo 1.100.1 (x86_64-unknown-linux-gnu)",
+                    "runux_kcore_integration": {
+                        "upstream_repo": "xaviercallens/runux",
+                        "upstream_commit": "7e60f35",
+                        "license": "MIT",
+                        "modules": ["bitmap", "logring", "queue", "udp"],
+                        "provenance_file": "src/runux_kcore/UPSTREAM_PROVENANCE.json",
+                        "daemon_hardening": [
+                            "TelemetryRing<16384> fixed-size zero-alloc forensic ring",
+                            "AuditEventQueue<256> non-blocking bounded FIFO queue with overflow counter",
+                            "max_tracked_ips explicit hard cap on per_ip HashMap",
+                            "GET /runux-status read-only kernel telemetry endpoint",
+                        ],
+                    },
                 },
                 "tls_allowed_groups_strict_interim": [TLS_GROUP_NAMES[g] for g in sorted(TLS_PP26_4956_ALLOWED_GROUPS)],
                 "tls_forbidden_legacy_groups": [TLS_GROUP_NAMES[g] for g in sorted(TLS_FORBIDDEN_LEGACY_GROUPS)],
@@ -4837,6 +4975,10 @@ def generate_wave3_patch_kit(out_dir: Path) -> Dict[str, Any]:
         )
         + "\n",
     }
+
+    from .runux_kcore_bundle import RUNUX_KCORE_BUNDLE_FILES
+
+    files_map.update(RUNUX_KCORE_BUNDLE_FILES)
 
     written: List[str] = []
     for rel, content in files_map.items():

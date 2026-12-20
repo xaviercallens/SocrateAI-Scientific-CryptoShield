@@ -1,0 +1,20 @@
+# License gate for every dependency (synced from xaviercallens/runux@7e60f35).
+# Run:
+#   cargo deny --manifest-path patches/wave3/runux_kernel/Cargo.toml check licenses
+# Anything not listed, GPL included, is refused.
+[graph]
+all-features = true
+
+[licenses]
+allow = [
+    "MIT",
+    "Apache-2.0",
+    "0BSD",
+    "BSD-2-Clause",
+    "BSD-3-Clause",
+    "Zlib",
+    "ISC",
+    "Unicode-3.0",
+    "Unicode-DFS-2016",
+]
+unused-allowed-license = "allow"

@@ -964,9 +964,10 @@ class TestWave3Deliverables(unittest.TestCase):
 
         with tempfile.TemporaryDirectory() as td:
             w3 = generate_wave3_patch_kit(Path(td) / "w3")
-            self.assertEqual(w3["file_count"], 6)
+            self.assertEqual(w3["file_count"], 13)
             lib_rs = (Path(td) / "w3/runux_kernel/src/lib.rs").read_text(encoding="utf-8")
             self.assertIn("#![forbid(unsafe_code)]", lib_rs)
+            self.assertIn("pub mod runux_kcore;", lib_rs)
             fw_rs = (Path(td) / "w3/runux_kernel/src/bin/runux_crypto_fw.rs").read_text(encoding="utf-8")
             self.assertIn("#![forbid(unsafe_code)]", fw_rs)
 

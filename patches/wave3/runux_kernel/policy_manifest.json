@@ -16,7 +16,25 @@
     "constant_time_compare": "ct_eq wired into PpkSecret::verify_ppk_id",
     "drop_zeroize": "AtomicU8 Ordering::SeqCst + compiler_fence(SeqCst) on PpkSecret & EspChildSa",
     "reserved_spi_rejected": "spi < 256 (RFC 4303 \u00a72.1)",
-    "host_toolchain_verified": "rustc 1.100.1 / cargo 1.100.1 (x86_64-unknown-linux-gnu)"
+    "host_toolchain_verified": "rustc 1.100.1 / cargo 1.100.1 (x86_64-unknown-linux-gnu)",
+    "runux_kcore_integration": {
+      "upstream_repo": "xaviercallens/runux",
+      "upstream_commit": "7e60f35",
+      "license": "MIT",
+      "modules": [
+        "bitmap",
+        "logring",
+        "queue",
+        "udp"
+      ],
+      "provenance_file": "src/runux_kcore/UPSTREAM_PROVENANCE.json",
+      "daemon_hardening": [
+        "TelemetryRing<16384> fixed-size zero-alloc forensic ring",
+        "AuditEventQueue<256> non-blocking bounded FIFO queue with overflow counter",
+        "max_tracked_ips explicit hard cap on per_ip HashMap",
+        "GET /runux-status read-only kernel telemetry endpoint"
+      ]
+    }
   },
   "tls_allowed_groups_strict_interim": [
     "secp384r1",
