@@ -2,7 +2,7 @@
 
 Ce dossier contient la version grand public en français expliquant le chiffrement, les risques sur les courbes elliptiques (`ECC P-256`), les avancées de l'IA et des mathématiques, l'approche post-quantique (`ML-KEM`), notre expérience Linux `2 → 22` bits et la solution open source **SocrateAI CryptoShield & RunuX**.
 
-> **Statut :** Manuscrit préparé pour dépôt sur **Zenodo** (non encore déposé ; aucun DOI attribué à ce stade).
+> **Statut :** **Publié sur Zenodo** — DOI : [`10.5281/zenodo.25485490`](https://doi.org/10.5281/zenodo.25485490) · Page : <https://zenodo.org/record/25485490> (`CC-BY-4.0`, prépublication ouverte non évaluée par les pairs).
 
 ## Contenu
 - `cryptoshield_tout_public_fr.tex` — source LaTeX complète (compilable avec `pdflatex`).
