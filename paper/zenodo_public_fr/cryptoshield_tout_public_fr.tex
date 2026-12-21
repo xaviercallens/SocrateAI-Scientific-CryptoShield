@@ -43,8 +43,8 @@
 
 \pagestyle{fancy}
 \fancyhf{}
-\fancyhead[L]{\small\color{gray}SocrateAI CryptoShield — Guide tout public (prêt pour Zenodo)}
-\fancyhead[R]{\small\color{gray}Décembre 2026}
+\fancyhead[L]{\small\color{gray}SocrateAI CryptoShield — Guide tout public}
+\fancyhead[R]{\small\color{gray}DOI : 10.5281/zenodo.25485490}
 \fancyfoot[C]{\small\color{gray}\thepage}
 \renewcommand{\headrulewidth}{0.4pt}
 
@@ -112,12 +112,12 @@
   \vspace{0.12cm}
   {\small 21 décembre 2026 \quad$\cdot$\quad Licence du texte : CC-BY-4.0 \quad$\cdot$\quad Code : Open Source\par}
   \vspace{0.12cm}
-  {\small\url{https://github.com/xaviercallens/SocrateAI-Scientific-CryptoShield}\par}
+  {\small\href{https://doi.org/10.5281/zenodo.25485490}{DOI : 10.5281/zenodo.25485490}\\\url{https://github.com/xaviercallens/SocrateAI-Scientific-CryptoShield}\par}
 
   \vspace{0.55cm}
   \begin{encadre}[slatebg]{Statut du manuscrit et transparence scientifique}
     \footnotesize
-    \textbf{Manuscrit préparé pour dépôt sur Zenodo} (non encore déposé ; aucun DOI n'est encore attribué).\\
+    \textbf{Prépublication ouverte déposée sur Zenodo} — DOI : \href{https://doi.org/10.5281/zenodo.25485490}{\texttt{10.5281/zenodo.25485490}} (non évaluée par les pairs ; licence CC-BY-4.0).\\
     Toutes les expériences de déchiffrement quantique présentées ici sont exécutées \textbf{\emph{in silico} sur des processeurs classiques locaux} (une petite machine Linux à 2~vCPU / 8~GB de RAM et l'émulateur CPU local \texttt{AliceBobLocalProvider}, avec \textbf{zéro appel à un ordinateur quantique réel}).\\
     Les clés testées sont exclusivement des \textbf{clés jouets auto-générées} et les projections à grande taille (256~bits, 2048~bits) sont explicitement distinguées des mesures directes. L'enveloppe cryptographique Rust \texttt{SXPQ} v1 décrite en section~7 est une \textbf{implémentation de référence expérimentale} (non validée FIPS~140-3).
   \end{encadre}
@@ -318,7 +318,7 @@ La figure~\ref{fig:scenarios} compare la marge de sécurité restante (en bits e
 \subsection{Limites honnêtes}
 Pour rester irréprochable scientifiquement, voici ce que ce travail \textbf{ne prétend pas} établir :
 \begin{itemize}
-  \item Ce document \textbf{n'est pas encore publié} sur Zenodo et n'a pas fait l'objet d'un \textbf{audit indépendant par un tiers}.
+  \item Ce document est une \textbf{prépublication ouverte non évaluée par les pairs} et n'a pas fait l'objet d'un \textbf{audit indépendant par un tiers}.
   \item Nos mesures quantiques sont \textbf{simulées \emph{in silico}} sur CPU local (aucun ordinateur quantique physique distant n'a été utilisé).
   \item Les preuves Lean~4 vérifient la logique des règles, les tailles de trames et les inégalités arithmétiques — elles ne démontrent pas l'inviolabilité asymptotique de \texttt{MLWE}, la sécurité de \texttt{SHAKE256}, ni l'absence de fuites physiques (canaux auxiliaires) sur un processeur réel.
   \item L'enveloppe Rust \texttt{SXPQ} est une \textbf{référence expérimentale} (non validée FIPS~140-3). En production réglementée, il convient d'utiliser des bibliothèques auditées (OpenSSL~3.5+, BoringSSL, liboqs ou RustCrypto via notre modèle \texttt{Cargo.audited.toml.example}).
