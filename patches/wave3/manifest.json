@@ -1,15 +1,17 @@
 {
   "kit_version": "0.3.0-wave3",
   "scope": "Wave 3 RunuX Rust #[no_std] eBPF PP-26-4956 Filter, ESP RFC 8784 PPK Mixer & E_8/Golay Bounds",
-  "file_count": 17,
+  "file_count": 20,
   "files": [
     "runux_kernel/Cargo.toml",
     "runux_kernel/deny.toml",
     "runux_kernel/policy_manifest.json",
     "runux_kernel/src/bin/runux_crypto_fw.rs",
     "runux_kernel/src/bin/runux_pqc_probe.rs",
+    "runux_kernel/src/chacha20_poly1305.rs",
     "runux_kernel/src/esp_rfc8784_ppk.rs",
     "runux_kernel/src/fips202.rs",
+    "runux_kernel/src/hqc_code_kem.rs",
     "runux_kernel/src/lib.rs",
     "runux_kernel/src/mlkem_fips203.rs",
     "runux_kernel/src/pp26_4956_ebpf_guard.rs",
@@ -19,6 +21,7 @@
     "runux_kernel/src/runux_kcore/logring.rs",
     "runux_kernel/src/runux_kcore/mod.rs",
     "runux_kernel/src/runux_kcore/queue.rs",
-    "runux_kernel/src/runux_kcore/udp.rs"
+    "runux_kernel/src/runux_kcore/udp.rs",
+    "runux_kernel/src/wots_hash_sig.rs"
   ]
 }
