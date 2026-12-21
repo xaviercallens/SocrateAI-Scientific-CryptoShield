@@ -1,0 +1,374 @@
+\documentclass[11pt,a4paper]{article}
+
+\usepackage[utf8]{inputenc}
+\usepackage[T1]{fontenc}
+\usepackage[french]{babel}
+\usepackage[a4paper,margin=2.1cm,top=2.2cm,bottom=2.2cm]{geometry}
+\usepackage{mathpazo}
+\usepackage{microtype}
+\usepackage{amsmath,amssymb}
+\usepackage{graphicx}
+\usepackage{booktabs}
+\usepackage{tabularx}
+\usepackage{array}
+\usepackage{xcolor}
+\usepackage{fancyhdr}
+\usepackage{tcolorbox}
+\usepackage{listings}
+\usepackage{parskip}
+\usepackage{hyperref}
+
+\tcbuselibrary{skins,breakable}
+
+% Palette sobrie et lisible (impression + ecran)
+\definecolor{navy}{HTML}{0F172A}
+\definecolor{sky}{HTML}{0284C7}
+\definecolor{forest}{HTML}{15803D}
+\definecolor{amber}{HTML}{B45309}
+\definecolor{crimson}{HTML}{B91C1C}
+\definecolor{slatebg}{HTML}{F8FAFC}
+\definecolor{softgreen}{HTML}{F0FDF4}
+\definecolor{softamber}{HTML}{FFFBEB}
+\definecolor{softsky}{HTML}{F0F9FF}
+
+\hypersetup{
+  colorlinks=true,
+  linkcolor=navy,
+  urlcolor=sky,
+  citecolor=forest,
+  pdftitle={Comprendre le chiffrement, les courbes elliptiques (ECC), l'IA et le post-quantique — SocrateAI CryptoShield},
+  pdfauthor={Xavier Callens — SocrateAI Scientific Cryptography},
+  pdfsubject={Vulgarisation scientifique, cryptographie post-quantique, Experience Linux 2-22 bits, CryptoShield et RunuX}
+}
+
+\pagestyle{fancy}
+\fancyhf{}
+\fancyhead[L]{\small\color{gray}SocrateAI CryptoShield — Guide tout public (prêt pour Zenodo)}
+\fancyhead[R]{\small\color{gray}Décembre 2026}
+\fancyfoot[C]{\small\color{gray}\thepage}
+\renewcommand{\headrulewidth}{0.4pt}
+
+\newtcolorbox{encadre}[2][softsky]{
+  colback=#1,
+  colframe=sky,
+  boxrule=0.8pt,
+  arc=3pt,
+  left=10pt,right=10pt,top=7pt,bottom=7pt,
+  fonttitle=\bfseries\small,
+  title=#2,
+  breakable
+}
+
+\newtcolorbox{prudence}[1]{
+  colback=softamber,
+  colframe=amber,
+  boxrule=0.8pt,
+  arc=3pt,
+  left=10pt,right=10pt,top=7pt,bottom=7pt,
+  fonttitle=\bfseries\small,
+  title=#1,
+  breakable
+}
+
+\newtcolorbox{essentiel}[1]{
+  colback=softgreen,
+  colframe=forest,
+  boxrule=0.8pt,
+  arc=3pt,
+  left=10pt,right=10pt,top=7pt,bottom=7pt,
+  fonttitle=\bfseries\small,
+  title=#1,
+  breakable
+}
+
+\lstset{
+  basicstyle=\ttfamily\footnotesize,
+  backgroundcolor=\color{slatebg},
+  frame=single,
+  rulecolor=\color{gray!40},
+  breaklines=true,
+  columns=fullflexible,
+  keepspaces=true,
+  showstringspaces=false,
+  xleftmargin=4pt,xrightmargin=4pt,aboveskip=6pt,belowskip=6pt
+}
+
+\begin{document}
+
+% ==================== PAGE DE TITRE ====================
+\begin{titlepage}
+  \centering
+  \vspace*{0.2cm}
+  {\footnotesize\bfseries\color{sky}SOCRATEAI SCIENTIFIC CRYPTOGRAPHY \quad$\cdot$\quad VULGARISATION SCIENTIFIQUE \& NOTE REPRODUCTIBLE\par}
+  \vspace{0.55cm}
+  {\LARGE\bfseries\color{navy}Comprendre le chiffrement, les risques sur les courbes elliptiques (ECC), l'intelligence artificielle et la transition post-quantique\par}
+  \vspace{0.35cm}
+  {\large\color{gray!35!black}Une expérience reproductible sur petite machine Linux (de 2 à 22 bits), expliquée en mots simples, avec la solution open source \textbf{CryptoShield} et \textbf{RunuX}\par}
+  \vspace{0.6cm}
+
+  {\large\bfseries Xavier Callens\par}
+  \vspace{0.12cm}
+  {\normalsize SocrateAI Scientific Cryptography\par}
+  \vspace{0.12cm}
+  {\small 21 décembre 2026 \quad$\cdot$\quad Licence du texte : CC-BY-4.0 \quad$\cdot$\quad Code : Open Source\par}
+  \vspace{0.12cm}
+  {\small\url{https://github.com/xaviercallens/SocrateAI-Scientific-CryptoShield}\par}
+
+  \vspace{0.55cm}
+  \begin{encadre}[slatebg]{Statut du manuscrit et transparence scientifique}
+    \footnotesize
+    \textbf{Manuscrit préparé pour dépôt sur Zenodo} (non encore déposé ; aucun DOI n'est encore attribué).\\
+    Toutes les expériences de déchiffrement quantique présentées ici sont exécutées \textbf{\emph{in silico} sur des processeurs classiques locaux} (une petite machine Linux à 2~vCPU / 8~GB de RAM et l'émulateur CPU local \texttt{AliceBobLocalProvider}, avec \textbf{zéro appel à un ordinateur quantique réel}).\\
+    Les clés testées sont exclusivement des \textbf{clés jouets auto-générées} et les projections à grande taille (256~bits, 2048~bits) sont explicitement distinguées des mesures directes. L'enveloppe cryptographique Rust \texttt{SXPQ} v1 décrite en section~7 est une \textbf{implémentation de référence expérimentale} (non validée FIPS~140-3).
+  \end{encadre}
+
+  \vspace{0.4cm}
+  \begin{essentiel}{L'essentiel en 5 phrases}
+    \small
+    \begin{enumerate}\setlength{\itemsep}{3pt}
+      \item \textbf{Chiffrer} consiste à glisser un message dans un coffre fermé par une clé numérique ; plus la clé est longue et bien choisie, plus un intrus met de temps à la deviner.
+      \item Les cadenas actuels les plus courants (\textbf{RSA} et les \textbf{courbes elliptiques ECC} comme \texttt{P-256}) reposent sur des problèmes mathématiques que les futurs ordinateurs quantiques (algorithme de Shor) pourraient ouvrir très vite.
+      \item Les \textbf{avancées mathématiques et de l'IA} rappellent en parallèle qu'il ne faut plus dépendre d'un seul cadenas : les navigateurs (\textbf{Chrome~164} dès mars~2027) et les autorités (\textbf{NSA PP-26-4956}) demandent déjà de migrer.
+      \item Notre petite expérience sur un ordinateur Linux ordinaire montre concrètement comment l'algorithme quantique de \textbf{Grover} casse toutes les petites clés de \textbf{2 à 22~bits} (\textbf{1\,304 fois} moins d'essais à 22~bits) et pourquoi il faut \textbf{au moins 256~bits} en clé secrète et \textbf{ML-KEM-1024} (post-quantique) pour résister avec une vraie marge.
+      \item \textbf{SocrateAI CryptoShield} est un outil \textbf{open source et gratuit} qui aide les équipes à repérer leurs cadenas faibles et à préparer une transition \textbf{hybride} (plusieurs verrous indépendants), accompagnée d'une enveloppe Rust légère (\textbf{RunuX}) vérifiée logiquement sous \textbf{Lean~4.36.0}.
+    \end{enumerate}
+  \end{essentiel}
+
+  \vfill
+  {\footnotesize\color{gray}Mots-clés : chiffrement, déchiffrement, courbes elliptiques, ECC, P-256, IA, post-quantique, ML-KEM, Grover, Shor, Rust, RunuX, Lean~4, CryptoShield.\par}
+\end{titlepage}
+
+\tableofcontents
+\clearpage
+
+% ==================== SECTION 1 ====================
+\section{Chiffrer et déchiffrer, c'est quoi au juste ?}
+
+Chaque fois que vous ouvrez un site web en \texttt{https://}, envoyez un message privé, signez un document ou payez par carte, votre téléphone et le serveur jouent à un jeu de \textbf{cadenas numériques}.
+
+\begin{itemize}
+  \item \textbf{Chiffrer (verrouiller)} : transformer un texte lisible (\og Bonjour \fg{}) en une suite de caractères mélangés (\og \texttt{9fA2\#kL...} \fg{}) illisible sans la clé.
+  \item \textbf{Déchiffrer (ouvrir)} : utiliser la bonne clé pour retrouver le message exact de départ.
+  \item \textbf{Casser le chiffrement (attaquer)} : essayer de retrouver le message ou la clé \emph{sans} avoir l'autorisation de l'ouvrir.
+\end{itemize}
+
+Il existe deux grandes manières de verrouiller un secret, illustrées à la figure~\ref{fig:cadenas} :
+
+\begin{enumerate}
+  \item \textbf{La clé secrète unique (chiffrement symétrique)} : vous et votre correspondant partagez exactement la même clé. Pour ouvrir par hasard un coffre à \textbf{combinaison de $k$ bits} (chaque bit vaut $0$ ou $1$), un ordinateur classique doit tester en moyenne la moitié des $2^k$ combinaisons. Ajouter \textbf{un seul bit} double immédiatement le travail de l'attaquant.
+  \item \textbf{Le cadenas ouvert (chiffrement asymétrique : RSA, ECC)} : tout le monde peut fermer votre cadenas avec votre \textbf{clé publique}, mais vous seul pouvez l'ouvrir avec votre \textbf{clé privée}. Cela permet de discuter en privé avec un inconnu sur Internet sans jamais s'être rencontrés avant.
+\end{enumerate}
+
+\begin{figure}[htbp]
+  \centering
+  \includegraphics[width=\textwidth]{figures/fig1_cle_et_cadenas.pdf}
+  \caption{Comparaison grand public entre un cadenas à clé secrète partagée (symétrique), un cadenas classique (ECC / RSA) menacé par Shor, et le triple verrou hybride \texttt{SXPQ} v1 combinant trois verrous indépendants.}
+  \label{fig:cadenas}
+\end{figure}
+
+% ==================== SECTION 2 ====================
+\section{Pourquoi les courbes elliptiques (ECC) sont sous pression ?}
+
+Les \textbf{courbes elliptiques (ECC)}, et en particulier la célèbre courbe \textbf{\texttt{P-256}}, sont partout : cartes bancaires, certificats web HTTPS, smartphones, messageries et objets connectés. Leur succès vient de leur légèreté : une clé ECC de 256~bits offrait autrefois une sécurité classique comparable à une clé RSA de 3072~bits, tout en étant bien plus petite et rapide.
+
+\subsection{Une horloge mathématique très spéciale}
+On peut imaginer une courbe elliptique comme une \textbf{horloge géante à sauts}. On part d'un point de départ public et on effectue un grand nombre secret $s$ de sauts pour arriver à un point d'arrivée public. Refaire les sauts vers l'avant est instantané ; compter combien de sauts ont été faits en arrière (\emph{problème du logarithme discret}) était jugé quasiment impossible avec des ordinateurs ordinaires.
+
+\subsection{Trois menaces bien réelles}
+\begin{enumerate}
+  \item \textbf{Le risque quantique (algorithme de Shor)} : un ordinateur quantique suffisamment grand et corrigé d'erreurs sait repérer la \emph{période cachée} dans les sauts de cette horloge géante. Dès qu'il atteint le seuil logique nécessaire (environ \textbf{2\,326 qubits logiques} de chat dans l'estimation de Gouzien et al.~\cite{gouzien2023} pour \texttt{secp256k1}/\texttt{P-256}, et moins d'un million de qubits bruités pour \texttt{RSA-2048} selon Gidney~\cite{gidney2025}), la difficulté ne double plus à chaque bit ajouté : \textbf{le cadenas s'effondre}.
+  \item \textbf{« Récolter maintenant, déchiffrer plus tard »} : un adversaire peut enregistrer aujourd'hui des échanges chiffrés (santé, industrie, secrets d'État, propriété intellectuelle) et attendre plusieurs années pour les ouvrir plus tard. Ce risque existe \emph{dès aujourd'hui} pour les données confidentielles sur 5 à 20~ans.
+  \item \textbf{Les calendriers officiels} : ce n'est plus de la science-fiction. La directive \textbf{NSA Advisory PP-26-4956} (2 décembre 2026), la feuille de route \textbf{CNSA~2.0}, le rapport \textbf{NIST IR~8547} et la politique de confiance du navigateur \textbf{Google Chrome~164} (retrait prévu des autorités de certification \texttt{P-256} au \textbf{15 mars 2027}) imposent déjà de planifier la sortie de l'ECC classique isolée.
+\end{enumerate}
+
+% ==================== SECTION 3 ====================
+\section{Avancées mathématiques et intelligence artificielle : séparer faits et hypothèses}
+
+Depuis 2025–2026, deux vagues accélèrent la réflexion des chercheurs : les \textbf{optimisations mathématiques fines} des algorithmes quantiques/classiques et l'usage de l'\textbf{intelligence artificielle} pour explorer des millions d'idées algébriques ou de circuits plus vite que l'humain.
+
+Pour rester honnête envers le grand public, \textbf{CryptoShield sépare toujours trois niveaux de preuve} :
+
+\begin{encadre}[slatebg]{Les trois étiquettes de vérité utilisées dans ce document}
+  \begin{itemize}
+    \item \textbf{Fait vérifié (\texttt{VERIFIED\_MATH} / \texttt{PUBLISHED\_VALUE})} : calcul bit-à-bit reproductible (par exemple la provenance des graines historiques \texttt{drand48} 1997–1998 des courbes NIST) ou article évalué par des pairs (comme les estimations de qubits \cite{gouzien2023,gidney2025} ou les bornes de criblage \cite{bdgl2016,cl2021}).
+    \item \textbf{Politique officielle (\texttt{OFFICIAL\_POLICY})} : standards publiés par des organismes publics ou éditeurs (\texttt{FIPS~202/203/204/205}, \texttt{RFC~8784}, \texttt{RFC~10024}, \texttt{NSA PP-26-4956}, \texttt{Chrome~164}).
+    \item \textbf{Hypothèse de prudence (\texttt{HYPOTHETICAL\_STRESS\_TEST})} : scénario \og et si ? \fg{} non prouvé — par exemple une future percée de l'IA qui ramènerait le cassage classique de l'ECC à une complexité en racine cubique $O(2^{n/3})$ au lieu de racine carrée $O(2^{n/2})$. \textbf{Un test de résistance n'est jamais présenté comme une cassure avérée.}
+  \end{itemize}
+\end{encadre}
+
+Même si une telle percée classique en $O(2^{n/3})$ reste strictement hypothétique aujourd'hui, elle permet un test simple et éclairant : \textbf{\texttt{P-256} tomberait à environ 85~bits effectifs} (très insuffisant), et \texttt{P-384} à 128~bits sans marge. L'objectif n'est pas d'alarmer, mais d'\textbf{éviter de tout miser sur une seule famille mathématique}.
+
+% ==================== SECTION 4 ====================
+\section{L'approche post-quantique : changer de type de cadenas}
+
+Plutôt que d'allonger sans fin un cadenas vulnérable à Shor (ce qui ne sauve ni RSA ni ECC), les mathématiciens ont conçu de nouveaux cadenas \textbf{post-quantiques (PQC)} fondés sur des problèmes sans période cachée facile à lire : les \textbf{réseaux euclidiens} (\emph{lattices}).
+
+\subsection{L'image du labyrinthe géant en grande dimension}
+Imaginez chercher le point le plus proche d'un trésor dans une grille non pas à 2 dimensions (une feuille de papier) ni à 3 dimensions (une pièce), mais à \textbf{768 ou 1\,024 dimensions}, avec un petit \textbf{bruit aléatoire} ajouté exprès à chaque coordonnée.
+\begin{itemize}
+  \item Sans la clé secrète, ce bruit rend le chemin extrêmement difficile à retrouver, même pour un ordinateur quantique.
+  \item Avec la clé secrète, le bruit se neutralise et le destinataire retrouve le message instantanément.
+\end{itemize}
+
+C'est exactement le principe du standard mondial \textbf{NIST FIPS~203 (\texttt{ML-KEM})}~\cite{fips203}, adopté dans les déclinaisons \texttt{ML-KEM-512} (catégorie~1), \texttt{ML-KEM-768} (catégorie~3, standard recommandé au quotidien) et \texttt{ML-KEM-1024} (catégorie~5, niveau gouvernemental \texttt{CNSA~2.0}).
+
+\subsection{La prudence par l'hybridation (la triple serrure)}
+Comme les nouveaux cadenas post-quantiques sont plus jeunes que les anciens, les ingénieurs appliquent une règle de bon sens : \textbf{les combiner}. Une connexion hybride (comme \texttt{SecP384r1MLKEM1024}, ou notre enveloppe \texttt{SXPQ} qui ajoute une clé secrète pré-partagée \texttt{PPK-256}) ne s'ouvre que si un attaquant casse \textbf{tous les verrous indépendants à la fois}.
+
+% ==================== SECTION 5 ====================
+\section{Notre petite expérience sur une machine Linux ordinaire (de 2 à 22 bits)}
+
+Pour rendre ces notions concrètes et vérifiables par n'importe qui, nous avons écrit une boucle ouverte qui \textbf{chiffre un vrai message}, lance un \textbf{algorithme de déchiffrement quantique} en partant d'une minuscule clé de \textbf{2~bits} (4~combinaisons seulement), puis augmente la taille de la clé \textbf{bit par bit} jusqu'aux limites pratiques d'un petit ordinateur Linux ordinaire (\textbf{2~vCPU, 7\,958~MB de RAM}, Python~3.12, NumPy~2.5).
+
+\begin{figure}[htbp]
+  \centering
+  \includegraphics[width=\textwidth]{figures/fig2_grover_22b_projection.pdf}
+  \caption{Résultats réels de notre balayage Grover de 2 à 22~bits sur petite VM Linux (panneau~A, zone bleutée) et projection par régression linéaire log-log jusqu'à 256~bits (panneau~B). Le seuil de \textbf{22~bits} représente la limite pratique mesurée en simulation directe (64~MB de RAM, 9,11~s), à ne pas confondre avec le mur mémoire théorique de 8~GB (29~bits) ni avec le seuil de sécurité post-quantique de \textbf{256~bits} ($2^{128}$ requêtes).}
+  \label{fig:grover22}
+\end{figure}
+
+\subsection{Ce que l'on observe concrètement}
+La table~\ref{tab:grover} résume quelques paliers mesurés en direct (toutes les 21 tailles de 2 à 22~bits ont été retrouvées avec exactitude contre un oracle de chiffrement 32~bits sans triche).
+
+\begin{table}[htbp]
+  \centering
+  \small
+  \caption{Échantillon des mesures réelles Grover sur petite machine Linux (\texttt{VERIFIED\_MATH}, 2~vCPU / 8~GB RAM).}
+  \label{tab:grover}
+  \begin{tabular}{@{}rrrrrr@{}}
+    \toprule
+    \textbf{Taille (bits)} & \textbf{Clés possibles ($2^k$)} & \textbf{Essais class. moy.} & \textbf{Requêtes Grover} & \textbf{Gain} & \textbf{RAM / Temps} \\
+    \midrule
+    2 & 4 & 2 & 1 & 2,0$\times$ & $<$0,01 MB / 0,27 ms \\
+    6 & 64 & 32 & 6 & 5,3$\times$ & $<$0,01 MB / 0,24 ms \\
+    10 & 1\,024 & 512 & 25 & 20,5$\times$ & 0,02 MB / 0,30 ms \\
+    14 & 16\,384 & 8\,192 & 100 & 81,9$\times$ & 0,25 MB / 2,41 ms \\
+    18 & 262\,144 & 131\,072 & 402 & 326,1$\times$ & 4,00 MB / 102 ms \\
+    20 & 1\,048\,576 & 524\,288 & 804 & 652,1$\times$ & 16,00 MB / 856 ms \\
+    \textbf{22 (seuil live)} & \textbf{4\,194\,304} & \textbf{2\,097\,152} & \textbf{1\,608} & \textbf{1\,304,2$\times$} & \textbf{64,00 MB / 9,11 s} \\
+    \bottomrule
+  \end{tabular}
+\end{table}
+
+\begin{prudence}{Attention à la différence entre trois seuils souvent confondus}
+  \begin{itemize}
+    \item \textbf{22~bits} : c'est la \textbf{limite pratique mesurée en quelques secondes} dans notre expérience sur une petite machine Linux (9,11~s, 64~MB de RAM).
+    \item \textbf{29~bits} : c'est le \textbf{mur mémoire (RAM)} théorique d'une machine de 8~GB pour stocker l'état quantique complet en précision \texttt{complex128} ($16 \times 2^{29}$ octets = 8,00~GiB). À 256~bits, il faudrait environ $10^{69{,}3}$~GB de mémoire — des milliards de milliards de fois plus que toute la mémoire fabriquée sur Terre.
+    \item \textbf{256~bits} : c'est le \textbf{seuil de sécurité post-quantique} recommandé pour une clé secrète, car Grover divise son exposant par deux (pente mesurée chez nous : \textbf{0,5067}, $R^2 = 0{,}99987$, très proche du 0,5 théorique), laissant encore $\mathbf{2^{128}}$ opérations à effectuer.
+  \end{itemize}
+\end{prudence}
+
+\subsection{Vérification croisée : Shor (RSA), réseaux jouets (LWE) et émulateur Alice \& Bob}
+Nous avons complété cette expérience par trois contrôles complémentaires (\emph{in silico}, 0 appel QPU réel) :
+\begin{itemize}
+  \item \textbf{RSA jouet (4 à 12~bits, $N = 15$ à $3\,599$)} : l'extraction de période de Shor retrouve les facteurs et déchiffre le message sur \textbf{13/13 cas}, confirmant que le nombre de qubits logiques croît seulement de façon linéaire ($2n + 3$, $R^2 = 1{,}0000$).
+  \item \textbf{Mini-labyrinthe LWE ($q = 97$, 35 essais)} : quand la dimension $n$ est petite et le bruit trop faible ($|e| \le 1$), la réduction de réseau (Kannan LLL) casse la clé (\textbf{20 essais cassés}) ; dès qu'on augmente le bruit et la dimension, l'attaque échoue tout en préservant un déchiffrement honnête correct (\textbf{14 essais sûrs}) — ce qui explique pourquoi \texttt{ML-KEM} utilise un grand module ($q = 3\,329$) et une grande dimension.
+  \item \textbf{Émulateur CPU local Alice \& Bob Qiskit SDK} : sur \texttt{EMU:40Q:LOGICAL\_TARGET} (1\,024 tirs/circuit), les clés de \textbf{2 à 6~bits} sont retrouvées dans \textbf{100\,\% des cas} (probabilités de 0,947 à 1,000), et Shor Qrisp à 13~qubits factorise $N = 15$ ($c = 13 \to m = 7$). Sur le modèle physique \texttt{EMU:6Q:PHYSICAL\_CATS} (fenêtre de 100~$\mu$s), augmenter le nombre de photons moyens $\bar{n}$ de 4 à 12 fait disparaître les erreurs de retournement de bit (\emph{bit-flip} $\to 0$), mais augmente les erreurs de phase (\textbf{0,0518 $\to$ 0,1143}) — rappelant pourquoi un code correcteur d'erreurs reste indispensable.
+\end{itemize}
+
+% ==================== SECTION 6 ====================
+\section{Quelle taille de clé et quel algorithme choisir demain ?}
+
+La figure~\ref{fig:scenarios} compare la marge de sécurité restante (en bits effectifs) selon \textbf{cinq scénarios}, du monde actuel (\texttt{S0}) jusqu'à un stress extrême hypothétique combinant l'effondrement de l'ECC et un criblage quantique très agressif (\texttt{S4}, $0{,}200\beta$). La ligne rouge horizontale marque le plancher de confort de \textbf{128~bits}.
+
+\begin{figure}[htbp]
+  \centering
+  \includegraphics[width=\textwidth]{figures/fig3_scenarios_s0_s4.pdf}
+  \caption{Comparaison des bits de sécurité effectifs sous cinq scénarios : \texttt{S0} (référence 2026 publiée), \texttt{S1} (stress hypothétique IA sur ECC en $k/3$), \texttt{S2} (Shor ECC=0, $0{,}257\beta$), \texttt{S3} (stress $0{,}220\beta$) et \texttt{S4} (stress extrême $0{,}200\beta$).}
+  \label{fig:scenarios}
+\end{figure}
+
+\begin{table}[htbp]
+  \centering
+  \small
+  \caption{Guide pratique grand public des algorithmes et tailles de clés.}
+  \label{tab:guide}
+  \begin{tabularx}{\textwidth}{@{}l l l X@{}}
+    \toprule
+    \textbf{Famille} & \textbf{Exemple} & \textbf{Statut} & \textbf{Recommandation simple} \\
+    \midrule
+    Symétrique & \texttt{AES-128} & \textcolor{amber}{\textbf{À renforcer}} & Tombe à 64~q-bits sous Grover ; passer à 256~bits. \\
+    Symétrique & \texttt{AES-256}, \texttt{PPK-256} & \textcolor{forest}{\textbf{Recommandé}} & 128~q-bits idéaux sous Grover : marge solide. \\
+    Classique & \texttt{RSA-2048}, \texttt{P-256} & \textcolor{crimson}{\textbf{À migrer}} & Menacés par Shor ; \texttt{Chrome~164} vise mars~2027. \\
+    Classique & \texttt{P-384}, \texttt{RSA-3072} & \textcolor{amber}{\textbf{Intérimaire}} & Utiles seulement comme transition couplée au PQC. \\
+    Post-quantique & \texttt{ML-KEM-512} & \textcolor{amber}{\textbf{Juste}} & 104,3~q-bits (\texttt{S2}) ; trop court en stress extrême. \\
+    Post-quantique & \texttt{ML-KEM-768} & \textcolor{forest}{\textbf{Recommandé}} & 160,6~q-bits (\texttt{S2}) ; excellent standard général. \\
+    Hybride triple & \texttt{RunuX-SXPQ} (\texttt{ML-KEM-1024}) & \textcolor{forest}{\textbf{Marge max.}} & \textbf{174,6~bits} même sous le stress extrême \texttt{S4}. \\
+    \bottomrule
+  \end{tabularx}
+\end{table}
+
+% ==================== SECTION 7 ====================
+\section{Notre solution open source : SocrateAI CryptoShield \& RunuX}
+
+\textbf{SocrateAI CryptoShield} est un projet \textbf{open source} pensé pour permettre à la fois aux petits projets libres et aux grandes organisations d'agir \emph{aujourd'hui}, sans casser leurs systèmes existants.
+
+\subsection{Ce que CryptoShield sait faire dès maintenant}
+\begin{itemize}
+  \item \textbf{Diagnostic rapide (\texttt{quick-protect})} : analyse en lecture seule des configurations TLS, Kubernetes, maillages de services (Istio/Linkerd), bases de données (PostgreSQL/MySQL), politiques Cloud KMS/HSM et certificats, en générant un inventaire cryptographique \textbf{CycloneDX~1.6 (CBOM)} et des correctifs en mode aperçu (\emph{dry-run}).
+  \item \textbf{Audit des images de conteneurs (\texttt{oci-audit})} : inspecte hors ligne, sans les exécuter, les magasins de certificats et clés privées éventuellement oubliées dans des images Docker / OCI (en respectant les suppressions de couches \emph{whiteouts}).
+  \item \textbf{Suivi de dérive (\texttt{drift-plan})} : compare une analyse à une référence validée et prépare automatiquement \textbf{une seule alerte GitHub par nouvelle faiblesse détectée}.
+  \item \textbf{Enveloppe post-quantique légère en Rust (\texttt{SXPQ} v1 + RunuX)} : écrite en Rust pur \texttt{\#![no\_std]}, sans allocation mémoire dynamique ni bloc \texttt{unsafe}, elle réutilise les briques réseau et de journalisation MIT du noyau \textbf{RunuX} (\url{https://github.com/xaviercallens/runux}). Elle combine \texttt{ML-KEM-768/1024}, un combinateur hybride \texttt{SHAKE256}, la clé \texttt{PPK-256} (\texttt{RFC~8784}) et l'effacement mémoire des clés à la fermeture (\texttt{AtomicU8 SeqCst}).
+  \item \textbf{Vérification logique sous Lean~4.36.0} : 16 théorèmes constructifs formalisent le rejet des groupes faibles, les bornes de taille de trame (\textbf{5\,728~$<$~8\,192} octets), la survie du triple verrou hybride et la cohérence des seuils \texttt{S0--S4}. Selon la vérification automatique en intégration continue (\texttt{cryptoshield-verify}), chaque théorème dépend uniquement d'un sous-ensemble de \{\texttt{propext}, \texttt{Quot.sound}\}, sans \texttt{sorry}, \texttt{admit}, \texttt{native\_decide} ni \texttt{Classical.choice}.
+\end{itemize}
+
+% ==================== SECTION 8 ====================
+\section{Ce que nous n'affirmons pas et comment reproduire l'expérience}
+
+\subsection{Limites honnêtes}
+Pour rester irréprochable scientifiquement, voici ce que ce travail \textbf{ne prétend pas} établir :
+\begin{itemize}
+  \item Ce document \textbf{n'est pas encore publié} sur Zenodo et n'a pas fait l'objet d'un \textbf{audit indépendant par un tiers}.
+  \item Nos mesures quantiques sont \textbf{simulées \emph{in silico}} sur CPU local (aucun ordinateur quantique physique distant n'a été utilisé).
+  \item Les preuves Lean~4 vérifient la logique des règles, les tailles de trames et les inégalités arithmétiques — elles ne démontrent pas l'inviolabilité asymptotique de \texttt{MLWE}, la sécurité de \texttt{SHAKE256}, ni l'absence de fuites physiques (canaux auxiliaires) sur un processeur réel.
+  \item L'enveloppe Rust \texttt{SXPQ} est une \textbf{référence expérimentale} (non validée FIPS~140-3). En production réglementée, il convient d'utiliser des bibliothèques auditées (OpenSSL~3.5+, BoringSSL, liboqs ou RustCrypto via notre modèle \texttt{Cargo.audited.toml.example}).
+\end{itemize}
+
+\clearpage
+\subsection{Reproduire chez vous en quelques minutes}
+\begin{lstlisting}[language=bash]
+# 1. Recuperer le depot open source
+git clone https://github.com/xaviercallens/SocrateAI-Scientific-CryptoShield
+cd SocrateAI-Scientific-CryptoShield
+
+# 2. Auditer votre propre projet en lecture seule
+PYTHONPATH=src python3 -m socrate_crypto.cli quick-protect --dir . --profile oss
+
+# 3. Relancer le balayage quantique de 2 a 12 bits (100% Python stdlib)
+PYTHONPATH=src python3 -m socrate_crypto.cli keylength-sweep --min-bits 2 --max-bits 12 --format md
+
+# 4. Tester la boucle empirique et le mini-labyrinthe LWE 2D
+PYTHONPATH=src python3 -m socrate_crypto.cli keylength-loop --min-bits 2 --max-bits 13 --format md
+
+# 5. Tester le module Rust #![no_std] / RunuX
+cargo test --manifest-path patches/wave3/runux_kernel/Cargo.toml
+\end{lstlisting}
+
+% ==================== GLOSSAIRE ====================
+\section*{Glossaire express}
+\addcontentsline{toc}{section}{Glossaire express}
+\begin{description}
+  \item[Bit] Unité de base d'une clé ($0$ ou $1$). Ajouter 1 bit double le nombre de clés possibles ($2^k$).
+  \item[Clé publique / privée] Paire utilisée dans RSA et ECC : la publique sert à fermer le cadenas, la privée à l'ouvrir.
+  \item[Courbe elliptique (ECC)] Famille mathématique (ex.~\texttt{P-256}) utilisée dans la plupart des connexions HTTPS actuelles.
+  \item[Grover] Algorithme quantique réduisant quadratiquement la recherche d'une clé secrète ($\sqrt{2^k} = 2^{k/2}$).
+  \item[Shor] Algorithme quantique cassant polynomialement RSA et ECC sur un grand ordinateur quantique corrigé d'erreurs.
+  \item[Post-quantique (PQC)] Nouveaux algorithmes (comme \texttt{ML-KEM}) conçus pour résister aux ordinateurs classiques et quantiques.
+  \item[Hybride] Combinaison de plusieurs verrous indépendants : il faut les casser tous pour lire le secret.
+  \item[Qubit logique] Qubit virtuel protégé contre les erreurs physiques par de nombreux qubits réels assemblés en code correcteur.
+\end{description}
+
+% ==================== BIBLIOGRAPHIE ====================
+\begin{thebibliography}{9}
+  \small
+  \bibitem{fips203} NIST, \emph{FIPS 203: Module-Lattice-Based Key-Encapsulation Mechanism Standard (ML-KEM)}, 2024.
+  \bibitem{rfc8784} S.~Fluhrer, P.~Kampanakis, D.~McGrew, V.~Smyslov, \emph{Mixing Preshared Keys in IKEv2 for Post-Quantum Security (RFC 8784)}, IETF, 2020.
+  \bibitem{gidney2025} C.~Gidney, \emph{How to factor 2048 bit RSA integers with less than a million noisy qubits}, 2025.
+  \bibitem{gouzien2023} \'E.~Gouzien, D.~Ruiz, F.-M.~Le~R\'egent, J.~Guillaud, N.~Sangouard, \emph{Performance analysis of a repetition cat code architecture}, Phys. Rev. Lett. 131, 040602 (\texttt{arXiv:2302.06639}), 2023.
+  \bibitem{bdgl2016} A.~Becker, L.~Ducas, N.~Gama, T.~Laarhoven, \emph{New directions in nearest neighbor searching with applications to lattice sieving}, SODA, 2016.
+  \bibitem{cl2021} A.~Chailloux, J.~Loyer, \emph{Lattice sieving via quantum random walks}, ASIACRYPT, 2021.
+  \bibitem{cryptoshield} X.~Callens, \emph{SocrateAI-Scientific-CryptoShield} (open source), \url{https://github.com/xaviercallens/SocrateAI-Scientific-CryptoShield}, 2026.
+  \bibitem{runux} X.~Callens, \emph{RunuX — pure-core Rust kernel primitives}, \url{https://github.com/xaviercallens/runux}, 2026.
+\end{thebibliography}
+
+\end{document}

@@ -1,0 +1,66 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 760 275" width="760" height="275" style="background:#ffffff;font-family:DejaVu Sans,Liberation Sans,sans-serif;">
+<rect x="1" y="1" width="758" height="273" rx="8" fill="#ffffff" stroke="#e2e8f0"/>
+<text x="380.0" y="24" text-anchor="middle" font-size="13.5" font-weight="bold" fill="#0f172a">Évolution de la sécurité effective selon 5 scénarios (S0 actuel → S4 stress extrême IA + Quantique)</text>
+<text x="380.0" y="40" text-anchor="middle" font-size="9.5" fill="#475569">S0 : publié · S1 : IA-ECC k/3 (hypothèse) · S2 : Shor ECC=0 · S3 : 0,220β (hypothèse) · S4 : 0,200β (stress extrême)</text>
+<line x1="68" y1="229.0" x2="595" y2="229.0" stroke="#cbd5e1" stroke-dasharray="2,3" stroke-width="0.8"/>
+<text x="60" y="233.0" text-anchor="end" font-size="9.5" fill="#475569" font-weight="normal">0 b</text>
+<line x1="68" y1="186.4" x2="595" y2="186.4" stroke="#cbd5e1" stroke-dasharray="2,3" stroke-width="0.8"/>
+<text x="60" y="190.4" text-anchor="end" font-size="9.5" fill="#475569" font-weight="normal">64 b</text>
+<line x1="68" y1="143.8" x2="595" y2="143.8" stroke="#dc2626" stroke-dasharray="6,3" stroke-width="1.6"/>
+<text x="60" y="147.8" text-anchor="end" font-size="9.5" fill="#b91c1c" font-weight="bold">128 b</text>
+<line x1="68" y1="101.2" x2="595" y2="101.2" stroke="#cbd5e1" stroke-dasharray="2,3" stroke-width="0.8"/>
+<text x="60" y="105.2" text-anchor="end" font-size="9.5" fill="#475569" font-weight="normal">192 b</text>
+<line x1="68" y1="58.7" x2="595" y2="58.7" stroke="#cbd5e1" stroke-dasharray="2,3" stroke-width="0.8"/>
+<text x="60" y="62.7" text-anchor="end" font-size="9.5" fill="#475569" font-weight="normal">256 b</text>
+<text x="74" y="137.8" font-size="8.4" font-weight="bold" fill="#b91c1c">Plancher 128 b</text>
+<text x="68.0" y="245" text-anchor="middle" font-size="9.5" font-weight="bold" fill="#1e293b">S0</text>
+<text x="68.0" y="257" text-anchor="middle" font-size="8.4" fill="#64748b">(2026)</text>
+<text x="199.8" y="245" text-anchor="middle" font-size="9.5" font-weight="bold" fill="#1e293b">S1</text>
+<text x="199.8" y="257" text-anchor="middle" font-size="8.4" fill="#64748b">(IA-ECC*)</text>
+<text x="331.5" y="245" text-anchor="middle" font-size="9.5" font-weight="bold" fill="#1e293b">S2</text>
+<text x="331.5" y="257" text-anchor="middle" font-size="8.4" fill="#64748b">(Shor*)</text>
+<text x="463.2" y="245" text-anchor="middle" font-size="9.5" font-weight="bold" fill="#1e293b">S3</text>
+<text x="463.2" y="257" text-anchor="middle" font-size="8.4" fill="#64748b">(0,220β*)</text>
+<text x="595.0" y="245" text-anchor="middle" font-size="9.5" font-weight="bold" fill="#1e293b">S4</text>
+<text x="595.0" y="257" text-anchor="middle" font-size="8.4" fill="#64748b">(0,200β*)</text>
+<polyline fill="none" stroke="#15803d" stroke-width="3.0" points="68.0,59.4 199.8,75.1 331.5,79.7 463.2,101.2 595.0,112.8"/>
+<circle cx="68.0" cy="59.4" r="3.2" fill="#15803d"/>
+<circle cx="199.8" cy="75.1" r="3.2" fill="#15803d"/>
+<circle cx="331.5" cy="79.7" r="3.2" fill="#15803d"/>
+<circle cx="463.2" cy="101.2" r="3.2" fill="#15803d"/>
+<circle cx="595.0" cy="112.8" r="3.2" fill="#15803d"/>
+<polyline fill="none" stroke="#0284c7" stroke-width="2.2" points="68.0,107.6 199.8,118.8 331.5,122.1 463.2,137.5 595.0,145.8"/>
+<circle cx="68.0" cy="107.6" r="3.2" fill="#0284c7"/>
+<circle cx="199.8" cy="118.8" r="3.2" fill="#0284c7"/>
+<circle cx="331.5" cy="122.1" r="3.2" fill="#0284c7"/>
+<circle cx="463.2" cy="137.5" r="3.2" fill="#0284c7"/>
+<circle cx="595.0" cy="145.8" r="3.2" fill="#0284c7"/>
+<polyline fill="none" stroke="#d97706" stroke-width="2.0" points="68.0,150.1 199.8,157.4 331.5,159.6 463.2,169.6 595.0,175.0"/>
+<circle cx="68.0" cy="150.1" r="3.2" fill="#d97706"/>
+<circle cx="199.8" cy="157.4" r="3.2" fill="#d97706"/>
+<circle cx="331.5" cy="159.6" r="3.2" fill="#d97706"/>
+<circle cx="463.2" cy="169.6" r="3.2" fill="#d97706"/>
+<circle cx="595.0" cy="175.0" r="3.2" fill="#d97706"/>
+<polyline fill="none" stroke="#7c3aed" stroke-width="2.0" points="68.0,101.2 199.8,143.8 331.5,229.0 463.2,229.0 595.0,229.0"/>
+<circle cx="68.0" cy="101.2" r="3.2" fill="#7c3aed"/>
+<circle cx="199.8" cy="143.8" r="3.2" fill="#7c3aed"/>
+<circle cx="331.5" cy="229.0" r="3.2" fill="#7c3aed"/>
+<circle cx="463.2" cy="229.0" r="3.2" fill="#7c3aed"/>
+<circle cx="595.0" cy="229.0" r="3.2" fill="#7c3aed"/>
+<polyline fill="none" stroke="#dc2626" stroke-width="2.0" points="68.0,143.8 199.8,172.4 331.5,229.0 463.2,229.0 595.0,229.0"/>
+<circle cx="68.0" cy="143.8" r="3.2" fill="#dc2626"/>
+<circle cx="199.8" cy="172.4" r="3.2" fill="#dc2626"/>
+<circle cx="331.5" cy="229.0" r="3.2" fill="#dc2626"/>
+<circle cx="463.2" cy="229.0" r="3.2" fill="#dc2626"/>
+<circle cx="595.0" cy="229.0" r="3.2" fill="#dc2626"/>
+<rect x="609" y="67" width="11" height="4" rx="1" fill="#15803d"/>
+<text x="625" y="72" font-size="9.5" fill="#1e293b">RunuX-SXPQ (triple)</text>
+<rect x="609" y="87" width="11" height="4" rx="1" fill="#0284c7"/>
+<text x="625" y="92" font-size="9.5" fill="#1e293b">ML-KEM-768</text>
+<rect x="609" y="107" width="11" height="4" rx="1" fill="#d97706"/>
+<text x="625" y="112" font-size="9.5" fill="#1e293b">ML-KEM-512</text>
+<rect x="609" y="127" width="11" height="4" rx="1" fill="#7c3aed"/>
+<text x="625" y="132" font-size="9.5" fill="#1e293b">ECC P-384</text>
+<rect x="609" y="147" width="11" height="4" rx="1" fill="#dc2626"/>
+<text x="625" y="152" font-size="9.5" fill="#1e293b">ECC P-256</text>
+</svg>

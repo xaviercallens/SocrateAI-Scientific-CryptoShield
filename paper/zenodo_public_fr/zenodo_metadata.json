@@ -1,0 +1,44 @@
+{
+  "title": "Comprendre le chiffrement, les risques sur les courbes elliptiques (ECC), l'IA et la transition post-quantique : une expérience reproductible sur petite machine Linux avec SocrateAI CryptoShield",
+  "upload_type": "publication",
+  "publication_type": "preprint",
+  "language": "fra",
+  "description": "Guide tout public et note scientifique reproductible (manuscrit prêt pour dépôt Zenodo, sans DOI attribué à ce stade) expliquant en mots simples le chiffrement, le déchiffrement, les risques liés aux courbes elliptiques (ECC P-256), les avancées de l'IA et des mathématiques, l'approche post-quantique (ML-KEM / triple hybride SXPQ) et une expérience mesurée en direct de 2 à 22 bits sur une petite machine Linux (2 vCPU / 8 GB RAM) croisée avec l'émulateur CPU local Alice & Bob Qiskit SDK. Inclut la solution open source SocrateAI CryptoShield et sa référence Rust #![no_std] / RunuX vérifiée par Lean 4.36.0 en CI.",
+  "creators": [
+    {
+      "name": "Callens, Xavier",
+      "affiliation": "SocrateAI Scientific Cryptography"
+    }
+  ],
+  "keywords": [
+    "cryptographie post-quantique",
+    "courbes elliptiques",
+    "ECC",
+    "P-256",
+    "ML-KEM",
+    "Grover",
+    "Shor",
+    "intelligence artificielle",
+    "Rust",
+    "Lean 4",
+    "open source",
+    "vulgarisation scientifique",
+    "CryptoShield",
+    "RunuX"
+  ],
+  "license": "CC-BY-4.0",
+  "access_right": "open",
+  "related_identifiers": [
+    {
+      "identifier": "https://github.com/xaviercallens/SocrateAI-Scientific-CryptoShield",
+      "relation": "isSupplementTo",
+      "scheme": "url"
+    },
+    {
+      "identifier": "https://github.com/xaviercallens/runux",
+      "relation": "references",
+      "scheme": "url"
+    }
+  ],
+  "notes": "Manuscrit préparé pour dépôt Zenodo (non encore publié sur Zenodo). Les simulations quantiques sont exécutées in silico sur CPU local (0 appel QPU distant). L'enveloppe Rust SXPQ est une implémentation de référence expérimentale non validée FIPS 140-3."
+}
