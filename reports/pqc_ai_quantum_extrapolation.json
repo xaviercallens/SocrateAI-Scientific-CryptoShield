@@ -1,0 +1,313 @@
+{
+  "schema": "socrateai.cryptoshield.ai_quantum_paper_bundle/v1",
+  "epistemic_tags_used": [
+    "VERIFIED_MATH",
+    "OFFICIAL_POLICY",
+    "PUBLISHED_VALUE",
+    "EXTRAPOLATED",
+    "HYPOTHETICAL"
+  ],
+  "scenario_extrapolation": {
+    "schema": "socrateai.cryptoshield.ai_quantum_extrapolation/v1",
+    "scenarios": [
+      {
+        "scenario_id": "S0_CURRENT_2026",
+        "label": "2026 Baseline (Pollard-\u03c1 + BDGL 0.292\u03b2)",
+        "epistemic_tag": "PUBLISHED_VALUE",
+        "min_bkz_beta_for_128bit": 439,
+        "security_bits": {
+          "ECC-P256": 128.0,
+          "ECC-P384": 192.0,
+          "AES-128": 64.0,
+          "AES-256/PPK-256": 128.0,
+          "ML-KEM-512": 118.6,
+          "ML-KEM-768": 182.5,
+          "ML-KEM-1024": 254.9,
+          "RunuX-SXPQ-Triple": 254.9
+        },
+        "runux_sxpq_clears_128": true
+      },
+      {
+        "scenario_id": "S1_AI_ECC_CUBE_ROOT",
+        "label": "AI-ECC Stress Test O(2^(n/3)) + Grover-Sieve 0.265\u03b2",
+        "epistemic_tag": "HYPOTHETICAL",
+        "min_bkz_beta_for_128bit": 484,
+        "security_bits": {
+          "ECC-P256": 85.0,
+          "ECC-P384": 128.0,
+          "AES-128": 64.0,
+          "AES-256/PPK-256": 128.0,
+          "ML-KEM-512": 107.6,
+          "ML-KEM-768": 165.6,
+          "ML-KEM-1024": 231.3,
+          "RunuX-SXPQ-Triple": 231.3
+        },
+        "runux_sxpq_clears_128": true
+      },
+      {
+        "scenario_id": "S2_SHOR_CAT_2026",
+        "label": "Fault-Tolerant Shor Cat/LDPC + QWalk 0.257\u03b2",
+        "epistemic_tag": "EXTRAPOLATED",
+        "min_bkz_beta_for_128bit": 499,
+        "security_bits": {
+          "ECC-P256": 0.0,
+          "ECC-P384": 0.0,
+          "AES-128": 64.0,
+          "AES-256/PPK-256": 128.0,
+          "ML-KEM-512": 104.3,
+          "ML-KEM-768": 160.6,
+          "ML-KEM-1024": 224.4,
+          "RunuX-SXPQ-Triple": 224.4
+        },
+        "runux_sxpq_clears_128": true
+      },
+      {
+        "scenario_id": "S3_OPT_Q_ERR_PLUS_QWALK",
+        "label": "Error-Opt QPU + Aggressive Sieve 0.220\u03b2",
+        "epistemic_tag": "HYPOTHETICAL",
+        "min_bkz_beta_for_128bit": 582,
+        "security_bits": {
+          "ECC-P256": 0.0,
+          "ECC-P384": 0.0,
+          "AES-128": 60.8,
+          "AES-256/PPK-256": 121.6,
+          "ML-KEM-512": 89.3,
+          "ML-KEM-768": 137.5,
+          "ML-KEM-1024": 192.1,
+          "RunuX-SXPQ-Triple": 192.1
+        },
+        "runux_sxpq_clears_128": true
+      },
+      {
+        "scenario_id": "S4_EXTREME_STRESS_TEST",
+        "label": "Extreme Worst-Case: ECC=0 + Sieve 0.200\u03b2 + PPK-256",
+        "epistemic_tag": "HYPOTHETICAL",
+        "min_bkz_beta_for_128bit": 640,
+        "security_bits": {
+          "ECC-P256": 0.0,
+          "ECC-P384": 0.0,
+          "AES-128": 57.6,
+          "AES-256/PPK-256": 115.2,
+          "ML-KEM-512": 81.2,
+          "ML-KEM-768": 125.0,
+          "ML-KEM-1024": 174.6,
+          "RunuX-SXPQ-Triple": 174.6
+        },
+        "runux_sxpq_clears_128": true
+      }
+    ],
+    "all_scenarios_runux_sxpq_ge_128": true,
+    "lean_mirror_file": "lean/RunuxPqcEnvelopeAndAiThresholds.lean",
+    "rust_target_file": "patches/wave3/runux_kernel/src/pqc_envelope.rs"
+  },
+  "cat_error_optimization": {
+    "phase_flip_ols_fit": {
+      "slope_per_photon": 0.00791,
+      "intercept": 0.01563,
+      "measured_anchors": [
+        {
+          "nbar": 4.0,
+          "p_z_100us": 0.0518
+        },
+        {
+          "nbar": 6.0,
+          "p_z_100us": 0.0615
+        },
+        {
+          "nbar": 8.0,
+          "p_z_100us": 0.0723
+        },
+        {
+          "nbar": 12.0,
+          "p_z_100us": 0.1143
+        }
+      ]
+    },
+    "optimal_nbar_minimizing_total_error": 4.0,
+    "optimal_point": {
+      "nbar": 4.0,
+      "p_x_bit_flip_est": 0.004132,
+      "p_z_phase_flip_100us_fit": 0.04728,
+      "p_z_delayed_mbu_opt": 0.03782,
+      "total_error_base": 0.05141,
+      "total_error_opt": 0.04196,
+      "logical_err_d11_base_rel": 8.14e-06,
+      "logical_err_d11_opt_rel": 2.13e-06
+    },
+    "curve": [
+      {
+        "nbar": 4.0,
+        "p_x_bit_flip_est": 0.004132,
+        "p_z_phase_flip_100us_fit": 0.04728,
+        "p_z_delayed_mbu_opt": 0.03782,
+        "total_error_base": 0.05141,
+        "total_error_opt": 0.04196,
+        "logical_err_d11_base_rel": 8.14e-06,
+        "logical_err_d11_opt_rel": 2.13e-06
+      },
+      {
+        "nbar": 5.0,
+        "p_x_bit_flip_est": 0.00168,
+        "p_z_phase_flip_100us_fit": 0.05519,
+        "p_z_delayed_mbu_opt": 0.04415,
+        "total_error_base": 0.05687,
+        "total_error_opt": 0.04583,
+        "logical_err_d11_base_rel": 2.061e-05,
+        "logical_err_d11_opt_rel": 5.4e-06
+      },
+      {
+        "nbar": 6.0,
+        "p_x_bit_flip_est": 0.000683,
+        "p_z_phase_flip_100us_fit": 0.06311,
+        "p_z_delayed_mbu_opt": 0.05048,
+        "total_error_base": 0.06379,
+        "total_error_opt": 0.05117,
+        "logical_err_d11_base_rel": 4.604e-05,
+        "logical_err_d11_opt_rel": 1.207e-05
+      },
+      {
+        "nbar": 7.0,
+        "p_x_bit_flip_est": 0.000278,
+        "p_z_phase_flip_100us_fit": 0.07102,
+        "p_z_delayed_mbu_opt": 0.05681,
+        "total_error_base": 0.0713,
+        "total_error_opt": 0.05709,
+        "logical_err_d11_base_rel": 9.353e-05,
+        "logical_err_d11_opt_rel": 2.452e-05
+      },
+      {
+        "nbar": 8.0,
+        "p_x_bit_flip_est": 0.000113,
+        "p_z_phase_flip_100us_fit": 0.07893,
+        "p_z_delayed_mbu_opt": 0.06315,
+        "total_error_base": 0.07904,
+        "total_error_opt": 0.06326,
+        "logical_err_d11_base_rel": 0.00017629,
+        "logical_err_d11_opt_rel": 4.621e-05
+      },
+      {
+        "nbar": 9.0,
+        "p_x_bit_flip_est": 4.6e-05,
+        "p_z_phase_flip_100us_fit": 0.08684,
+        "p_z_delayed_mbu_opt": 0.06948,
+        "total_error_base": 0.08689,
+        "total_error_opt": 0.06952,
+        "logical_err_d11_base_rel": 0.00031273,
+        "logical_err_d11_opt_rel": 8.198e-05
+      },
+      {
+        "nbar": 10.0,
+        "p_x_bit_flip_est": 1.9e-05,
+        "p_z_phase_flip_100us_fit": 0.09476,
+        "p_z_delayed_mbu_opt": 0.07581,
+        "total_error_base": 0.09478,
+        "total_error_opt": 0.07582,
+        "logical_err_d11_base_rel": 0.00052771,
+        "logical_err_d11_opt_rel": 0.00013834
+      },
+      {
+        "nbar": 11.0,
+        "p_x_bit_flip_est": 8e-06,
+        "p_z_phase_flip_100us_fit": 0.10267,
+        "p_z_delayed_mbu_opt": 0.08214,
+        "total_error_base": 0.10268,
+        "total_error_opt": 0.08214,
+        "logical_err_d11_base_rel": 0.00085386,
+        "logical_err_d11_opt_rel": 0.00022384
+      },
+      {
+        "nbar": 12.0,
+        "p_x_bit_flip_est": 3e-06,
+        "p_z_phase_flip_100us_fit": 0.11058,
+        "p_z_delayed_mbu_opt": 0.08847,
+        "total_error_base": 0.11059,
+        "total_error_opt": 0.08847,
+        "logical_err_d11_base_rel": 0.00133307,
+        "logical_err_d11_opt_rel": 0.00034946
+      },
+      {
+        "nbar": 13.0,
+        "p_x_bit_flip_est": 1e-06,
+        "p_z_phase_flip_100us_fit": 0.1185,
+        "p_z_delayed_mbu_opt": 0.0948,
+        "total_error_base": 0.1185,
+        "total_error_opt": 0.0948,
+        "logical_err_d11_base_rel": 0.0020181,
+        "logical_err_d11_opt_rel": 0.00052903
+      },
+      {
+        "nbar": 14.0,
+        "p_x_bit_flip_est": 1e-06,
+        "p_z_phase_flip_100us_fit": 0.12641,
+        "p_z_delayed_mbu_opt": 0.10113,
+        "total_error_base": 0.12641,
+        "total_error_opt": 0.10113,
+        "logical_err_d11_base_rel": 0.00297431,
+        "logical_err_d11_opt_rel": 0.0007797
+      },
+      {
+        "nbar": 15.0,
+        "p_x_bit_flip_est": 0.0,
+        "p_z_phase_flip_100us_fit": 0.13432,
+        "p_z_delayed_mbu_opt": 0.10746,
+        "total_error_base": 0.13432,
+        "total_error_opt": 0.10746,
+        "logical_err_d11_base_rel": 0.00428153,
+        "logical_err_d11_opt_rel": 0.00112238
+      },
+      {
+        "nbar": 16.0,
+        "p_x_bit_flip_est": 0.0,
+        "p_z_phase_flip_100us_fit": 0.14223,
+        "p_z_delayed_mbu_opt": 0.11379,
+        "total_error_base": 0.14223,
+        "total_error_opt": 0.11379,
+        "logical_err_d11_base_rel": 0.00603606,
+        "logical_err_d11_opt_rel": 0.00158232
+      },
+      {
+        "nbar": 17.0,
+        "p_x_bit_flip_est": 0.0,
+        "p_z_phase_flip_100us_fit": 0.15015,
+        "p_z_delayed_mbu_opt": 0.12012,
+        "total_error_base": 0.15015,
+        "total_error_opt": 0.12012,
+        "logical_err_d11_base_rel": 0.00835276,
+        "logical_err_d11_opt_rel": 0.00218963
+      },
+      {
+        "nbar": 18.0,
+        "p_x_bit_flip_est": 0.0,
+        "p_z_phase_flip_100us_fit": 0.15806,
+        "p_z_delayed_mbu_opt": 0.12645,
+        "total_error_base": 0.15806,
+        "total_error_opt": 0.12645,
+        "logical_err_d11_base_rel": 0.01136735,
+        "logical_err_d11_opt_rel": 0.00297988
+      },
+      {
+        "nbar": 19.0,
+        "p_x_bit_flip_est": 0.0,
+        "p_z_phase_flip_100us_fit": 0.16597,
+        "p_z_delayed_mbu_opt": 0.13278,
+        "total_error_base": 0.16597,
+        "total_error_opt": 0.13278,
+        "logical_err_d11_base_rel": 0.01523877,
+        "logical_err_d11_opt_rel": 0.00399475
+      },
+      {
+        "nbar": 20.0,
+        "p_x_bit_flip_est": 0.0,
+        "p_z_phase_flip_100us_fit": 0.17389,
+        "p_z_delayed_mbu_opt": 0.13911,
+        "total_error_base": 0.17389,
+        "total_error_opt": 0.13911,
+        "logical_err_d11_base_rel": 0.02015167,
+        "logical_err_d11_opt_rel": 0.00528264
+      }
+    ],
+    "epistemic_tag": "EXTRAPOLATED",
+    "note": "Phase-flip linear slope is fitted directly to live EMU:6Q:PHYSICAL_CATS 100 us runs; bit-flip exponential decay and 20% DelayedMBU idle-overhead reduction are illustrative analytical optimization models (`EXTRAPOLATED`), not hardware measurements."
+  },
+  "bundle_sha256": "1b8656d21a85baf500abfb793ea5d8abc1b7fe22e3f4a6fa8cbf3d35df6b3d6b"
+}
