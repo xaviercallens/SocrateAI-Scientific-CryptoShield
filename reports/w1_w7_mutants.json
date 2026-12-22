@@ -1,0 +1,89 @@
+{
+  "mutants": 8,
+  "caught": 8,
+  "survivors": [],
+  "baseline_passed": true,
+  "tree_restored": true,
+  "results": [
+    {
+      "finding": "W1",
+      "what": "offered legacy groups drop the ClientHello again (strict by default)",
+      "path": "src/socrate_crypto/runux_policy.py",
+      "old": "    strict_client_groups: bool = False,",
+      "new": "    strict_client_groups: bool = True,",
+      "count": 1,
+      "caught": true,
+      "note": ""
+    },
+    {
+      "finding": "W1",
+      "what": "offered legacy suites drop the ClientHello again",
+      "path": "src/socrate_crypto/runux_policy.py",
+      "old": "    strict_client_ciphers: bool = False,",
+      "new": "    strict_client_ciphers: bool = True,",
+      "count": 1,
+      "caught": true,
+      "note": ""
+    },
+    {
+      "finding": "W2",
+      "what": "ECH blocked by default again (drops Chrome)",
+      "path": "src/socrate_crypto/runux_policy.py",
+      "old": "    allow_ech: bool = True,",
+      "new": "    allow_ech: bool = False,",
+      "count": 1,
+      "caught": true,
+      "note": ""
+    },
+    {
+      "finding": "W3",
+      "what": "a shipped config enables the lab-only strict flag again",
+      "path": "sdk/docker/docker-compose.quickstart.yml",
+      "old": "      - \"--require-hybrid-pqc\"",
+      "new": "      - \"--require-hybrid-pqc\"\n      - \"--strict-client-groups\"",
+      "count": 1,
+      "caught": true,
+      "note": ""
+    },
+    {
+      "finding": "W4",
+      "what": "monitor mode drops instead of forwarding",
+      "path": "src/socrate_crypto/runux_policy.py",
+      "old": "        out[\"firewall_action\"] = \"FORWARD\"\n        out[\"log_verdict\"] = \"WOULD_DROP\"",
+      "new": "        out[\"firewall_action\"] = \"DROP\"\n        out[\"log_verdict\"] = \"WOULD_DROP\"",
+      "count": 1,
+      "caught": true,
+      "note": ""
+    },
+    {
+      "finding": "W5",
+      "what": "classical ADDKE transforms accepted again",
+      "path": "src/socrate_crypto/runux_policy.py",
+      "old": "IKE_ADDKE_ALLOWED_IDS = {0, IKE_MLKEM_768, IKE_MLKEM_1024}",
+      "new": "IKE_ADDKE_ALLOWED_IDS = {0, 14, IKE_MLKEM_768, IKE_MLKEM_1024}",
+      "count": 1,
+      "caught": true,
+      "note": ""
+    },
+    {
+      "finding": "W6",
+      "what": "a per-group key-share length is wrong",
+      "path": "src/socrate_crypto/runux_policy.py",
+      "old": "0x11EC: (1216, 1120)",
+      "new": "0x11EC: (1216, 1216)",
+      "count": 1,
+      "caught": true,
+      "note": ""
+    },
+    {
+      "finding": "W7",
+      "what": "the 30 s idle timeout that cut long-lived connections is back",
+      "path": "patches/wave3/runux_kernel/src/bin/runux_crypto_fw.rs",
+      "old": "const DEFAULT_IDLE_TIMEOUT: Duration = Duration::from_secs(300);",
+      "new": "const DEFAULT_IDLE_TIMEOUT: Duration = Duration::from_secs(30);",
+      "count": 1,
+      "caught": true,
+      "note": ""
+    }
+  ]
+}
