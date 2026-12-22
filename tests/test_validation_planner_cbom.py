@@ -42,11 +42,25 @@ def _self_signed(d: Path, name: str, key_args: list, digest: str = "-sha256", da
     return pem
 
 
+_MONTHS = {m: i for i, m in enumerate("Jan Feb Mar Apr May Jun Jul Aug Sep Oct Nov Dec".split(), 1)}
+
+
 def _not_after(pem: Path) -> str:
-    out = subprocess.run(["openssl", "x509", "-in", str(pem), "-noout", "-enddate", "-dateopt", "iso_8601"],
+    """notAfter as YYYY-MM-DDTHH:MM:SSZ, read through openssl as an oracle independent of `cbom`.
+
+    `-dateopt iso_8601` would be shorter, but that *value* only exists in newer OpenSSL. 3.0.x,
+    which Ubuntu 22.04 LTS still ships, accepts the flag and rejects the value ("Invalid date
+    format: iso_8601"), so openssl exited 1 and the two tests below failed rather than skipped:
+    `skipUnless(shutil.which("openssl"))` asks whether openssl exists, not whether it is new
+    enough. Parsing the default output needs no version at all. The month table avoids strptime's
+    `%b`, which depends on the runner's locale.
+    """
+    out = subprocess.run(["openssl", "x509", "-in", str(pem), "-noout", "-enddate"],
                          check=True, capture_output=True, text=True).stdout.strip()
-    # notAfter=2027-01-08 12:00:00Z -> 2027-01-08T12:00:00Z
-    return out.split("=", 1)[1].replace(" ", "T")
+    # notAfter=Jan  8 12:00:00 2027 GMT
+    mon, day, clock, year, tz = out.split("=", 1)[1].split()
+    assert tz == "GMT", f"openssl printed a non-GMT notAfter ({tz}); the DER parser assumes UTC"
+    return f"{int(year):04d}-{_MONTHS[mon]:02d}-{int(day):02d}T{clock}Z"
 
 
 @unittest.skipUnless(shutil.which("openssl"), "system openssl required")
