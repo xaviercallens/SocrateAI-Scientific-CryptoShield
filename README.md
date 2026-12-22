@@ -7,7 +7,7 @@
 [![Lean 4.36.0](https://img.shields.io/badge/Lean_4.36.0_(pinned)-5_Constructive_Proofs_(0_sorry)-brightgreen.svg)](#5-five-constructive-lean-4360-formal-proofs-0-sorryax-0-classicalchoice)
 [![Rust Zero-Unsafe](https://img.shields.io/badge/Rust-no__std_%7C_0_unsafe-orange.svg)](#6-live-real-world-validation-local-host--low-cost-gcp-e2-micro-spot-vm)
 [![Leak-Shield Gate](https://img.shields.io/badge/10--Scenario_Leak_Gate-10%2F10_(checked_in_CI)-success.svg)](#3b-10-scenario-adversarial-leak-resilience-shield-v160-leak-shield)
-[![Release](https://img.shields.io/badge/Release-v2.25.1-blueviolet.svg)](CHANGELOG.md)
+[![Release](https://img.shields.io/badge/Release-v2.26.0-blueviolet.svg)](CHANGELOG.md)
 [![OpenSSF Scorecard](https://api.scorecard.dev/projects/github.com/xaviercallens/SocrateAI-Scientific-CryptoShield/badge)](https://scorecard.dev/viewer/?uri=github.com/xaviercallens/SocrateAI-Scientific-CryptoShield)
 
 > **Quick links:** [One-Page Threat Model](docs/THREAT_MODEL.md) · [Small Teams 15-Min Guide](docs/SMALL_TEAMS.md) · [Roadmap](ROADMAP.md) · [Changelog](CHANGELOG.md) · [Security Policy](SECURITY.md)

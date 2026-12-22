@@ -11,7 +11,16 @@ Format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/) and Sema
 
 ## [Unreleased]
 
+---
+
+## [2.26.0] — 2026-12-22
+
 ### Added
+- **Independent Forensic Verification Suites & Isolated Mutation Harnesses for Change Sets A–D (PRs #45–#49, `verification/`, `tests/test_verify_*_nonregression.py`, `reports/verification_w1_w7_2026-12-21.md`):**
+  - **Change Set A (`W1–W7`, PRs #45 & #46):** Wire-policy non-regression tests (`tests/test_verify_w1_w3_nonregression.py`, `tests/test_validation_wire_real_clients.py`), `10/10` isolated mutants killed (`verification/mutants_w1_w3.py`), end-to-end verification, and `W5`/`W7` residual issues logged in `verification/ISSUES_W1_W3.md`.
+  - **Change Set B (`M1–M9`, `C1–C3`, PR #47):** Mathematical & epistemic non-regression suite (`tests/test_verify_m1_c3_nonregression.py`, `52/52 PASS`), `16/16` isolated mutants killed (`verification/mutants_m1_c3.py`), and `M5`/`C1`/`C3` residual issues logged in `verification/ISSUES_M1_C3.md`.
+  - **Change Set C (`D1–D6`, `F1–F2`, PR #48):** Detectors, secret scanner & signed threat-feed non-regression suite (`tests/test_verify_d1_f2_nonregression.py`, `100 PASS`), `15/15` isolated mutants killed (`verification/mutants_d1_f2.py`), and `D2`/`D6`/`F1` residual issues logged in `verification/ISSUES_D1_F2.md`.
+  - **Change Set D (`P1–P6`, PR #49):** Planner, rewrites, matcher & CycloneDX CBOM non-regression suite (`tests/test_verify_p1_p6_nonregression.py`, `83/83 PASS`), `15/15` isolated mutants killed (`verification/mutants_p1_p6.py`), and `P3`/`P5`/`P6` residual issues logged in `verification/ISSUES_P1_P6.md`.
 - **Multi-Family Pure-`core` Rust PQC & AEAD Modules (`patches/wave3/runux_kernel/src/{chacha20_poly1305,hqc_code_kem,wots_hash_sig}.rs`, Wave 3 manifest `17 → 20` files):** Extended the `#![no_std]`, zero-`alloc`, `#![forbid(unsafe_code)]`, `#![deny(clippy::all)]`, zero-dependency RunuX crate beyond lattices (`ML-KEM`) with three mathematically diverse pillars (`EXPERIMENTAL_REFERENCE_CRYPTO` / `EXPERIMENTAL_TOY_RING_REFERENCE`, not FIPS 140-3 validated):
   - **`chacha20_poly1305.rs` (`RFC 8439`):** 256-bit AEAD (`ChaCha20` + constant-time 5×26-bit `Poly1305` mod `2^130 - 5`), exact §2.5.2 & §2.8.2 KATs, `ct_eq` verify-before-decrypt, `AtomicU8 SeqCst` Drop zeroization.
   - **`hqc_code_kem.rs` (`HQC`, NIST March 2025 backup KEM / `NIST IR 8547` Oct 2026 + `NIST SP 800-227` Sept 2025):** Published `HQC-128/192/256` parameter-spec registry (`PUBLISHED_VALUE`), compact `n = 509` cyclic ring `F_2[X]/(X^509 - 1)` FO^⊥̸ KEM (`EXPERIMENTAL_TOY_RING_REFERENCE`, branchless mul, 31-bit repetition decoding, implicit rejection), and `SHAKE256("SXPQ-DUAL-KEM-V2")` dual-KEM (`ML-KEM + HQC`) hybrid combiner.
