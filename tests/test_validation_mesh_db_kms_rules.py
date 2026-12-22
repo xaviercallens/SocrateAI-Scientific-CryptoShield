@@ -300,10 +300,13 @@ class TestMeshDbKmsAndAdoptionRoadmap(unittest.TestCase):
                 run_quick_protect(repo, skip_doctor=True, skip_feed=True, changed_since="nonexistent-ref-xyz")
 
     def test_release_governance_artifacts_and_version_parity(self) -> None:
-        self.assertEqual(socrate_crypto.__version__, "2.25.1")
-        self.assertIn('version = "2.25.1"', (ROOT / "pyproject.toml").read_text(encoding="utf-8"))
+        import tomllib
+
+        pyproject_ver = tomllib.loads((ROOT / "pyproject.toml").read_text(encoding="utf-8"))["project"]["version"]
+        self.assertEqual(socrate_crypto.__version__, pyproject_ver)
         self.assertTrue((ROOT / "ROADMAP.md").is_file())
         changelog = (ROOT / "CHANGELOG.md").read_text(encoding="utf-8")
+        self.assertIn(f"[{pyproject_ver}]", changelog)
         self.assertIn("[2.25.1]", changelog)
         self.assertIn("Baseline Regeneration Notice", changelog)
         self.assertTrue((ROOT / "docs" / "THREAT_MODEL.md").is_file())
