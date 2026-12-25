@@ -432,3 +432,97 @@ def grobner_basis_pdp_scaling(
         result["fb_encoding_barrier_log2"] = round(fb_encoding_barrier_log2, 2)
         result["field_tags"]["fb_encoding_barrier_log2"] = HYPOTHETICAL  # type: ignore[index]
     return result
+
+
+# ---------------------------------------------------------------------------
+# Isolated L_q[1/2, c] Classical Subexponential ECDLP Sensitivity (Dec 2026)
+# ---------------------------------------------------------------------------
+
+
+@dataclass(frozen=True)
+class SubexponentialEcdlpSensitivity:
+    """Isolated asymptotic sensitivity sketch for Dec 2026 L_q[1/2, c] ECDLP preprints.
+
+    Evaluates ONLY the asymptotic leading term
+        log2(L_q[1/2, c]) = c * sqrt(ln(q) * ln(ln(q))) / ln(2)
+    with ``o(1) = 0`` and hidden polynomial/constant factors omitted.
+
+    Strictly separated from ``evaluate_classical_security`` and ``risk_engine``:
+    NEVER feeds ``composite_risk_score`` or ``risk_tier``. As noted by Zhang
+    (``hexagon:2612.02490v1``), Kiltz (``hexagon:2612.03048v1``), and BSI
+    (``BSI-AI-CRYPTO-2026-12-18``), these preprints are not human-verified and
+    their hidden constants leave Pollard rho as the fastest practical classical
+    attack at deployed curve sizes (256-521 bits).
+    """
+
+    curve_name: str
+    field_bits: int
+    pollard_rho_bits: float
+    leading_term_c_sqrt12_log2: float
+    leading_term_c_2_log2: float
+    leading_term_c_1_hypothetical_log2: float
+    marginal_gain_over_256b_c_2_bits: float
+    practical_break_at_deployed_sizes: bool
+    caveat: str
+    epistemic_tag: str
+    field_tags: Dict[str, str] = field(default_factory=dict)
+    sources: Tuple[str, ...] = ()
+
+
+def _leading_l_half_log2(bits: int, c: float) -> float:
+    if bits < 4:
+        raise ValueError("field_bits must be >= 4 for L_q[1/2, c]")
+    ln_q = bits * math.log(2.0)
+    return (c * math.sqrt(ln_q * math.log(ln_q))) / math.log(2.0)
+
+
+def evaluate_subexponential_ecdlp_sensitivity(curve: CurveSpec) -> SubexponentialEcdlpSensitivity:
+    """Compute the isolated L_q[1/2, c] leading-term sensitivity profile for ``curve``.
+
+    Illustrates quantitatively why doubling ECC key size (e.g., 256 -> 384/521 bits)
+    yields diminishing marginal protection under any subexponential ``L_q[1/2, c]`` law
+    compared to Pollard rho's linear ``n/2`` scaling, consistent with BSI (18 Dec 2026)
+    and ANSSI guidance that larger curves are a temporary precaution and not a
+    substitute for post-quantum cryptography.
+    """
+    rho_bits = evaluate_classical_security(curve).pollard_rho_bits
+    l_sqrt12 = round(_leading_l_half_log2(curve.field_bits, math.sqrt(12.0)), 2)
+    l_2 = round(_leading_l_half_log2(curve.field_bits, 2.0), 2)
+    l_1 = round(_leading_l_half_log2(curve.field_bits, 1.0), 2)
+    baseline_256_c2 = _leading_l_half_log2(256, 2.0)
+    marginal_gain_c2 = round(l_2 - baseline_256_c2, 2)
+
+    return SubexponentialEcdlpSensitivity(
+        curve_name=curve.name,
+        field_bits=curve.field_bits,
+        pollard_rho_bits=rho_bits,
+        leading_term_c_sqrt12_log2=l_sqrt12,
+        leading_term_c_2_log2=l_2,
+        leading_term_c_1_hypothetical_log2=l_1,
+        marginal_gain_over_256b_c_2_bits=marginal_gain_c2,
+        practical_break_at_deployed_sizes=False,
+        caveat=(
+            "Asymptotic leading term only (o(1)=0, hidden constants omitted). "
+            "Preprints hexagon:2612.02490v1 (Zhang, c=sqrt(12)) and hexagon:2612.03048v1 "
+            "(Kiltz, c=2) are AI-generated, not yet human-verified, and impractical on "
+            "P-256/secp256k1/P-384 (Pollard rho remains best known practical attack; "
+            "BSI 18 Dec 2026 confirms no acute threat while advising PQC migration)."
+        ),
+        epistemic_tag=HYPOTHETICAL,
+        field_tags={
+            "pollard_rho_bits": PUBLISHED_VALUE,
+            "leading_term_c_sqrt12_log2": PREPRINT,
+            "leading_term_c_2_log2": PREPRINT,
+            "leading_term_c_1_hypothetical_log2": HYPOTHETICAL,
+            "marginal_gain_over_256b_c_2_bits": EXTRAPOLATED,
+            "practical_break_at_deployed_sizes": VERIFIED_MATH,
+        },
+        sources=(
+            "POLLARD1978",
+            "ePrint2026/3187",
+            "hexagon:2612.02490v1",
+            "hexagon:2612.03048v1",
+            "BSI-AI-CRYPTO-2026-12-18",
+        ),
+    )
+

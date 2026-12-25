@@ -1,0 +1,69 @@
+{
+  "proposal_schema": "socrateai.cryptoshield.threat_feed_proposal/v1",
+  "status": "UNSIGNED_DRAFT_PROPOSAL",
+  "note": "Unsigned proposal for owner review and offline ECDSA-P384 / PQ co-signing into feeds/cryptoshield_threat_feed_v1.json (with expires_utc <= 180 days to clear NO_EXPIRY_LEGACY). Never modifies the signed shipped feed automatically.",
+  "proposed_published_utc": "2026-12-25T18:00:00Z",
+  "proposed_expires_utc": "2027-06-23T18:00:00Z",
+  "entries": [
+    {
+      "entry_id": "CS-AI-2026-014",
+      "published_utc": "2026-12-05T00:00:00Z",
+      "updated_utc": "2026-12-18T00:00:00Z",
+      "severity": "HIGH",
+      "status": "ACCELERATE_HYBRID_PQC",
+      "epistemic_tier": "OFFICIAL_POLICY",
+      "title": "Anthropic/OpenAI Joint Cryptography Disclosure (Dec 5) & NIST/ANSSI/BSI PQC Acceleration Notices (Dec 3-18, 2026)",
+      "summary": "Anthropic and OpenAI jointly disclosed independent internal findings of pre-existing mathematical weaknesses in classical internet cryptography, confirmed NIST FIPS 203/204/205 PQC standards are unaffected, and accelerated internal PQC migration to H1 2027. NIST (Dec 3), ANSSI (Dec 4 & 18), and BSI (Dec 15-18) confirmed no acute break today while advising accelerated PQC migration and precautionary >=384-bit classical curves only where immediate PQC is infeasible.",
+      "affected_algorithms": ["P-256", "secp256k1", "Curve25519", "BrainpoolP256r1", "RSA-2048"],
+      "unaffected_standards": ["ML-KEM (FIPS 203)", "ML-DSA (FIPS 204)", "SLH-DSA (FIPS 205)", "LMS/XMSS (SP 800-208)", "HQC", "AES-256", "ChaCha20-Poly1305"],
+      "recommended_action": "Deploy hybrid ML-KEM key exchange (X25519MLKEM768 / SecP384r1MLKEM1024 / RFC 9370 + RFC 8784 PPK) first; treat P-384 as a temporary compliance/margin precaution only, never as an ECDLP or quantum substitute for PQC.",
+      "sources": [
+        "DOW-CSA-PQC-2026-12-01",
+        "NIST-AI-CRYPTO-STATEMENT-2026-12-03",
+        "ANSSI-AI-CRYPTO-2026-12-04",
+        "ANTHROPIC-OPENAI-JOINT-2026-12-05",
+        "BSI-AI-CRYPTO-2026-12-18"
+      ]
+    },
+    {
+      "entry_id": "CS-AI-2026-015",
+      "published_utc": "2026-12-16T00:00:00Z",
+      "updated_utc": "2026-12-25T17:58:00Z",
+      "severity": "MEDIUM",
+      "status": "WATCH_THEORETICAL_UNVERIFIED",
+      "epistemic_tier": "PREPRINT",
+      "title": "AI-Assisted Subexponential Classical ECDLP Preprints (ePrint 2026/3187, Zhang L[1/2, sqrt(12)], Kiltz L[1/2, 2])",
+      "summary": "Multiple unreviewed preprints (Bochum ePrint 2026/3187, Zhejiang ePrint 2026/3020, Kaiyi Zhang hexagon:2612.02490v1, Eike Kiltz hexagon:2612.03048v1, plus Zhang binary-field DLP hexagon:2612.02475v1) claim subexponential classical algorithms for ECDLP. None has been human-verified and all are slower than Pollard rho at deployed 256-521 bit curve sizes due to large hidden constants (>2^2000 at 256 bits per Tim Ruffing). Do NOT trigger emergency key revocation on unreviewed preprints; maintain planned hybrid PQC migration.",
+      "affected_algorithms": ["P-256", "secp256k1", "Curve25519", "P-384", "P-521", "K-233", "B-233"],
+      "recommended_action": "Monitor peer verification and concrete finite-size crossover bounds; eliminate binary-field ECC immediately; prioritize hybrid ML-KEM and hash/code diversity rather than relying solely on larger classical ECC curves.",
+      "sources": [
+        "ePrint2026/3187",
+        "ePrint2026/3020",
+        "ePrint2026/3145",
+        "hexagon:2612.02490v1",
+        "hexagon:2612.03048v1",
+        "hexagon:2612.02475v1",
+        "BSI-AI-CRYPTO-2026-12-18"
+      ]
+    },
+    {
+      "entry_id": "CS-AI-2026-016",
+      "published_utc": "2026-11-30T00:00:00Z",
+      "updated_utc": "2026-12-25T17:58:00Z",
+      "severity": "INFO",
+      "status": "MONITOR_THEORETICAL",
+      "epistemic_tier": "PREPRINT",
+      "title": "Anthropic Galactic Lattice Papers (Nov 30), Google Cogentic/Gemini 4 Factoring & Class Groups (Dec 18), OpenAI Lean BSD/ERH (Dec 11-24)",
+      "summary": "Anthropic released 4 Lean-formalized theoretical lattice papers (galactic >2^1000 ops on ML-KEM/ML-DSA; CIRG, NIST, ANSSI, and Cloudflare confirm no practical threat while underscoring crypto-agility and multi-family diversity). Google Research (Cogentic / Gemini 4, Dec 18) proved an unconditional L_N[1/3] factoring bound (slower than NFS in practice) and exact Cohen-Lenstra 5-torsion=2. OpenAI's weak BSD, Sha finiteness, and EllipticRH Lean proofs passed 48/48 independent multi-kernel checks (MIT, Dec 20-24) with no direct impact on finite-field ECC.",
+      "affected_algorithms": ["ML-KEM (monitoring only)", "ML-DSA (monitoring only)", "RSA (theoretical proof gap)", "Class-Group VDFs (monitoring only)"],
+      "recommended_action": "Continue ML-KEM + ML-DSA deployment; preserve multi-family PQC crypto-agility (module lattices + unstructured lattices/codes HQC + hash-based SLH-DSA/LMS/WOTS+ + 256-bit symmetric PPK).",
+      "sources": [
+        "ANTHROPIC-LATTICES-2026-11-30",
+        "ANSSI-AI-CRYPTO-2026-12-04",
+        "GOOGLE-COGENTIC-GEMINI4-2026-12-18",
+        "SUTHERLAND-MIT-BSD-2026-12-24",
+        "HARVARD-SEAS-VP-VNP-2026-12-17"
+      ]
+    }
+  ]
+}

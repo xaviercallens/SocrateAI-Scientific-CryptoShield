@@ -11,6 +11,12 @@ Format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/) and Sema
 
 ## [Unreleased]
 
+### Added
+- **December 2026 AI-Math Epistemic Registry & Isolated $L_q[1/2, c]$ Sensitivity (`epistemic.py`, `classical_models.py`, `docs/AI_MATH_ADVANCES_DEC2026_IMPACT.md`, `feeds/proposals/dec2026_ai_math_advisories_draft.json`, `tests/test_dec2026_ai_math_and_p3_p5_p6.py`):** Added 16 primary-sourced, UTC-timestamped (`2026-12-25T17:58:00Z`) entries covering DoW/NSA/CISA/NIST (Dec 1–3), ANSSI (Dec 4 & 18), Anthropic/OpenAI joint disclosure (Dec 5), BSI Germany (Dec 15–18), Anthropic's 4 Lean-formalized lattice papers (Nov 30), Google Research Cogentic/Gemini 4 factoring & Cohen–Lenstra proofs (Dec 18), MIT A. Sutherland's 48/48 multi-kernel BSD/ERH Lean checks (Dec 20–24), Harvard SEAS `VP ≠ VNP` (Dec 17), and unreviewed classical subexponential ECDLP preprints (`ePrint 2026/3187`, `2026/3020`, `2026/3145`, `hexagon:2612.02490v1`, `2612.03048v1`, `2612.02475v1`); added strictly isolated `evaluate_subexponential_ecdlp_sensitivity()` (zero effect on composite risk tiers) and unsigned draft feed advisories `CS-AI-2026-014..016`.
+
+### Fixed
+- **Change Set D Partial Issues (`P3`, `P5`, `P6`):** Updated Wave 1 `patch_kit.py` and `patches/wave1/{nginx_p384_tls13.conf,sshd_p384_hardened.conf}` to remove obsolete `128b at r/3` notes and lead with hybrid ML-KEM KEX + P-384 compliance-only caveats (`P3`); aligned `siem_governance.py`, `industry_plan_b.py:4000`, `cbom_governance_policy.json`, and `docs/PQC_RUNUX_AND_QC_RESISTANCE.md` to `NIST IR 8547 ipd` (Nov 2024: 112-bit 2030, >=128-bit 2035; accelerated review Dec 3, 2026) (`P5`); added RFC 8410 (`X25519`/`Ed25519`/`X448`/`Ed448`) & `BrainpoolP384r1`/`512r1` OIDs/parameter sets in `cbom.py` and mapped all exposed D5 `sec-*` secrets to `related-crypto-material` (`state: "compromised"`) so they fail closed instead of `protocol/ike` + `UNMAPPED` (`P6`).
+
 ---
 
 ## [2.26.0] — 2026-12-22

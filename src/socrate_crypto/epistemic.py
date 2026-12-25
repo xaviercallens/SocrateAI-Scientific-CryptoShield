@@ -299,6 +299,156 @@ SOURCE_REGISTRY: Dict[str, Dict[str, str]] = {
         "citation": "Attribution of the Oct 2026 drand48 seed discovery to a named third-party team and bounty",
         "note": UNVERIFIABLE_LABEL + "; the repository holds no primary source",
     },
+    # --- Primary-sourced December 2026 agency & lab advisories (OFFICIAL_POLICY, retrieved 2026-12-25) ---
+    "DOW-CSA-PQC-2026-12-01": {
+        "tag": OFFICIAL_POLICY,
+        "citation": "US DoW / NSA / CISA / NIST Cybersecurity Advisory, Immediate Actions to Push Toward Post-Quantum (1-2 Dec 2026)",
+        "source_url": "https://media.defense.gov/2026/Dec/01/2004039413/-1/-1/0/CSA_Immediate_Actions_Push_Toward_PQC.PDF",
+        "retrieved_utc": "2026-12-25T17:58:00Z",
+    },
+    "NIST-AI-CRYPTO-STATEMENT-2026-12-03": {
+        "tag": OFFICIAL_POLICY,
+        "citation": (
+            "NIST Statement on Implications of Recent Research on Cryptographic Security (3 Dec 2026): "
+            "reaffirms confidence in FIPS 203/204/205 PQC standards and announces an accelerated deprecation timeline review"
+        ),
+        "source_url": "https://www.nist.gov/pqc/nist-statement-implications-recent-research-cryptographic-security",
+        "retrieved_utc": "2026-12-25T17:58:00Z",
+    },
+    "ANSSI-AI-CRYPTO-2026-12-04": {
+        "tag": OFFICIAL_POLICY,
+        "citation": (
+            "ANSSI (4 Dec 2026): Avis sur les publications recentes concernant les avancees permises par l'IA et leur impact "
+            "sur la cryptographie (confirms Anthropic lattice attacks are galactic >2^1000 ops; mandates hybrid PQC and crypto-agility; "
+            "followed by 18 Dec 2026 precautionary >=384-bit interim curve guidance)"
+        ),
+        "source_url": "https://cyber.gouv.fr/actualites/avis-de-lanssi-sur-avancees-permises-par-lia-et-leur-impact-sur-la-cryptographie/",
+        "retrieved_utc": "2026-12-25T17:58:00Z",
+    },
+    "ANTHROPIC-OPENAI-JOINT-2026-12-05": {
+        "tag": OFFICIAL_POLICY,
+        "citation": (
+            "Joint statement from Anthropic and OpenAI on recent advances in cryptography (5 Dec 2026): confirms separate "
+            "internal discoveries of pre-existing mathematical weaknesses in classical internet cryptography, states NIST PQC "
+            "standards are unaffected and unrelated to Anthropic lattice papers, and accelerates internal PQC migration to H1 2027"
+        ),
+        "source_url": "https://www.anthropic.com/news/joint-statement-cryptography",
+        "retrieved_utc": "2026-12-25T17:58:00Z",
+    },
+    "BSI-AI-CRYPTO-2026-12-18": {
+        "tag": OFFICIAL_POLICY,
+        "citation": (
+            "BSI Germany (15 Dec 2026, updated 18 Dec 2026): Update Auswirkungen fortschrittlicher KI-Modelle auf Kryptografie "
+            "(no acute threat from unvalidated preprints; recommends precautionary migration from 256-bit to >=384-bit curves where "
+            "immediate PQC is infeasible, while emphasizing longer classical keys cannot replace or delay PQC)"
+        ),
+        "source_url": "https://www.bsi.bund.de/DE/Service-Navi/Presse/Alle-Meldungen-News/Meldungen/2026/KI-Modelle_Kryptografie_261215.html",
+        "retrieved_utc": "2026-12-25T17:58:00Z",
+    },
+    # --- Primary-sourced Oct-Dec 2026 AI-assisted math & cryptanalysis preprints (PREPRINT, retrieved 2026-12-25) ---
+    "ANTHROPIC-LATTICES-2026-11-30": {
+        "tag": PREPRINT,
+        "citation": (
+            "Anthropic (30 Nov 2026), Four papers on lattices and Lean 4 formalization (led by Galactic quasi-polynomial "
+            "quantum algorithms for integral and module lattices); asymptotic only, impractical for ML-KEM and ML-DSA (>2^1000 ops)"
+        ),
+        "source_url": "https://github.com/anthropics/formal-math/blob/main/lattices/README.md",
+        "retrieved_utc": "2026-12-25T17:58:00Z",
+    },
+    "SUTHERLAND-MIT-BSD-2026-12-24": {
+        "tag": PREPRINT,
+        "citation": (
+            "A. Sutherland (MIT, 20-24 Dec 2026), 48/48 multi-kernel Lean 4 export checks of OpenAI's weak BSD, Sha finiteness, "
+            "function-field BSD, Tate divisors, and EllipticRH proofs (openai/math commit 25d68c07; human peer review and Clay status open)"
+        ),
+        "source_url": "https://math.mit.edu/~drew/openai-bsd/",
+        "retrieved_utc": "2026-12-25T17:58:00Z",
+    },
+    "GOOGLE-COGENTIC-GEMINI4-2026-12-18": {
+        "tag": PREPRINT,
+        "citation": (
+            "Google Research Cogentic Team (18 Dec 2026), Mathematical proof discovery with Gemini 4: unconditional provable L_N[1/3] "
+            "integer factoring (slower than NFS in practice), L_N[3/4] deterministic factoring, n^o(log n) small-char DLP, "
+            "and exact Cohen-Lenstra 5-torsion average = 2"
+        ),
+        "source_url": "https://research.google/blog/mathematical-proof-discovery-with-gemini/",
+        "retrieved_utc": "2026-12-25T17:58:00Z",
+    },
+    "HARVARD-SEAS-VP-VNP-2026-12-17": {
+        "tag": PREPRINT,
+        "citation": (
+            "Harvard SEAS (17 Dec 2026), report on Claude and OpenAI claimed proofs of Valiant's VP != VNP conjecture "
+            "(human peer review ongoing; P != NP remains open)"
+        ),
+        "source_url": "https://seas.harvard.edu/news/47-year-old-math-problem-was-solved-ai",
+        "retrieved_utc": "2026-12-25T17:58:00Z",
+    },
+    "hexagon:2610.00577v1": {
+        "tag": PREPRINT,
+        "citation": (
+            "Anthropic (27 Oct 2026), A 2^{o(n)} Time Algorithm for 3-SAT (Hexagon 2610.00577v1; paired with OpenAI "
+            "25 Oct 2026 ETH refutation preprint; unreviewed by peers; galactic crossover)"
+        ),
+        "source_url": "https://hexagonmath.org/2610.00577v1",
+        "retrieved_utc": "2026-12-25T17:58:00Z",
+    },
+    "ePrint2026/3187": {
+        "tag": PREPRINT,
+        "citation": (
+            "Akshima, Bacho, Huang, Kiltz, Nishaburi, Nooripoor, Tittelbach, Wiedijk (Ruhr Univ. Bochum / MPI-SP, 2 Dec 2026), "
+            "A Subexponential Time Algorithm for Elliptic Curve Discrete Logarithm, IACR ePrint 2026/3187 "
+            "(2^{O(b/(log b)^(1/4))}, conditional on unreviewed ETH refutation; galactic, no improvement on P-256/Ed25519)"
+        ),
+        "source_url": "https://eprint.iacr.org/2026/3187",
+        "retrieved_utc": "2026-12-25T17:58:00Z",
+    },
+    "ePrint2026/3020": {
+        "tag": PREPRINT,
+        "citation": (
+            "S. Liu, B. Zhang, K. Ren (Zhejiang Univ., 24 Nov 2026), A Deterministic Subexponential-time Algorithm for the "
+            "Discrete Logarithm Problem, IACR ePrint 2026/3020 (conditional on OpenAI tensor contraction; see ePrint 2026/3145)"
+        ),
+        "source_url": "https://eprint.iacr.org/2026/3020",
+        "retrieved_utc": "2026-12-25T17:58:00Z",
+    },
+    "ePrint2026/3145": {
+        "tag": PREPRINT,
+        "citation": (
+            "A. Saroha (1 Dec 2026), The Deterministic Discrete-Logarithm Algorithm of Liu, Zhang and Ren Is Slower than "
+            "Exhaustive Search below 2^{2^{2^{524279}}}: A Parameter Fix and Extension, IACR ePrint 2026/3145"
+        ),
+        "source_url": "https://eprint.iacr.org/2026/3145",
+        "retrieved_utc": "2026-12-25T17:58:00Z",
+    },
+    "hexagon:2612.02490v1": {
+        "tag": PREPRINT,
+        "citation": (
+            "K. Zhang with OpenAI Codex / GPT-6.3 Astra (15-16 Dec 2026), Elliptic Curve Discrete Logarithms in L[1/2] Time, "
+            "Hexagon 2612.02490v1 (claims deterministic L_q[1/2, sqrt(12)]; not human-verified; author states no practical crossover; "
+            "explicit-bound instantiation >2^2000 at 256 bits)"
+        ),
+        "source_url": "https://hexagonmath.org/2612.02490v1",
+        "retrieved_utc": "2026-12-25T17:58:00Z",
+    },
+    "hexagon:2612.03048v1": {
+        "tag": PREPRINT,
+        "citation": (
+            "E. Kiltz with OpenAI GPT-6.3 Astra (16 Dec 2026), Elliptic Curve Discrete Logarithms in L[1/2, 2] Time, "
+            "Hexagon 2612.03048v1 (not human-verified; author states huge hidden constants make it impractical for P-256 and secp256k1; "
+            "Pollard rho remains best practical classical attack)"
+        ),
+        "source_url": "https://hexagonmath.org/2612.03048v1",
+        "retrieved_utc": "2026-12-25T17:58:00Z",
+    },
+    "hexagon:2612.02475v1": {
+        "tag": PREPRINT,
+        "citation": (
+            "K. Zhang (15 Dec 2026), A deterministic polynomial-time algorithm for discrete logarithms in finite fields of "
+            "characteristic two, Hexagon 2612.02475v1 (claims O~(n^14) time in F_{2^n}^*; not human-verified; binary fields already deprecated)"
+        ),
+        "source_url": "https://hexagonmath.org/2612.02475v1",
+        "retrieved_utc": "2026-12-25T17:58:00Z",
+    },
 }
 
 
