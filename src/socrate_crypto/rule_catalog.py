@@ -283,6 +283,31 @@ CURATED_RULE_RECORDS: Dict[str, RuleRecord] = {
         reference="docs/THREAT_MODEL.md",
         templates=(),
     ),
+    "supplychain-unverified-ai-crypto-dep": RuleRecord(
+        rule_id="supplychain-unverified-ai-crypto-dep",
+        family="supplychain",
+        severity="HIGH",
+        standard="CWE-327 / Symbolic Software Dec 2026 Audit / FIPS 140-3",
+        file_types=("Cargo.toml", "pyproject.toml", "requirements.txt", "package.json", "go.mod", "CMakeLists.txt", "Dockerfile"),
+        summary="Unverified experimental or AI-generated cryptographic dependency referenced in build manifest.",
+        why_matched=(
+            "Matched an experimental or AI-generated cryptographic research dump (e.g., `anthropics/crypto-notes`, "
+            "`fastpq`, `shannonkem`, `sylvanite`, `faest-prime`, `ekem-000028`) in an active dependency manifest. "
+            "Per the Dec 23, 2026 Verification Facade audit, a 'proved in Lean' badge does not guarantee hardware "
+            "constant-time execution (Apple M2 GoFetch DMP / AMD Zen 5 Hertzbleed) or FIPS 140-3 conformance."
+        ),
+        remediation=(
+            "Replace with audited production cryptographic libraries (OpenSSL 3.5+, BoringSSL, AWS-LC, liboqs, "
+            "or RustCrypto `ml-kem` + `aes-gcm-siv`) and validate constant-time behavior on target hardware."
+        ),
+        suppressible=True,
+        false_positive_notes=(
+            "Only intended for research/benchmark harnesses explicitly isolated from production builds; "
+            "audited libraries (`openssl`, `boringssl`, `liboqs`, `ml-kem`, `ring`, `rustls`, `cryptography`) never match."
+        ),
+        reference="docs/SOUNDNESS_SCOPE.md",
+        templates=(),
+    ),
 }
 
 
