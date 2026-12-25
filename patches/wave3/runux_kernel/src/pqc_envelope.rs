@@ -533,4 +533,133 @@ mod tests {
         );
         assert_eq!(res.err(), Some(PqcError::ZeroSecretRejected));
     }
+
+    #[test]
+    fn envelope_refusal_checks_fail_closed() {
+        let (ek, dk) = mlkem1024::keygen_internal(&[0x11; 32], &[0x22; 32]);
+        let ppk = PpkSecret::from_slice(&[0x5Au8; 32], b"runux-ppk-id").unwrap();
+        let nonce = [0x03u8; NONCE_LEN];
+
+        // 1. Zero PQ shared secret rejected
+        assert_eq!(
+            combine_hybrid_keys(
+                PqcSuite::MlKem1024Ppk256,
+                &[0u8; 32],
+                &[1u8; 32],
+                None,
+                Some(&ppk),
+                1,
+                &nonce,
+                b"aad",
+            )
+            .err(),
+            Some(PqcError::ZeroSecretRejected)
+        );
+
+        // 2. Missing required PPK rejected in combine_hybrid_keys
+        assert_eq!(
+            combine_hybrid_keys(
+                PqcSuite::MlKem1024Ppk256,
+                &[7u8; 32],
+                &[1u8; 32],
+                None,
+                None,
+                1,
+                &nonce,
+                b"aad",
+            )
+            .err(),
+            Some(PqcError::MissingRequiredPpk)
+        );
+
+        // 3. Invalid header magic/version/short buffer rejected
+        assert_eq!(decode_header(&[0u8; 10]).err(), Some(PqcError::InvalidHeader));
+        let mut bad_magic = encode_header(PqcSuite::MlKem1024Ppk256, 1, &nonce, 4, true);
+        bad_magic[0] ^= 0xFF;
+        assert_eq!(decode_header(&bad_magic).err(), Some(PqcError::InvalidHeader));
+
+        // 4. Header claiming PPK-required suite with has_ppk=false rejected
+        let no_ppk_hdr = encode_header(PqcSuite::MlKem1024Ppk256, 1, &nonce, 4, false);
+        assert_eq!(decode_header(&no_ppk_hdr).err(), Some(PqcError::MissingRequiredPpk));
+
+        // 5. Header claiming ct_len > MAX_ENVELOPE_PAYLOAD rejected
+        let oversized_hdr = encode_header(
+            PqcSuite::MlKem1024Ppk256,
+            1,
+            &nonce,
+            (MAX_ENVELOPE_PAYLOAD as u16) + 1,
+            true,
+        );
+        assert_eq!(decode_header(&oversized_hdr).err(), Some(PqcError::InvalidHeader));
+
+        // 6. ReplayWindow initialization + diff >= 64 stale-epoch rejection
+        let mut rw = ReplayWindow::new();
+        assert!(rw.check_and_record(0).is_ok());
+        assert!(rw.check_and_record(100).is_ok());
+        assert_eq!(rw.check_and_record(36).err(), Some(PqcError::ReplayDetected));
+        assert!(rw.check_and_record(37).is_ok());
+
+        // 7. seal_envelope rejects oversized plaintext & short output buffer
+        let big_pt = [0x41u8; MAX_ENVELOPE_PAYLOAD + 1];
+        let mut big_out = [0u8; HEADER_LEN + MLKEM1024_CT_LEN + MAX_ENVELOPE_PAYLOAD + TAG_LEN + 16];
+        assert_eq!(
+            seal_envelope(
+                PqcSuite::MlKem1024Ppk256,
+                &ek,
+                &[0x33; 32],
+                None,
+                Some(&ppk),
+                1,
+                &nonce,
+                b"aad",
+                &big_pt,
+                &mut big_out,
+            )
+            .err(),
+            Some(PqcError::BufferTooSmall)
+        );
+        let mut short_out = [0u8; 64];
+        assert_eq!(
+            seal_envelope(
+                PqcSuite::MlKem1024Ppk256,
+                &ek,
+                &[0x33; 32],
+                None,
+                Some(&ppk),
+                1,
+                &nonce,
+                b"aad",
+                b"hello",
+                &mut short_out,
+            )
+            .err(),
+            Some(PqcError::BufferTooSmall)
+        );
+
+        // 8. open_envelope rejects length mismatch and short plaintext_out buffer
+        let mut valid_buf = [0u8; 2048];
+        let n = seal_envelope(
+            PqcSuite::MlKem1024Ppk256,
+            &ek,
+            &[0x33; 32],
+            None,
+            Some(&ppk),
+            1,
+            &nonce,
+            b"aad",
+            b"hello-world",
+            &mut valid_buf,
+        )
+        .unwrap();
+        let mut pt_out = [0u8; 64];
+        assert_eq!(
+            open_envelope(&valid_buf[..n - 1], &dk, None, Some(&ppk), b"aad", None, &mut pt_out).err(),
+            Some(PqcError::InvalidHeader)
+        );
+        let mut tiny_pt = [0u8; 4];
+        assert_eq!(
+            open_envelope(&valid_buf[..n], &dk, None, Some(&ppk), b"aad", None, &mut tiny_pt).err(),
+            Some(PqcError::BufferTooSmall)
+        );
+    }
 }

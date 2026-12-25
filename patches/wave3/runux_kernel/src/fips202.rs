@@ -311,4 +311,15 @@ mod tests {
         s.squeeze(&mut streamed);
         assert_eq!(full, streamed);
     }
+
+    #[test]
+    fn finalize_is_idempotent_on_repeated_calls() {
+        let mut s = Sponge::sha3_256();
+        s.absorb(b"abc");
+        s.finalize();
+        s.finalize();
+        let mut out = [0u8; 32];
+        s.squeeze(&mut out);
+        assert_eq!(out, sha3_256(b"abc"));
+    }
 }

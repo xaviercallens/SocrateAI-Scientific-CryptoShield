@@ -449,6 +449,62 @@ SOURCE_REGISTRY: Dict[str, Dict[str, str]] = {
         "source_url": "https://hexagonmath.org/2612.02475v1",
         "retrieved_utc": "2026-12-25T17:58:00Z",
     },
+    # --- Dec 22-25, 2026 Anthropic 222 crypto-notes dump, independent audits & local verification receipts ---
+    "ANTHROPIC-CRYPTO-NOTES-2026-12-22": {
+        "tag": PREPRINT,
+        "citation": (
+            "Anthropic (22 Dec 2026), anthropics/crypto-notes (commit a9d52cd: 223 folders / 222 Claude-authored notes, "
+            "193,146 files, ~20.57M lines of Lean 4, dual-licensed MIT/CC0-1.0, issues/PRs disabled; rough notes 'as is', "
+            "zero ECDLP/DLP/integer-factoring attacks; supply-chain Verification Facade risk if adopted unverified)"
+        ),
+        "source_url": "https://github.com/anthropics/crypto-notes",
+        "retrieved_utc": "2026-12-25T19:00:00Z",
+    },
+    "SYMBOLIC-SOFTWARE-CRYPTO-DUMP-AUDIT-2026-12-23": {
+        "tag": PREPRINT,
+        "citation": (
+            "Symbolic Software (23 Dec 2026), Making Sense of Anthropic's Crypto Dump — applied-cryptography audit of 10 cases "
+            "in anthropics/crypto-notes (vacuous quantum bounds 000005/000007, assumed unforgeability 000006, Apple M2 GoFetch DMP "
+            "25-26% & AMD Zen 5 DVFS 4-cycle leaks in 000003/000015, 80-170 missing standard clauses 000014, circular LLM-judge "
+            "hindsight in 000090, galactic 2^2^2^2^42000 key size in 000018, unit drift/excluded Rust in 000025/000028)"
+        ),
+        "source_url": "https://symbolic.software/blog/2026-12-23-anthropic-crypto-dump/",
+        "retrieved_utc": "2026-12-25T19:00:00Z",
+    },
+    "UWATERLOO-RUBINSTEIN-CRYPTO-NOTES-2026-12-25": {
+        "tag": PREPRINT,
+        "citation": (
+            "M. Rubinstein, Univ. of Waterloo (24-25 Dec 2026), Anthropic's crypto-notes: a reader's report — full 223-folder "
+            "sweep confirming zero ECDLP/DLP/integer-factoring attacks (000182 is polynomial factoring over F_q[x] beating Evdokimov "
+            "only for deg n>2790), tracing 5 Symbolic Software quotes to self-disclosed README/SOUNDNESS caveats while confirming "
+            "Note 000090's circular AI-judge flaw"
+        ),
+        "source_url": "https://www.math.uwaterloo.ca/~mrubinst/anthropic_crypto_notes/report.tex",
+        "retrieved_utc": "2026-12-25T19:00:00Z",
+    },
+    "ANTHROPIC-FORMAL-MATH-LATTICES-LOCAL-2026-12-25": {
+        "tag": VERIFIED_MATH,
+        "citation": (
+            "Local Lean 4.34.1 kernel build receipt (25 Dec 2026) of anthropics/formal-math/lattices (CryptoDefs + "
+            "PaperDefs.P01.Cases, 2287/2287 Lake jobs) confirming MLKEMLike.KeyRecoveryInFamiliesTheorem requires n>=2^29 "
+            "(536,870,912) and MLKEMLike.MessageRecoveryInFamiliesTheorem / MLDSALike.KeyRecoveryInFamiliesTheorem require "
+            "n>=2^30 (1,073,741,824), leaving deployed FIPS 203/204 (n=256) unaffected"
+        ),
+        "source_url": "https://github.com/anthropics/formal-math",
+        "retrieved_utc": "2026-12-25T19:00:00Z",
+    },
+    "CRYPTOSHIELD-RUNUX-CT-FASTPQ-INTEROP-2026-12-25": {
+        "tag": VERIFIED_MATH,
+        "citation": (
+            "Local reproducible verification receipt (25 Dec 2026): CryptoShield RunuX PQC (25,330 x86-64 ELF instr) passes "
+            "MIT/CC0 tools/ct float.py (0) and cmov.py (0); bit-for-bit FIPS 203 ML-KEM-768 & ML-KEM-1024 differential match "
+            "(valid + FO implicit reject) against compiled 000003 fastpq AVX2 (37.34 us vs 447.44 us portable Rust); "
+            "mini_cirg.dudect PASS_CONSTANT_TIME (t=0.5017, cropped=1.6301 < 10.0) on fastpq while gcc -O2 emitted 2 memory-cmov "
+            "in fastpq (generate87, message_state); all 9 CryptoShield lean/*.lean pass Lean 4.34.1 with 121 #print axioms checks"
+        ),
+        "source_url": "https://github.com/xaviercallens/SocrateAI-Scientific-CryptoShield",
+        "retrieved_utc": "2026-12-25T19:00:00Z",
+    },
 }
 
 

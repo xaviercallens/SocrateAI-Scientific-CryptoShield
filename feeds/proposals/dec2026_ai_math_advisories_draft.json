@@ -62,7 +62,27 @@
         "ANSSI-AI-CRYPTO-2026-12-04",
         "GOOGLE-COGENTIC-GEMINI4-2026-12-18",
         "SUTHERLAND-MIT-BSD-2026-12-24",
-        "HARVARD-SEAS-VP-VNP-2026-12-17"
+        "HARVARD-SEAS-VP-VNP-2026-12-17",
+        "ANTHROPIC-FORMAL-MATH-LATTICES-LOCAL-2026-12-25"
+      ]
+    },
+    {
+      "entry_id": "CS-AI-2026-017",
+      "published_utc": "2026-12-22T19:17:42Z",
+      "updated_utc": "2026-12-25T19:00:00Z",
+      "severity": "MEDIUM",
+      "status": "SUPPLY_CHAIN_ASSURANCE_GUARDRAIL",
+      "epistemic_tier": "VERIFIED_MATH",
+      "title": "Anthropic 222 Crypto Notes Dump (Dec 22), Symbolic Software Audit (Dec 23), UWaterloo Report (Dec 25) & Local CryptoShield ELF/Lean/Interop Receipts",
+      "summary": "Zero attacks on ECDLP, DLP, or integer factoring exist across all 223 folders of anthropics/crypto-notes (commit a9d52cd). Local Lean 4.34.1 compilation of anthropics/formal-math/lattices (CryptoDefs + PaperDefs.P01.Cases) confirms ML-KEM/ML-DSA asymptotic bounds require n>=2^29 / n>=2^30 (vs deployed n=256). However, Symbolic Software (Dec 23) and local ELF testing expose real Verification Facade supply-chain hazards in AI-authored crypto code: vacuous concrete bounds (000005/000007), undischarged unforgeability assumptions (000006), Apple M2 GoFetch DMP (25-26% even with DIT, mitigated on M4) and AMD Zen 5 DVFS (4-cycle delta) leaks in 000003/000015, 2 gcc -O2 memory-cmov instructions in 000003 fastpq (generate87, message_state), and circular LLM-judge hindsight in 000090 (0/20 broken among unrecognized proposals).",
+      "affected_algorithms": ["AI-authored PQC libraries (supply-chain assurance)", "ML-KEM-768 on Apple M2 (GoFetch DMP)", "ML-DSA on AMD Zen 5 (DVFS/Hertzbleed)"],
+      "recommended_action": "Never adopt AI-generated 'proved in Lean' crypto libraries without auditing SOUNDNESS.md, concrete bounds, binary ELF float/cmov gates, mutation kill rates, and target-silicon side-channel measurements (DMP/DVFS/dudect). Enforce CryptoShield's new CI workflow (runux-elf-ct-gate, lean4-strict-axiom-gate, runux-mutation-guard-check-gate).",
+      "sources": [
+        "ANTHROPIC-CRYPTO-NOTES-2026-12-22",
+        "SYMBOLIC-SOFTWARE-CRYPTO-DUMP-AUDIT-2026-12-23",
+        "UWATERLOO-RUBINSTEIN-CRYPTO-NOTES-2026-12-25",
+        "ANTHROPIC-FORMAL-MATH-LATTICES-LOCAL-2026-12-25",
+        "CRYPTOSHIELD-RUNUX-CT-FASTPQ-INTEROP-2026-12-25"
       ]
     }
   ]

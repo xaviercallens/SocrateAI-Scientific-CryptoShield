@@ -1,0 +1,152 @@
+{
+  "schema": "cryptoshield.verification.receipt.v1",
+  "recorded_utc": "2026-12-25T19:55:00Z",
+  "host_environment": {
+    "os": "Ubuntu 24.04 Linux x86_64",
+    "vcpus": 2,
+    "ram_gib": 7.8,
+    "rustc": "rustc 1.100.0 (0ef1bc386 2026-11-09)",
+    "lean": "Lean (version 4.34.1, x86_64-unknown-linux-gnu, commit 5045d0056413266e57c625dcd7c365b10e377c52, Release)",
+    "elan": "elan 4.5.0 (36ddaff58 2026-11-30)",
+    "mathlib_rev": "d13f23b723b8a846827a245b89c10fc7d3f11612"
+  },
+  "upstream_repositories_verified": {
+    "anthropics/crypto-notes": {
+      "url": "https://github.com/anthropics/crypto-notes",
+      "commit": "a9d52cd",
+      "license": "MIT OR CC0-1.0",
+      "file_count": 193146,
+      "ecdlp_dlp_integer_factoring_attacks_found": 0
+    },
+    "anthropics/formal-math": {
+      "url": "https://github.com/anthropics/formal-math",
+      "license": "Apache-2.0",
+      "file_count": 6584,
+      "subprojects": ["zeta23", "3sum-apsp", "eth", "vp-vnp", "lattices", "isp-hilbert-spaces"]
+    }
+  },
+  "lean4_local_builds": {
+    "formal_math_lattices_trusted_statements": {
+      "targets": ["CryptoDefs", "PaperDefs.P01.Cases"],
+      "lake_jobs": 2287,
+      "elapsed_s": 73,
+      "passed": true,
+      "verified_asymptotic_thresholds": {
+        "MLKEMLike.KeyRecoveryInFamiliesTheorem_min_n": "2^29 (536870912)",
+        "MLKEMLike.MessageRecoveryInFamiliesTheorem_min_n": "2^30 (1073741824)",
+        "MLDSALike.KeyRecoveryInFamiliesTheorem_min_n": "2^30 (1073741824)",
+        "deployed_fips203_fips204_n": 256,
+        "practical_impact_on_deployed_mlkem_mldsa": "NONE (galactic asymptotic threshold)"
+      }
+    },
+    "formal_math_isp_hilbert_spaces_statement": {
+      "targets": ["Statement"],
+      "lake_jobs": 8925,
+      "elapsed_s": 294,
+      "passed": true
+    },
+    "formal_math_3sum_apsp_endstatement": {
+      "targets": ["EndStatement.lean"],
+      "mathlib_required": false,
+      "passed": true
+    },
+    "crypto_notes_000090_broken_designs": {
+      "targets": ["BrokenDesigns.Record", "BrokenDesigns.Data", "BrokenDesigns.Definitions", "BrokenDesigns.Statements", "BrokenDesigns.Tests", "BrokenDesigns.Counts"],
+      "lake_jobs": 8928,
+      "passed": true,
+      "print_axioms": {
+        "BrokenDesigns.broken_submissions": ["propext", "Classical.choice", "Quot.sound"],
+        "BrokenDesigns.broken_proposals": ["propext", "Classical.choice", "Quot.sound"],
+        "BrokenDesigns.counting_shor": ["propext", "Classical.choice", "Quot.sound"]
+      },
+      "raw_csv_control_counts": {
+        "submissions_special_vs_generic": "37/65 vs 4/60",
+        "proposals_counting_shor": "93/292 vs 44/186",
+        "proposals_unrecognized_by_both_ai_judges": "0/20 vs 0/6"
+      }
+    },
+    "cryptoshield_lean_suite": {
+      "toolchain": "leanprover/lean4:v4.34.1",
+      "files_checked": 9,
+      "total_theorems_audited": 121,
+      "sorryAx_count": 0,
+      "classical_choice_count": 0,
+      "custom_axioms_count": 0,
+      "missing_print_axioms_files": 0,
+      "passed": true
+    }
+  },
+  "elf_constant_time_audit_matrix": {
+    "analyzer_provenance": "anthropics/crypto-notes@a9d52cd tools/ct/{float,cmov} (MIT/CC0)",
+    "selftests": {
+      "float_plants_detected": "18/18 PASS",
+      "cmov_plants_detected": "8/8 PASS"
+    },
+    "targets": {
+      "cryptoshield_runux_pqc": {
+        "instructions": 25330,
+        "float_functions": 0,
+        "memory_cmov": 0,
+        "verdict": "PASS"
+      },
+      "anthropic_000016_hash_to_group_p384_p521": {
+        "instructions": 139899,
+        "float_functions": 0,
+        "memory_cmov": 0,
+        "test_cases_passed": 1226230,
+        "verdict": "PASS"
+      },
+      "anthropic_000003_fastpq_gcc_o2": {
+        "instructions": 144325,
+        "float_functions": 0,
+        "memory_cmov": 2,
+        "cmov_locations": [
+          "generate87: 0x8fb81 cmove rdx,QWORD PTR [rbp-0x40f0]",
+          "message_state: 0x8828f cmova rcx,QWORD PTR [rsp+0x280]"
+        ],
+        "verdict": "FAIL_CMOV_UNDER_UBUNTU_GCC_O2"
+      },
+      "anthropic_000021_shannonkem_rustc_1_100": {
+        "instructions": 259509,
+        "float_functions": 1,
+        "memory_cmov": 2,
+        "verdict": "FAIL_FLOAT_AND_CMOV"
+      },
+      "anthropic_000002_fastp_bench": {
+        "instructions": 222906,
+        "float_functions": 240,
+        "memory_cmov": 8,
+        "note": "Intentional IEEE-754 FMA52 (vfmadd231pd) vectorization in open/public routines; requires scoped --accept audit"
+      }
+    }
+  },
+  "fips203_differential_interop_and_benchmarks": {
+    "mlkem768_bit_for_bit_match": true,
+    "mlkem1024_bit_for_bit_match": true,
+    "mlkem768_fastpq_avx2_us_per_decap": 37.34,
+    "mlkem768_runux_portable_rust_us_per_decap": 447.44,
+    "mlkem768_speedup_factor": 12.0,
+    "mlkem768_fastpq_mini_cirg_dudect": {
+      "samples": 4000,
+      "seed": 20261225,
+      "order1_t_statistic": 0.5017,
+      "order2_t_statistic": 0.6753,
+      "cropped_t_statistic": 1.6301,
+      "threshold": 10.0,
+      "verdict": "PASS_CONSTANT_TIME",
+      "silicon_caveat": "x86-64 AVX2 only; does not cover Apple M2 GoFetch DMP (25-26% hit even with DIT; mitigated on M4) or AMD Zen 5 DVFS (up to 4-cycle delta on ML-DSA)"
+    },
+    "fastp_000002_x86_64_cycles": {
+      "p384": {"keygen": 49482, "sign": 52744, "ecdh": 246232, "verify": 269049, "ecdh_prepared": 48514},
+      "p521": {"keygen": 84167, "sign": 89749, "ecdh": 404319, "verify": 449712, "ecdh_prepared": 84734}
+    }
+  },
+  "runux_mutation_guard_check_audit": {
+    "total_sites_mapped": 2741,
+    "guard_sites": 79,
+    "check_sites": 33,
+    "check_mutants_before_hardening": {"killed": 18, "survived": 15},
+    "check_mutants_after_hardening": {"killed": 32, "documented_equivalent": 1, "undocumented_survivors": 0},
+    "documented_equivalent_survivor": "pqc_envelope.rs:288 (!self.initialized in ReplayWindow::check_and_record)"
+  }
+}
