@@ -701,6 +701,169 @@ def verify_candidates_compile_with_rustc(rows: List[Dict[str, Any]]) -> Dict[str
         }
 
 
+ORACLE_LABELING_POLICY: Dict[str, Any] = {
+    "policy_id": "CRYPTOSHIELD-JEPA-NO-LLM-JUDGE-V1",
+    "llm_judge_used": False,
+    "deterministic_verifier": True,
+    "labeling_method": "deterministic_rustc_and_property_oracle",
+    "prohibited_judge_sources": [
+        "llm_as_judge",
+        "ai_judge",
+        "model_graded_security_status",
+        "subjective_llm_rubric_on_known_schemes",
+    ],
+    "motivation": (
+        "Blocks Note 000090-style LLM-as-Judge contamination (Symbolic Software, Dec 23, 2026) "
+        "where AI judges recognize famous broken/intact primitives from pretraining memory."
+    ),
+}
+
+_FORBIDDEN_LLM_JUDGE_RE = re.compile(
+    r"(?:llm[_\-\s]?as[_\-\s]?judge|llm[_\-\s]?judge|ai[_\-\s]?judge|model[_\-\s]?graded|"
+    r"\bgpt(?:[-_ ]?[345]|[-_ ]?o[134])?\b|\bclaude\b|\bgemini\b|\bllama\b|\bdeepseek\b)",
+    re.IGNORECASE,
+)
+_VERDICT_LEAK_TOKEN_RE = re.compile(
+    r"(?<![A-Za-z0-9])(?:broken|vulnerable|insecure|unsafe_impl|pass_case|fail_case|good_impl|bad_impl|"
+    r"subtle_fail|wrong_fail|reference_pass|rename_pass|known_broken|known_secure)(?![A-Za-z0-9])",
+    re.IGNORECASE,
+)
+_PUB_FN_NAME_RE = re.compile(r"\bpub\s+fn\s+([A-Za-z_][A-Za-z0-9_]*)")
+_HISTORICAL_SCHEME_RE = re.compile(
+    r"(?<![A-Za-z0-9])(?:sike|sidh|rainbow|luov|gemss|rc4|md5|sha1_broken|dual_ec_drbg|"
+    r"falcon|ntru|bike|mceliece|sphincs|dilithium|kyber|frodo)(?![A-Za-z0-9])",
+    re.IGNORECASE,
+)
+
+
+def _compute_score_auroc(pairs: List[Tuple[float, bool]]) -> float:
+    """Exact Mann-Whitney U AUROC for `(score, is_positive)` pairs (pure stdlib)."""
+    pos = [s for s, y in pairs if y]
+    neg = [s for s, y in pairs if not y]
+    if not pos or not neg:
+        return 0.5
+    wins = 0.0
+    for p in pos:
+        for n in neg:
+            if p > n:
+                wins += 1.0
+            elif p == n:
+                wins += 0.5
+    return wins / float(len(pos) * len(neg))
+
+
+def audit_oracle_provenance_no_llm_judge(oracle_metadata: Dict[str, Any]) -> Dict[str, Any]:
+    """Fail-closed provenance check forbidding LLM-as-Judge security labeling (Note 000090 defense)."""
+    violations: List[str] = []
+    if not isinstance(oracle_metadata, dict):
+        return {
+            "passed": False,
+            "violations": ["oracle_metadata must be a dict"],
+        }
+    if oracle_metadata.get("llm_judge_used") is not False:
+        violations.append("llm_judge_used must be explicitly False")
+    if oracle_metadata.get("deterministic_verifier") is not True:
+        violations.append("deterministic_verifier must be explicitly True")
+    method = str(oracle_metadata.get("labeling_method") or "").strip()
+    if not method:
+        violations.append("labeling_method must be non-empty")
+    for field in ("labeling_method", "judge_type", "judge_model", "oracle_source", "annotator"):
+        val = oracle_metadata.get(field)
+        if val is not None and _FORBIDDEN_LLM_JUDGE_RE.search(str(val)):
+            violations.append(f"Forbidden LLM/AI judge indicator in {field}: {val!r}")
+    return {
+        "passed": len(violations) == 0,
+        "policy_id": ORACLE_LABELING_POLICY["policy_id"],
+        "labeling_method": method,
+        "llm_judge_used": oracle_metadata.get("llm_judge_used"),
+        "deterministic_verifier": oracle_metadata.get("deterministic_verifier"),
+        "violations": violations,
+    }
+
+
+def run_deanonymization_canary_audit(
+    rows: List[Dict[str, Any]],
+    *,
+    max_canary_auroc_drift: float = MAX_LENGTH_AUROC_DRIFT,
+) -> Dict[str, Any]:
+    """Verify no verdict keywords, metadata shortcuts, or train->test fn-name leaks predict `passed`.
+
+    Directly guards against Note 000090 de-anonymization and label-memorization shortcuts:
+      1. Zero explicit verdict-leaking tokens in candidate `body`.
+      2. Zero train/test `pub fn <name>` identifier overlap (prevents memorization across splits).
+      3. Metadata-only canary (`task_id`, `family`, `cwe`, `standard`, `title`) AUROC == 0.50
+         (every task/stratum is strictly balanced pass/fail).
+      4. Historical broken/intact scheme-name canary AUROC within `0.50 +/- max_canary_auroc_drift`.
+    """
+    verdict_token_hits: List[Dict[str, Any]] = []
+    train_fns: set[str] = set()
+    test_fns: set[str] = set()
+
+    for r in rows:
+        body = str(r.get("body", ""))
+        m_v = _VERDICT_LEAK_TOKEN_RE.search(body)
+        if m_v:
+            verdict_token_hits.append({
+                "task_id": r.get("task_id"),
+                "kind": r.get("kind"),
+                "token": m_v.group(0),
+            })
+        m_fn = _PUB_FN_NAME_RE.search(body)
+        if m_fn:
+            if r.get("split") == "train":
+                train_fns.add(m_fn.group(1))
+            elif r.get("split") == "test":
+                test_fns.add(m_fn.group(1))
+
+    train_test_fn_overlap = sorted(train_fns & test_fns)
+
+    # Metadata-only canary: compute empirical pass-rate per metadata key across all rows
+    meta_aurocs: Dict[str, float] = {}
+    for key in ("task_id", "family", "cwe", "standard", "title"):
+        buckets: Dict[str, List[int]] = {}
+        for r in rows:
+            k = str(r.get(key, ""))
+            buckets.setdefault(k, [0, 0])
+            buckets[k][0] += 1 if r.get("passed") else 0
+            buckets[k][1] += 1
+        pairs = [
+            (buckets[str(r.get(key, ""))][0] / float(buckets[str(r.get(key, ""))][1]), bool(r.get("passed")))
+            for r in rows
+        ]
+        meta_aurocs[key] = round(_compute_score_auroc(pairs), 4)
+
+    max_meta_drift = max((abs(v - 0.5) for v in meta_aurocs.values()), default=0.0)
+
+    # Historical scheme-name leakage canary in body
+    scheme_pairs = [
+        (float(len(_HISTORICAL_SCHEME_RE.findall(str(r.get("body", ""))))), bool(r.get("passed")))
+        for r in rows
+    ]
+    scheme_name_auroc = round(_compute_score_auroc(scheme_pairs), 4)
+    scheme_canary_ok = abs(scheme_name_auroc - 0.5) <= max_canary_auroc_drift
+
+    passed = (
+        len(verdict_token_hits) == 0
+        and len(train_test_fn_overlap) == 0
+        and max_meta_drift <= 0.01
+        and scheme_canary_ok
+    )
+    return {
+        "passed": passed,
+        "verdict_token_hits": len(verdict_token_hits),
+        "verdict_token_examples": verdict_token_hits[:10],
+        "train_test_fn_name_overlap": train_test_fn_overlap,
+        "metadata_only_aurocs": meta_aurocs,
+        "metadata_canary_balanced": max_meta_drift <= 0.01,
+        "historical_scheme_name_auroc": scheme_name_auroc,
+        "historical_scheme_canary_ok": scheme_canary_ok,
+        "within_task_fn_name_multiplicity_caveat": (
+            "Each task pairs 1 reference + 2 fail mutants sharing the original fn name with 1 renamed pass; "
+            "HiveMind evaluators MUST score single candidates independently without cross-sibling fn-name counting."
+        ),
+    }
+
+
 def build_jepa_seclm_pqc_dataset_v3(*, verify_rustc: bool = True) -> Dict[str, Any]:
     """Build hardened, comment-free, `rustc`-verified 208-candidate `jepa-SecLM` v3 dataset."""
     train_refs = [t.reference_pass for t in COMPILED_V3_TASKS if t.split == "train"]
@@ -750,6 +913,8 @@ def build_jepa_seclm_pqc_dataset_v3(*, verify_rustc: bool = True) -> Dict[str, A
     oracle_fail = len(rows) - oracle_pass
     len_auroc = round(compute_length_auroc(rows), 4)
     test_max_j = max(r["max_train_jaccard"] for r in rows if r["split"] == "test")
+    oracle_prov = audit_oracle_provenance_no_llm_judge(ORACLE_LABELING_POLICY)
+    deanonym_canary = run_deanonymization_canary_audit(rows)
 
     return {
         "schema": JEPA_SECLM_SCHEMA,
@@ -776,6 +941,8 @@ def build_jepa_seclm_pqc_dataset_v3(*, verify_rustc: bool = True) -> Dict[str, A
             "zero_leakage_dedup_ok": test_max_j < MAX_TRAIN_JACCARD_LIMIT,
             "zero_secret_risk_score": 0,
             "disjoint_splits": True,
+            "oracle_no_llm_judge": oracle_prov,
+            "deanonymization_canary": deanonym_canary,
             "rustc_compile": compile_report,
         },
         "candidate_set_sha256": dataset_sha256,
