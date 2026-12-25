@@ -26,13 +26,6 @@ from socrate_crypto.rule_catalog import get_rule_record, render_rule_explanation
 from socrate_crypto.rules.apple_silicon_dmp import APPLE_SILICON_DMP_RULE_ID  # noqa: E402
 from socrate_crypto.tls_pki_auditor import audit_config_directory  # noqa: E402
 
-try:
-    import numpy as _np  # noqa: F401
-
-    HAVE_NUMPY = True
-except ImportError:  # pragma: no cover
-    HAVE_NUMPY = False
-
 STRICT = os.environ.get("CRYPTOSHIELD_REQUIRE_TOOLCHAINS", "") == "1"
 
 
@@ -62,10 +55,10 @@ class TestPhase5CMultiIsaCtAndNativeDudect(unittest.TestCase):
 
     def test_native_rust_dudect_bench_pipes_into_mini_cirg(self) -> None:
         cargo = shutil.which("cargo")
-        if not cargo or not HAVE_NUMPY:
+        if not cargo:
             if STRICT:
-                self.fail("cargo and numpy required when CRYPTOSHIELD_REQUIRE_TOOLCHAINS=1")
-            self.skipTest("cargo or numpy unavailable")
+                self.fail("cargo required when CRYPTOSHIELD_REQUIRE_TOOLCHAINS=1")
+            self.skipTest("cargo unavailable")
 
         with tempfile.TemporaryDirectory(prefix="runux_dudect_") as td:
             env = dict(os.environ)

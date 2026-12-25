@@ -1,0 +1,91 @@
+name: Phase 5 AI-Math Evolution & Verification Loop
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+    branches: [main]
+  schedule:
+    # Weekly on Mondays at 09:00 UTC (after OSS precision & PQC quantum loops)
+    - cron: "0 9 * * 1"
+  workflow_dispatch:
+    inputs:
+      dudect_samples:
+        description: "Native Rust dudect samples per class"
+        default: "400"
+
+# Least privilege: read-only, zero secrets or paid API tokens required.
+permissions:
+  contents: read
+
+jobs:
+  phase5-evolution-loop:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4.2.2
+        with:
+          persist-credentials: false
+
+      - name: Set up Python 3.12
+        uses: actions/setup-python@a26af69be951a213d495a4c3e4e4022e16d87065 # v5.6.0
+        with:
+          python-version: "3.12"
+
+      - name: Set up Rust stable toolchain (with aarch64 target for multi-ISA CT gate)
+        uses: dtolnay/rust-toolchain@e3de266d830a87de7ef0d2a8fd0427848d6e58f1 # master
+        with:
+          toolchain: stable
+          targets: aarch64-unknown-linux-gnu
+
+      - name: Install aarch64 binutils disassembler
+        run: |
+          sudo apt-get update -qq
+          sudo apt-get install -y --no-install-recommends binutils-aarch64-linux-gnu
+          aarch64-linux-gnu-objdump --version | head -n 1
+
+      - name: Install pinned Lean 4 toolchain (SHA-pinned elan)
+        run: |
+          LEAN_TOOLCHAIN="$(tr -d '[:space:]' < lean-toolchain)"
+          echo "Pinned Lean toolchain: ${LEAN_TOOLCHAIN}"
+          curl -sSf https://raw.githubusercontent.com/leanprover/elan/a39a93da45933cf1244b1cda1a300b5804366a15/elan-init.sh | sh -s -- -y --default-toolchain "${LEAN_TOOLCHAIN}"
+          echo "$HOME/.elan/bin" >> "$GITHUB_PATH"
+          "$HOME/.elan/bin/lean" --version
+
+      - name: Run Phase 5 unit test suites & CI pin guard
+        env:
+          PYTHONPATH: src
+          CRYPTOSHIELD_REQUIRE_TOOLCHAINS: "1"
+        run: |
+          python3 -W error::SyntaxWarning -m unittest \
+            tests/test_phase5a_ai_math_crossover.py \
+            tests/test_phase5b_comparator_and_supplychain.py \
+            tests/test_phase5c_multi_isa_ct_and_dudect.py \
+            tests/test_phase5d_drill_multifamily_and_jepa_v4.py \
+            tests/test_phase5_evolution_loop.py \
+            tests/test_validation_ci_pins.py \
+            tests/test_source_escapes.py -v
+
+      - name: Execute unified Phase 5 evolution loop (Lean kernel + x86_64/aarch64 CT + Dudect + Drill + jepa-SecLM v4)
+        env:
+          DUDECT_SAMPLES: ${{ inputs.dudect_samples || '400' }}
+        run: |
+          python3 -W error::SyntaxWarning scripts/run_phase5_evolution_loop.py \
+            --require-lean \
+            --require-aarch64 \
+            --opt-levels 2,3,s \
+            --dudect-samples "$DUDECT_SAMPLES" \
+            --out-json reports/phase5_evolution_loop_latest.json \
+            --out-md reports/phase5_evolution_loop_latest.md
+          cat reports/phase5_evolution_loop_latest.md >> "$GITHUB_STEP_SUMMARY"
+
+      - name: Upload Phase 5 evolution loop report & sealed jepa-SecLM v4 artifacts
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: phase5-evolution-loop-report
+          path: |
+            reports/phase5_evolution_loop_latest.json
+            reports/phase5_evolution_loop_latest.md
+            artifacts/jepa_seclm/pqc_rust_jepa_seclm_v4.jsonl
+            artifacts/jepa_seclm/pqc_rust_jepa_seclm_v4.sha256.json
+            artifacts/jepa_seclm/pqc_rust_jepa_seclm_v4.summary.json
