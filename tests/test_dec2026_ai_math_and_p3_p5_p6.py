@@ -85,7 +85,7 @@ class TestDec2026AiMathAndP3P5P6Fixes(unittest.TestCase):
             self.assertEqual(kit_text, disk_text, rel)
             self.assertNotIn("128b at r/3", disk_text)
             self.assertIn("does not mitigate", disk_text.lower().replace("do not", "does not"))
-        self.assertIn("ssl_ecdh_curve X25519MLKEM768:X25519:secp384r1:prime256v1;", PK.PATCH_FILES["p0_webpki_tls/nginx_p384_tls13.conf"])
+        self.assertIn("ssl_ecdh_curve X25519MLKEM768:SecP384r1MLKEM1024:secp384r1:secp521r1;", PK.PATCH_FILES["p0_webpki_tls/nginx_p384_tls13.conf"])
         self.assertIn("KexAlgorithms mlkem768x25519-sha256,sntrup761x25519-sha512@openssh.com,", PK.PATCH_FILES["p1_ssh_jwt_signing/sshd_p384_hardened.conf"])
 
     def test_p5_siem_governance_and_policy_nist_ir8547_dates(self) -> None:

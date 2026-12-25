@@ -24,14 +24,14 @@ PATCH_FILES: Dict[str, str] = {
 # Compliance: Chrome 164 (Mar 15, 2027) + CNSA 1.0 + BSI/ANSSI (Dec 18, 2026) precautionary guidance.
 # IMPORTANT (P3): P-384/P-521 satisfy compliance only; they do NOT mitigate Shor or a structural ECDLP
 # advance (BSI Dec 18, 2026: longer classical curves cannot replace or delay PQC).
-# Version gate: X25519MLKEM768 requires nginx linked against OpenSSL >= 3.5 (`nginx -V`, then `nginx -t`).
-# On OpenSSL < 3.5, remove X25519MLKEM768 temporarily while upgrading OpenSSL; never drop fallbacks.
+# Version gate: X25519MLKEM768 / SecP384r1MLKEM1024 require nginx linked against OpenSSL >= 3.5 (`nginx -V`, then `nginx -t`).
+# On OpenSSL < 3.5, temporarily fall back to `secp384r1:secp521r1` while upgrading OpenSSL; never re-enable standalone P-256/X25519 without tracking deprecation.
 # Note: Let's Encrypt retired OCSP in 2025; prefer short-lived certs / CRL over OCSP stapling.
 # Verification: PYTHONPATH=src python3 -m socrate_crypto audit-pki --dir .
 
 ssl_protocols TLSv1.3;
 ssl_prefer_server_ciphers off;
-ssl_ecdh_curve X25519MLKEM768:X25519:secp384r1:prime256v1;
+ssl_ecdh_curve X25519MLKEM768:SecP384r1MLKEM1024:secp384r1:secp521r1;
 ssl_conf_command Ciphersuites TLS_AES_256_GCM_SHA384:TLS_CHACHA20_POLY1305_SHA256;
 ssl_session_tickets off;
 add_header Strict-Transport-Security "max-age=63072000; includeSubDomains; preload" always;

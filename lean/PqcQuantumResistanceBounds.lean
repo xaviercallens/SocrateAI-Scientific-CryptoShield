@@ -124,7 +124,7 @@ theorem standalone_classical_strictly_weaker_than_hybrid :
   `scripts/ci_runux_elf_ct_gate.py`, `scripts/ci_runux_mutate_guard_check.py`, and `mini_cirg.py`).
 -/
 
--- Mandatory axiom audit on EVERY theorem (purely constructive — ZERO sorryAx, ZERO Classical.choice):
+-- Mandatory #print axioms verification on EVERY theorem (purely constructive — ZERO sorryAx, ZERO Classical.choice):
 #print axioms hybrid_survives_shor_collapse
 #print axioms hybrid_ge_pqc_leg
 #print axioms aes128_below_128_grover
