@@ -687,6 +687,22 @@ def main(argv: Optional[List[str]] = None) -> int:
     p_ax.add_argument("--format", choices=["json", "md"], default="json", help="Output format: 'json' (default) or 'md'.")
     p_ax.add_argument("--out", type=Path, default=None, help="Optional output file path (refuses symlinks fail-closed).")
 
+    p_drl = sub.add_parser(
+        "drill",
+        help="Offline break-glass crypto-agility drill from a CycloneDX 1.6 CBOM or directory (ecdlp-break | bn254-break | p256-ca-distrust).",
+    )
+    p_drl.add_argument("--cbom", type=Path, default=None, help="Path to CycloneDX 1.6 CBOM JSON file (refuses symlinks).")
+    p_drl.add_argument("--dir", type=Path, default=None, help="Alternative: scan a directory live to build a CBOM before running the drill.")
+    p_drl.add_argument(
+        "--scenario",
+        choices=["ecdlp-break", "bn254-break", "p256-ca-distrust"],
+        default="ecdlp-break",
+        help="Emergency drill scenario (default: ecdlp-break).",
+    )
+    p_drl.add_argument("--min-readiness", type=float, default=None, help="Optional CI threshold (0..100); exit 1 if readiness_score_pct is lower.")
+    p_drl.add_argument("--format", choices=["json", "md"], default="json", help="Output format: 'json' (default) or 'md'.")
+    p_drl.add_argument("--out", type=Path, default=None, help="Optional output file path (refuses symlinks fail-closed).")
+
     args = parser.parse_args(argv)
 
     if args.command == "verify-seeds":
@@ -1592,6 +1608,45 @@ def main(argv: Optional[List[str]] = None) -> int:
         except (OSError, ValueError, UnicodeDecodeError) as exc:
             print(
                 json.dumps({"tool": "SocrateAI-CryptoShield-AI-Math-Crossover", "error": sanitize_doctor_text(str(exc))}, indent=2),
+                file=sys.stderr,
+            )
+            return 2
+
+    if args.command == "drill":
+        try:
+            from .crypto_agility_drill import (
+                render_drill_markdown,
+                run_crypto_agility_drill,
+                run_crypto_agility_drill_from_file,
+            )
+
+            if args.cbom is None and args.dir is None:
+                raise ValueError("Provide either --cbom <file> or --dir <directory>")
+            if args.out is not None:
+                reject_symlink_components(args.out)
+            if args.cbom is not None:
+                reject_symlink_components(args.cbom)
+                rep = run_crypto_agility_drill_from_file(args.cbom, scenario=args.scenario)
+            else:
+                reject_symlink_components(args.dir)
+                cbom_doc = build_cyclonedx_cbom(target_dir=args.dir)
+                rep = run_crypto_agility_drill(cbom_doc, scenario=args.scenario)
+
+            out_text = (
+                render_drill_markdown(rep)
+                if args.format == "md"
+                else (json.dumps(rep, indent=2, allow_nan=False) + "\n")
+            )
+            if args.out is not None:
+                atomic_write_text(args.out, out_text)
+            else:
+                print(out_text, end="")
+            if args.min_readiness is not None and float(rep["readiness_score_pct"]) < float(args.min_readiness):
+                return 1
+            return 0
+        except (OSError, ValueError, UnicodeDecodeError, json.JSONDecodeError) as exc:
+            print(
+                json.dumps({"tool": "SocrateAI-CryptoShield-Drill", "error": sanitize_doctor_text(str(exc))}, indent=2),
                 file=sys.stderr,
             )
             return 2
