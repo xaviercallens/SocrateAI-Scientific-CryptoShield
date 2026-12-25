@@ -676,6 +676,17 @@ def main(argv: Optional[List[str]] = None) -> int:
     p_kl.add_argument("--out", type=Path, default=None, help="Optional output file path (refuses symlinks fail-closed).")
     p_kl.add_argument("--strict", action="store_true", help="Exit 1 if any complexity-loop gate fails.")
 
+    p_ax = sub.add_parser(
+        "ai-math-crossover",
+        help="Compute isolated L_q[alpha, c] vs Pollard-rho crossover and list structured Dec 2026 AI-math claim signals.",
+    )
+    p_ax.add_argument("--alpha", type=float, default=0.5, help="Subexponential exponent alpha in (0, 1) (default: 0.5).")
+    p_ax.add_argument("--c", type=float, default=3.4641016151377544, help="Leading constant c > 0 (default: sqrt(12) ~= 3.4641).")
+    p_ax.add_argument("--bits", type=str, default="256,384,521", help="Comma-separated curve bit-widths (default: 256,384,521).")
+    p_ax.add_argument("--include-signals", action="store_true", help="Include structured 4-axis AI-math claim signal registry in JSON output.")
+    p_ax.add_argument("--format", choices=["json", "md"], default="json", help="Output format: 'json' (default) or 'md'.")
+    p_ax.add_argument("--out", type=Path, default=None, help="Optional output file path (refuses symlinks fail-closed).")
+
     args = parser.parse_args(argv)
 
     if args.command == "verify-seeds":
@@ -1550,6 +1561,37 @@ def main(argv: Optional[List[str]] = None) -> int:
         except (OSError, ValueError, UnicodeDecodeError) as exc:
             print(
                 json.dumps({"tool": "SocrateAI-CryptoShield-Keylength-Loop", "error": sanitize_doctor_text(str(exc))}, indent=2),
+                file=sys.stderr,
+            )
+            return 2
+
+    if args.command == "ai-math-crossover":
+        try:
+            from .ai_math_signals import (
+                compute_asymptotic_crossover,
+                list_ai_math_claim_signals,
+                render_crossover_markdown,
+            )
+
+            if args.out is not None:
+                reject_symlink_components(args.out)
+            bits = tuple(int(tok.strip()) for tok in str(args.bits).split(",") if tok.strip())
+            rep = compute_asymptotic_crossover(args.alpha, args.c, deployed_bits=bits)
+            if args.include_signals:
+                rep["claim_signals"] = list_ai_math_claim_signals()
+            out_text = (
+                render_crossover_markdown(rep)
+                if args.format == "md"
+                else (json.dumps(rep, indent=2, allow_nan=False) + "\n")
+            )
+            if args.out is not None:
+                atomic_write_text(args.out, out_text)
+            else:
+                print(out_text, end="")
+            return 0
+        except (OSError, ValueError, UnicodeDecodeError) as exc:
+            print(
+                json.dumps({"tool": "SocrateAI-CryptoShield-AI-Math-Crossover", "error": sanitize_doctor_text(str(exc))}, indent=2),
                 file=sys.stderr,
             )
             return 2

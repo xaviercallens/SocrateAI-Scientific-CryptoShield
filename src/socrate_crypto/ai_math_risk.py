@@ -467,3 +467,11 @@ def ai_math_markdown_report(assessments: List[AlgorithmAiMathAssessment]) -> str
         lines.append(f"- **Recommended Action:** {a.recommended_action}")
         lines.append("")
     return "\n".join(lines)
+
+
+def get_ai_math_claim_signals() -> List[Dict[str, object]]:
+    """Return Phase 5A structured 4-axis AI-math claim signals (BSD, ATG, lattices, crypto-notes)."""
+    from .ai_math_signals import list_ai_math_claim_signals
+
+    return list_ai_math_claim_signals()
+
