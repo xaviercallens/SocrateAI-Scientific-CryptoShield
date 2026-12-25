@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import json
+import os
 import shutil
 import sys
 import tempfile
@@ -16,11 +17,22 @@ if str(SCRIPTS_DIR) not in sys.path:
 
 import run_phase5_evolution_loop as P5  # noqa: E402
 
+try:
+    import numpy as _np  # noqa: F401
+
+    HAVE_NUMPY = True
+except ImportError:  # pragma: no cover
+    HAVE_NUMPY = False
+
+STRICT = os.environ.get("CRYPTOSHIELD_REQUIRE_TOOLCHAINS", "") == "1"
+
 
 class TestPhase5EvolutionLoop(unittest.TestCase):
     def test_unified_phase5_loop_end_to_end_json_and_markdown(self) -> None:
-        if not shutil.which("cargo") or not (shutil.which("objdump") or shutil.which("llvm-objdump")):
-            self.skipTest("cargo or objdump unavailable")
+        if not HAVE_NUMPY or not shutil.which("cargo") or not (shutil.which("objdump") or shutil.which("llvm-objdump")):
+            if STRICT:
+                self.fail("numpy, cargo, and objdump required when CRYPTOSHIELD_REQUIRE_TOOLCHAINS=1")
+            self.skipTest("numpy, cargo, or objdump unavailable")
 
         with tempfile.TemporaryDirectory() as td:
             out_json = Path(td) / "phase5.json"
