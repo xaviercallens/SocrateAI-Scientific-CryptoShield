@@ -16,6 +16,7 @@ from __future__ import annotations
 import hashlib
 import json
 import math
+import platform
 import re
 import shutil
 import subprocess
@@ -55,10 +56,50 @@ DUDECT_STRICT_T_THRESHOLD = 10.0
 DUDECT_CROP_PERCENTILES = tuple(1.0 - 0.5 ** (10.0 * (i + 1) / 10.0) for i in range(10))
 MIN_TIMING_SAMPLES = 10
 
+# Anti-Verification-Facade explicit micro-architectural scope disclosure (see docs/SOUNDNESS_SCOPE.md).
+# Motivated by empirical hardware leaks on constant-time-proved code (Symbolic Software, Dec 23, 2026):
+# Apple M2 GoFetch DMP leaking ML-KEM-768 decrypted messages even under DIT, and AMD Zen 5 DVFS
+# (Hertzbleed-class) frequency/cycle leakage on constant/sparse secret keys.
+SILICON_CT_SCOPE_CAVEAT: Dict[str, Any] = {
+    "silicon_dependent": True,
+    "cross_silicon_proven": False,
+    "scope_doc": "docs/SOUNDNESS_SCOPE.md",
+    "known_out_of_scope_microarch_channels": [
+        "Apple M1/M2/M3 Data Memory-Dependent Prefetcher (GoFetch DMP — persists under DIT on ML-KEM decrypted buffers)",
+        "AMD Zen 5 / Intel data-dependent DVFS power/frequency throttling (Hertzbleed-class cycle drift)",
+        "Physical EM / power / speculative store-bypass side channels and compiler-reintroduced branches on untested targets",
+    ],
+    "summary": (
+        "PASS_CONSTANT_TIME attests only absence of statistically detectable timing leakage on the measured "
+        "host CPU/compiler/workload; it does NOT prove cross-silicon immunity (Apple M2 GoFetch DMP, "
+        "AMD Zen 5 DVFS/Hertzbleed) or replace per-target hardware validation."
+    ),
+}
+
+LEAN_PROOF_SCOPE_CAVEAT: Dict[str, Any] = {
+    "scope_doc": "docs/SOUNDNESS_SCOPE.md",
+    "certifies": "Mathematical inequalities, algebraic identities, and gate monotonicity formalized inside lean/*.lean.",
+    "does_not_certify": [
+        "Compiled Rust/C machine code (patches/wave3/runux_kernel/)",
+        "Hardware micro-architectural side-channel immunity (GoFetch DMP / Hertzbleed DVFS)",
+        "Independent FIPS 140-3 CMVP module validation",
+    ],
+}
+
 _PEM_DISCOVERY_EXTS = {".pem", ".crt", ".cer"}
 _PEM_IGNORE_DIRS = {".git", ".venv", "__pycache__", "node_modules", "target", ".pytest_cache"}
 _SEVERITY_RANK = {"INFO": 0, "LOW": 1, "MEDIUM": 2, "HIGH": 3, "CRITICAL": 4}
 _LOCATION_LINE_RE = re.compile(r"^(.*):([0-9]+)$")
+
+
+def _host_silicon_attestation() -> Dict[str, Any]:
+    """Record host platform identity for silicon-scoped empirical constant-time receipts."""
+    return {
+        "system": platform.system() or "unknown",
+        "machine": platform.machine() or "unknown",
+        "processor": platform.processor() or "unknown",
+        "cross_silicon_proven": False,
+    }
 
 
 # ---------------------------------------------------------------------------
@@ -222,6 +263,8 @@ def detect_timing_leakage_welch(
         "threshold": float(threshold),
         "leak_detected": leak_detected,
         "verdict": "FAIL_TIMING_LEAK" if leak_detected else "PASS_CONSTANT_TIME",
+        "silicon_scope_caveat": SILICON_CT_SCOPE_CAVEAT,
+        "measured_host_platform": _host_silicon_attestation(),
     }
 
 
@@ -848,7 +891,11 @@ def _verify_lean_dir_zero_sorry(lean_dir: Path) -> Dict[str, Any]:
             disallowed = sorted(used - _LEAN_ALLOWED_AXIOMS)
             if disallowed:
                 return {"passed": False, "reason": f"Disallowed Lean axioms {disallowed} in {lf.name}", "files_checked": len(lean_files)}
-    return {"passed": True, "files_checked": len(lean_files)}
+    return {
+        "passed": True,
+        "files_checked": len(lean_files),
+        "proof_scope_caveat": LEAN_PROOF_SCOPE_CAVEAT,
+    }
 
 
 def _extract_custody_findings(cust_rep: Dict[str, Any], manifest_path: Path) -> List[Dict[str, Any]]:
