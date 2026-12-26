@@ -581,4 +581,13 @@ mod tests {
             Err(HqcError::ZeroSecretRejected)
         ));
     }
+
+    #[test]
+    fn poly_get_bit_out_of_bounds_returns_zero() {
+        let mut p = Poly509::zero();
+        p.set_bit(0, 1);
+        assert_eq!(p.get_bit(0), 1);
+        assert_eq!(p.get_bit(TOY_N), 0);
+        assert_eq!(p.get_bit(TOY_N + 64), 0);
+    }
 }

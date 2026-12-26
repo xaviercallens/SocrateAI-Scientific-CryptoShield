@@ -117,4 +117,29 @@ theorem standalone_classical_strictly_weaker_than_hybrid :
     0 < hybridQuantumFloor 0 (coreSvpQWalkMilli 625) := by
   decide
 
+/-!
+  Scope boundary (anti-Verification-Facade):
+  This file certifies the arithmetic bounds above in Lean 4's kernel; it does NOT verify the
+  compiled Rust binaries in `patches/wave3/runux_kernel/` (which are independently checked by
+  `scripts/ci_runux_elf_ct_gate.py`, `scripts/ci_runux_mutate_guard_check.py`, and `mini_cirg.py`).
+-/
+
+-- Mandatory #print axioms verification on EVERY theorem (purely constructive — ZERO sorryAx, ZERO Classical.choice):
+#print axioms hybrid_survives_shor_collapse
+#print axioms hybrid_ge_pqc_leg
+#print axioms aes128_below_128_grover
+#print axioms aes256_ppk256_meets_128_grover
+#print axioms grover_monotone
+#print axioms coreSvp_exponent_ordering
+#print axioms coreSvp_499_clears_128bit_quantum
+#print axioms mlkem512_clears_cat1
+#print axioms mlkem768_clears_160bit_quantum
+#print axioms mlkem1024_clears_224bit_quantum
+#print axioms mldsa87_clears_228bit_quantum
+#print axioms mlkem_parameter_hierarchy
+#print axioms cns_collision_sha_thresholds
+#print axioms cryptoshield_hybrid_secp384_mlkem1024_survives
+#print axioms cryptoshield_ikev2_ppk256_survives
+#print axioms standalone_classical_strictly_weaker_than_hybrid
+
 end CryptoShield.PqcQuantumResistance

@@ -6,8 +6,11 @@
 //!
 //! Epistemic tag: `EXPERIMENTAL_REFERENCE_CRYPTO / OFFICIAL_POLICY` (FIPS 203 parameter sets).
 //! Security notice: Implements the exact FIPS 203 mathematical algorithms including modulus
-//! check on encapsulation keys and IND-CCA2 implicit rejection `J(z || c)`, but has NOT been
-//! independently FIPS 140-3 validated or audited for micro-architectural cache/timing side channels.
+//! check on encapsulation keys and IND-CCA2 implicit rejection `J(z || c)`, verified bit-for-bit
+//! against `000003-fast-mlkem-mldsa` (`fastpq`) and gated for 0 floating-point / 0 memory-`cmov`
+//! ELF instructions by `scripts/ci_runux_elf_ct_gate.py`. Static source/ELF checks do NOT rule out
+//! target-silicon microarchitectural leaks (e.g., Apple M2 GoFetch DMP on decrypted messages or
+//! AMD Zen 5 DVFS / Hertzbleed) or FIPS 140-3 validation requirements.
 //! For regulated production deployments, pair with OpenSSL 3.5+, liboqs, BoringSSL, or RustCrypto `ml-kem`.
 
 use crate::esp_rfc8784_ppk::{ct_eq, zeroize_atomic_buf};

@@ -416,9 +416,24 @@ mod tests {
         assert!(merkle2_verify(&mpk, &d1, &sig1));
         assert!(merkle2_sign(&sk, &pub_seed, 2, &d0).is_none());
 
-        // Swapping leaf_idx must fail verification
+        // Swapping leaf_idx must fail verification, and out-of-range leaf_idx > 1 must fail closed
+        // even if an attacker crafts a public key root directly from leaf address 2.
         let mut swapped = sig0;
         swapped.leaf_idx = 1;
         assert!(!merkle2_verify(&mpk, &d0, &swapped));
+        let addr2 = WotsAddress::new(0, 0, 2);
+        let sig2 = wots_sign(&sk, &pub_seed, addr2, &d0);
+        let pk2 = wots_pk_from_sig(&pub_seed, addr2, &d0, &sig2);
+        let leaf2 = wots_pk_compress(&pk2, &pub_seed, addr2);
+        let forged_pk = Merkle2PublicKey {
+            pub_seed,
+            root: merkle_parent(&pub_seed, &sig0.auth_sibling, &leaf2),
+        };
+        let forged_sig = Merkle2Signature {
+            leaf_idx: 2,
+            wots_sig: sig2,
+            auth_sibling: sig0.auth_sibling,
+        };
+        assert!(!merkle2_verify(&forged_pk, &d0, &forged_sig));
     }
 }

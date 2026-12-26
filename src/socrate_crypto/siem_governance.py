@@ -1467,19 +1467,32 @@ def evaluate_compliance_frameworks(
         c164_gaps.append(f"{unm} unrecognized cryptographic asset(s) prevent Chrome 164 CA freeze verification.")
     _add_fw("CHROME-164-CA-FREEZE", "Google Chrome 164 P-256 CA Freeze (Mar 15, 2027)", ["CHROME-164-CA-P384"], len(c164_gaps) == 0, c164_gaps)
 
-    # 3. NIST IR 8547 (Oct 27, 2026 — Transition to Post-Quantum Cryptography)
+    # 3. NIST IR 8547 ipd (Nov 2024 initial public draft; accelerated review announced Dec 3, 2026)
     nist_gaps: List[str] = []
     if total == 0:
         nist_gaps.append("Empty CBOM: zero cryptographic inventory for NIST IR 8547 migration plan.")
     if forb > 0 or depr > 0:
-        nist_gaps.append(f"{forb} FORBIDDEN and {depr} DEPRECATED_DEADLINE asset(s) require immediate retirement under NIST IR 8547.")
+        nist_gaps.append(
+            f"{forb} FORBIDDEN and {depr} DEPRECATED_DEADLINE asset(s) require immediate retirement "
+            "(112-bit RSA/ECC deprecated after 2030 under NIST IR 8547 ipd, Nov 2024)."
+        )
     if hndl > 0:
-        nist_gaps.append(f"{hndl} AT_RISK_HNDL asset(s) require RFC 10024 ML-KEM / FIPS 203-205 migration before 2030.")
+        nist_gaps.append(
+            f"{hndl} AT_RISK_HNDL asset(s) (>=128-bit classical) require hybrid ML-KEM / FIPS 203-205 "
+            "migration ahead of the 2035 disallowance in NIST IR 8547 ipd (Nov 2024; re-check against "
+            "NIST's accelerated timeline announced Dec 3, 2026)."
+        )
     if unm > 0 and not allow_unknown:
         nist_gaps.append(f"{unm} unrecognized cryptographic asset(s) fail NIST IR 8547 inventory completeness.")
     if pqc == 0 and total > 0:
         nist_gaps.append("Zero FIPS 203/204/205 / RFC 10024 PQC-compliant assets inventoried yet.")
-    _add_fw("NIST-IR-8547", "NIST IR 8547 Transition to PQC (FIPS 203/204/205)", ["NIST-IR-8547-INV", "FIPS-203-204-205"], len(nist_gaps) == 0, nist_gaps)
+    _add_fw(
+        "NIST-IR-8547",
+        "NIST IR 8547 ipd (Nov 2024) Transition to PQC (FIPS 203/204/205)",
+        ["NIST-IR-8547-INV", "FIPS-203-204-205"],
+        len(nist_gaps) == 0,
+        nist_gaps,
+    )
 
     # 4. EU DORA (Regulation 2022/2554 Art. 9 — Cryptographic Controls & Auditable Evidence)
     dora_gaps: List[str] = []

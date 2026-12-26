@@ -20,15 +20,18 @@ from typing import Dict, List
 
 
 PATCH_FILES: Dict[str, str] = {
-    "p0_webpki_tls/nginx_p384_tls13.conf": """# SocrateAI Industry Quick-Win Patch [P0.1] — Hardened TLS 1.3 Non-PQC Bridge
-# Compliance: Chrome 164 (Mar 15, 2027) + NSA PP-26-4956 Action 2 interim baseline
+    "p0_webpki_tls/nginx_p384_tls13.conf": """# SocrateAI Industry Quick-Win Patch [P0.1] — TLS 1.3 Hybrid ML-KEM + Compliance Interim Bridge
+# Compliance: Chrome 164 (Mar 15, 2027) + CNSA 1.0 + BSI/ANSSI (Dec 18, 2026) precautionary guidance.
+# IMPORTANT (P3): P-384/P-521 satisfy compliance only; they do NOT mitigate Shor or a structural ECDLP
+# advance (BSI Dec 18, 2026: longer classical curves cannot replace or delay PQC).
+# Version gate: X25519MLKEM768 / SecP384r1MLKEM1024 require nginx linked against OpenSSL >= 3.5 (`nginx -V`, then `nginx -t`).
+# On OpenSSL < 3.5, temporarily fall back to `secp384r1:secp521r1` while upgrading OpenSSL; never re-enable standalone P-256/X25519 without tracking deprecation.
 # Note: Let's Encrypt retired OCSP in 2025; prefer short-lived certs / CRL over OCSP stapling.
 # Verification: PYTHONPATH=src python3 -m socrate_crypto audit-pki --dir .
 
 ssl_protocols TLSv1.3;
 ssl_prefer_server_ciphers off;
-# Pure non-PQC NSA PP-26-4956 interim curve list (P-384: 192b Pollard-rho, 128b at r/3; P-521: 260b/174b):
-ssl_ecdh_curve secp384r1:secp521r1;
+ssl_ecdh_curve X25519MLKEM768:SecP384r1MLKEM1024:secp384r1:secp521r1;
 ssl_conf_command Ciphersuites TLS_AES_256_GCM_SHA384:TLS_CHACHA20_POLY1305_SHA256;
 ssl_session_tickets off;
 add_header Strict-Transport-Security "max-age=63072000; includeSubDomains; preload" always;
@@ -355,16 +358,17 @@ connections {
     }
 }
 """,
-    "p1_ssh_jwt_signing/sshd_p384_hardened.conf": """# SocrateAI Quick-Win [P1.2] — OpenSSH Hardened Drop-In (P-384 / RSA>=3072 + Short-Lived Certs)
-# Validate via: sshd -t -f sshd_p384_hardened.conf & ssh-audit (CNSA 1.0 P-384 policy)
+    "p1_ssh_jwt_signing/sshd_p384_hardened.conf": """# SocrateAI Quick-Win [P1.2] — OpenSSH Hybrid PQ KEX + Compliance Drop-In (P-384 / RSA>=3072)
+# IMPORTANT (P3): P-384 satisfies CNSA 1.0 compliance only and does NOT mitigate a structural ECDLP advance.
+# Version gate: mlkem768x25519-sha256 needs OpenSSH >= 9.9 (`ssh -Q kex`); sntrup761x25519-sha512@openssh.com
+# needs OpenSSH >= 9.0. Validate with `sshd -t -f sshd_p384_hardened.conf` before reloading.
 HostKey /etc/ssh/ssh_host_ecdsa384_key
-# On OpenSSH 9.0+, optionally prepend sntrup761x25519-sha512@openssh.com for built-in HNDL protection:
-KexAlgorithms ecdh-sha2-nistp384,ecdh-sha2-nistp521,diffie-hellman-group16-sha512,diffie-hellman-group18-sha512
+KexAlgorithms mlkem768x25519-sha256,sntrup761x25519-sha512@openssh.com,ecdh-sha2-nistp384,ecdh-sha2-nistp521,diffie-hellman-group16-sha512,diffie-hellman-group18-sha512
 Ciphers aes256-gcm@openssh.com,chacha20-poly1305@openssh.com
 MACs hmac-sha2-512-etm@openssh.com,hmac-sha2-256-etm@openssh.com
-HostKeyAlgorithms ecdsa-sha2-nistp384,ecdsa-sha2-nistp521,rsa-sha2-512
-PubkeyAcceptedAlgorithms ecdsa-sha2-nistp384-cert-v01@openssh.com,ecdsa-sha2-nistp384,ecdsa-sha2-nistp521,rsa-sha2-512
-CASignatureAlgorithms ecdsa-sha2-nistp384,ecdsa-sha2-nistp521,rsa-sha2-512
+HostKeyAlgorithms ecdsa-sha2-nistp384,ecdsa-sha2-nistp521,rsa-sha2-512,rsa-sha2-256
+PubkeyAcceptedAlgorithms ecdsa-sha2-nistp384-cert-v01@openssh.com,ecdsa-sha2-nistp384,ecdsa-sha2-nistp521,rsa-sha2-512,rsa-sha2-256
+CASignatureAlgorithms ecdsa-sha2-nistp384,ecdsa-sha2-nistp521,rsa-sha2-512,rsa-sha2-256
 RequiredRSASize 3072
 TrustedUserCAKeys /etc/ssh/user_ca_p384.pub
 PasswordAuthentication no

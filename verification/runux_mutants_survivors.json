@@ -1,0 +1,16 @@
+{
+  "schema": "cryptoshield.runux.mutants-survivors.v1",
+  "taxonomy_reference": "anthropics/crypto-notes tools/mutate/README.md (equivalent|unreachable|redundant|elsewhere)",
+  "allowed_check_survivors": [
+    {
+      "file": "pqc_envelope.rs",
+      "orig": "!self.initialized",
+      "class": "equivalent",
+      "reason": "ReplayWindow::new() initializes highest=0 and bitmap=0. On the first call check_and_record(e): for e==0 the else-branch computes diff=0, sees (0 & 1)==0, sets bitmap=1 and returns Ok(()); for e>0 the if-branch shifts (0 << diff)|1 = 1, sets highest=e and returns Ok(()). Therefore skipping `if !self.initialized` produces an algebraically identical state machine on all u64 inputs."
+    }
+  ],
+  "guard_survivor_policy": {
+    "class": "elsewhere",
+    "reason": "Stack-local `core::hint::black_box` and `zeroize` barriers (`guard` sites) prevent dead-store elimination and compiler secret-dependent optimizations; they are verified via Drop-zeroize unit tests plus static ELF scanning (`scripts/ci_runux_elf_ct_gate.py`) rather than functional return-value changes."
+  }
+}

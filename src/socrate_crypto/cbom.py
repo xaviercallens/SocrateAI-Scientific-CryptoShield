@@ -164,6 +164,13 @@ _OID_EC_PUBLIC_KEY = "1.2.840.10045.2.1"
 _PARAMETER_SET_BY_OID: Dict[str, str] = {
     "1.2.840.10045.3.1.1": "192",   # P-192
     "1.3.132.0.33": "224",          # P-224
+    "1.3.132.0.26": "233",          # K-233
+    "1.3.132.0.27": "233",          # B-233
+    "1.2.840.10045.3.1.4": "239",   # prime239v1
+    "1.3.101.110": "255",           # X25519 (RFC 8410)
+    "1.3.101.112": "255",           # Ed25519 (RFC 8410)
+    "1.3.101.111": "448",           # X448 (RFC 8410)
+    "1.3.101.113": "448",           # Ed448 (RFC 8410)
     "1.2.840.10045.3.1.7": "256",   # P-256
     "1.3.132.0.10": "256",          # secp256k1
     "1.3.132.0.34": "384",          # P-384
@@ -196,8 +203,21 @@ _CURVE_OID_BY_NAME: Dict[str, str] = {
     "K-233": "1.3.132.0.26",
     "B-233": "1.3.132.0.27",
     "prime239v1": "1.2.840.10045.3.1.4",
+    "Curve25519": "1.3.101.110",
+    "Curve448": "1.3.101.111",
     "BrainpoolP256r1": "1.3.36.3.3.2.8.1.1.7",
+    "BrainpoolP384r1": "1.3.36.3.3.2.8.1.1.11",
+    "BrainpoolP512r1": "1.3.36.3.3.2.8.1.1.13",
 }
+
+
+def _resolve_curve_oid(curve_name: str, primitive: str) -> Optional[str]:
+    """Return the RFC/ANSI/SEC curve OID, distinguishing Ed25519/Ed448 signatures from X25519/X448 KEX."""
+    if curve_name == "Curve25519":
+        return "1.3.101.112" if primitive == "signature" else "1.3.101.110"
+    if curve_name == "Curve448":
+        return "1.3.101.113" if primitive == "signature" else "1.3.101.111"
+    return _CURVE_OID_BY_NAME.get(curve_name)
 
 _QUANTUM_SAFE_KEY_OID_PREFIXES = ("2.16.840.1.101.3.4.3.", "2.16.840.1.101.3.4.4.")
 
@@ -633,7 +653,7 @@ def build_cyclonedx_cbom(
                     r_tier = "HIGH"
                     r_score = "66.0"
                 bom_ref = f"algo-{curve_name.lower()}-{finding['location']}-{idx}"
-                curve_oid = _CURVE_OID_BY_NAME.get(curve_name)
+                curve_oid = _resolve_curve_oid(curve_name, primitive)
                 _ensure_algo_component(
                     components,
                     seen_refs,
@@ -653,22 +673,56 @@ def build_cyclonedx_cbom(
                         {"name": "socrate:standard", "value": finding["standard"]},
                     ],
                 )
-            elif rule_id == "sec-hardcoded-private-key":
-                bom_ref = f"keymat-{finding['location']}-{idx}"
+            elif rule_id == "sec-pkcs12-opaque-contents":
+                bom_ref = f"keymat-{rule_id}-{finding['location']}-{idx}"
                 seen_refs.add(bom_ref)
                 components.append(
                     {
                         "type": "cryptographic-asset",
                         "bom-ref": bom_ref,
-                        "name": f"Hardcoded Private Key ({finding['location']})",
+                        "name": f"Encrypted PKCS#12 Container ({finding['location']})",
                         "cryptoProperties": {
                             "assetType": "related-crypto-material",
                             "relatedCryptoMaterialProperties": {
-                                "type": "private-key",
+                                "type": "other",
+                                "state": "active",
+                            },
+                        },
+                        "properties": [
+                            {"name": "socrate:rule_id", "value": rule_id},
+                            {"name": "socrate:location", "value": finding["location"]},
+                            {"name": "socrate:severity", "value": finding["severity"]},
+                            {"name": "socrate:standard", "value": finding["standard"]},
+                        ],
+                    }
+                )
+            elif rule_id.startswith("sec-"):
+                bom_ref = (
+                    f"keymat-{finding['location']}-{idx}"
+                    if rule_id == "sec-hardcoded-private-key"
+                    else f"keymat-{rule_id}-{finding['location']}-{idx}"
+                )
+                seen_refs.add(bom_ref)
+                mat_type = "secret-key" if "mnemonic" in rule_id else "private-key"
+                comp_label = (
+                    f"Hardcoded Private Key ({finding['location']})"
+                    if rule_id == "sec-hardcoded-private-key"
+                    else f"Exposed Secret Material [{rule_id}] ({finding['location']})"
+                )
+                components.append(
+                    {
+                        "type": "cryptographic-asset",
+                        "bom-ref": bom_ref,
+                        "name": comp_label,
+                        "cryptoProperties": {
+                            "assetType": "related-crypto-material",
+                            "relatedCryptoMaterialProperties": {
+                                "type": mat_type,
                                 "state": "compromised",
                             },
                         },
                         "properties": [
+                            {"name": "socrate:rule_id", "value": rule_id},
                             {"name": "socrate:location", "value": finding["location"]},
                             {"name": "socrate:severity", "value": finding["severity"]},
                             {"name": "socrate:standard", "value": finding["standard"]},

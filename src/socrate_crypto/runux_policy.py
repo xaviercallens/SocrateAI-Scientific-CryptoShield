@@ -3240,6 +3240,13 @@ mod tests {
         assert!(sec.bytes.iter().all(|a| a.load(Ordering::SeqCst) == 0));
         assert!(sec.ppk_id.iter().all(|a| a.load(Ordering::SeqCst) == 0));
     }
+
+    #[test]
+    fn esp_sa_rejects_all_zero_aead_key() {
+        let zero_key = [0u8; 32];
+        let res = EspChildSa::install(0x1000, &zero_key, true, XfrmPpkPolicy::RequirePpk256);
+        assert!(matches!(res, Err(PpkError::PpkAllZero)));
+    }
 }
 """
 
