@@ -1,0 +1,86 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "schema_id": "socrateai.cryptoshield_threat_feed_schema/v2-draft",
+  "status": "UNSIGNED_DRAFT_SCHEMA_PROPOSAL",
+  "note": "Maintainer offline ECDSA-P384 signing required to issue feeds/cryptoshield_threat_feed_v2.json. Sealed feeds/cryptoshield_threat_feed_v1.json MUST remain untouched.",
+  "title": "SocrateAI CryptoShield Signed Threat Feed v2 Schema",
+  "type": "object",
+  "required": [
+    "schema_version",
+    "feed_sequence",
+    "published_utc",
+    "expires_utc",
+    "entries",
+    "signature"
+  ],
+  "properties": {
+    "schema_version": { "const": "2.0.0" },
+    "feed_sequence": { "type": "integer", "minimum": 2026122501 },
+    "published_utc": { "type": "string", "format": "date-time" },
+    "expires_utc": { "type": "string", "format": "date-time" },
+    "entries": {
+      "type": "array",
+      "minItems": 1,
+      "items": {
+        "type": "object",
+        "required": [
+          "entry_id",
+          "title",
+          "epistemic_tag",
+          "verification_stage",
+          "action_required",
+          "direct_break_risk",
+          "concrete_parameter_threshold",
+          "affected_algorithms",
+          "sources"
+        ],
+        "properties": {
+          "entry_id": { "type": "string", "pattern": "^CS-[A-Z0-9-]+$" },
+          "title": { "type": "string", "minLength": 5 },
+          "epistemic_tag": {
+            "enum": [
+              "VERIFIED_MATH",
+              "OFFICIAL_POLICY",
+              "PREPRINT",
+              "HYPOTHETICAL_STRESS_TEST",
+              "EXTERNAL_CLAIM_UNVERIFIED"
+            ]
+          },
+          "verification_stage": {
+            "enum": [
+              "EXTERNAL_CLAIM_UNVERIFIED",
+              "PREPRINT_UNVERIFIED_MATHEMATICS",
+              "MACHINE_CHECKED_PARTIAL",
+              "MACHINE_CHECKED_STATEMENT",
+              "LOCAL_LEAN_COMPILED_STATEMENT",
+              "AUDITED_PARTIAL_MIXED",
+              "HUMAN_DEFINITION_AUDITED",
+              "PEER_REVIEWED"
+            ]
+          },
+          "action_required": {
+            "enum": [
+              "NO_CHANGE_MONITOR",
+              "KEEP_PQC_SCHEDULE",
+              "ACCELERATE_HYBRID",
+              "EMERGENCY_ROTATE"
+            ]
+          },
+          "direct_break_risk": { "type": "number", "minimum": 0.0, "maximum": 100.0 },
+          "concrete_parameter_threshold": { "type": "string", "minLength": 3 },
+          "affected_algorithms": { "type": "array", "items": { "type": "string" } },
+          "sources": { "type": "array", "minItems": 1, "items": { "type": "string" } }
+        }
+      }
+    },
+    "signature": {
+      "type": "object",
+      "required": ["algorithm", "key_id", "signature_b64"],
+      "properties": {
+        "algorithm": { "enum": ["ECDSA-P384-SHA384", "ML-DSA-87"] },
+        "key_id": { "type": "string" },
+        "signature_b64": { "type": "string" }
+      }
+    }
+  }
+}

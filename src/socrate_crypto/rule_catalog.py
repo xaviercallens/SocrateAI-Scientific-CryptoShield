@@ -283,6 +283,52 @@ CURATED_RULE_RECORDS: Dict[str, RuleRecord] = {
         reference="docs/THREAT_MODEL.md",
         templates=(),
     ),
+    "supplychain-unverified-ai-crypto-dep": RuleRecord(
+        rule_id="supplychain-unverified-ai-crypto-dep",
+        family="supplychain",
+        severity="HIGH",
+        standard="CWE-327 / Symbolic Software Dec 2026 Audit / FIPS 140-3",
+        file_types=("Cargo.toml", "pyproject.toml", "requirements.txt", "package.json", "go.mod", "CMakeLists.txt", "Dockerfile"),
+        summary="Unverified experimental or AI-generated cryptographic dependency referenced in build manifest.",
+        why_matched=(
+            "Matched an experimental or AI-generated cryptographic research dump (e.g., `anthropics/crypto-notes`, "
+            "`fastpq`, `shannonkem`, `sylvanite`, `faest-prime`, `ekem-000028`) in an active dependency manifest. "
+            "Per the Dec 23, 2026 Verification Facade audit, a 'proved in Lean' badge does not guarantee hardware "
+            "constant-time execution (Apple M2 GoFetch DMP / AMD Zen 5 Hertzbleed) or FIPS 140-3 conformance."
+        ),
+        remediation=(
+            "Replace with audited production cryptographic libraries (OpenSSL 3.5+, BoringSSL, AWS-LC, liboqs, "
+            "or RustCrypto `ml-kem` + `aes-gcm-siv`) and validate constant-time behavior on target hardware."
+        ),
+        suppressible=True,
+        false_positive_notes=(
+            "Only intended for research/benchmark harnesses explicitly isolated from production builds; "
+            "audited libraries (`openssl`, `boringssl`, `liboqs`, `ml-kem`, `ring`, `rustls`, `cryptography`) never match."
+        ),
+        reference="docs/SOUNDNESS_SCOPE.md",
+        templates=(),
+    ),
+    "pqc-mlkem-apple-silicon-dmp-advisory": RuleRecord(
+        rule_id="pqc-mlkem-apple-silicon-dmp-advisory",
+        family="pqc-hardware",
+        severity="MEDIUM",
+        standard="GoFetch DMP / Symbolic Software Dec 2026 Audit / FIPS 203",
+        file_types=(".yml", ".yaml", ".toml", ".conf", ".json", "Dockerfile"),
+        summary="Apple Silicon (macOS ARM64) target paired with ML-KEM without an explicit GoFetch DMP mitigation note.",
+        why_matched=(
+            "Matched an Apple Silicon / macOS ARM64 target (`macos-14`/`macos-15`/`aarch64-apple-darwin`) in the same "
+            "deployment manifest as ML-KEM/Kyber without referencing Apple CryptoKit or DMP blinding. "
+            "Empirical measurements (`000003/bench/dmp`) show GoFetch DMP persists on Apple M2 even under DIT."
+        ),
+        remediation=(
+            "Use audited OpenSSL 3.5+ / BoringSSL / Apple CryptoKit hardened against GoFetch DMP on Apple Silicon "
+            "and avoid co-locating untrusted code with long-lived ML-KEM decapsulation keys."
+        ),
+        suppressible=True,
+        false_positive_notes="Only triggers when both Apple Silicon ARM64 and ML-KEM appear in the same config without a DMP/CryptoKit note; Linux x86-64 manifests stay silent.",
+        reference="docs/SOUNDNESS_SCOPE.md",
+        templates=(),
+    ),
 }
 
 

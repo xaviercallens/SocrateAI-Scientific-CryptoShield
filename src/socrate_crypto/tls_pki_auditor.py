@@ -31,6 +31,8 @@ from typing import Any, Dict, List, Optional, Sequence, Tuple, Union
 from ._bip39_english import BIP39_INDEX, bip39_checksum_valid
 from .enterprise_estate_rules import scan_enterprise_estate
 from .estate_mesh_db_rules import scan_mesh_db_kms_estate
+from .rules.ai_crypto_supplychain import scan_ai_crypto_supplychain
+from .rules.apple_silicon_dmp import scan_apple_silicon_dmp_advisory
 from .rules.binary_secrets import (
     _BASE32_RE,
     _HEX_DER_RE,
@@ -2169,6 +2171,8 @@ def _scanner_cache_fingerprint() -> str:
         "estate_mesh_db_rules.py",
         "rules/pki_x509.py",
         "rules/binary_secrets.py",
+        "rules/ai_crypto_supplychain.py",
+        "rules/apple_silicon_dmp.py",
     ):
         p = pkg_dir / fname
         if p.is_file():
@@ -13634,6 +13638,20 @@ def audit_config_directory(
                 lambda **kw: findings.append(AuditFinding(**kw)),
                 already_flagged_db_lines=flagged_db_lines,
                 already_flagged_mesh_lines=flagged_mesh_lines,
+            )
+            scan_ai_crypto_supplychain(
+                str(rel),
+                path.name.lower(),
+                path.suffix.lower(),
+                active_lines,
+                lambda **kw: findings.append(AuditFinding(**kw)),
+            )
+            scan_apple_silicon_dmp_advisory(
+                str(rel),
+                path.name.lower(),
+                path.suffix.lower(),
+                active_lines,
+                lambda **kw: findings.append(AuditFinding(**kw)),
             )
 
         if cache_data is not None and cache_cur_rel is not None:

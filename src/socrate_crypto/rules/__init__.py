@@ -28,6 +28,16 @@ from .binary_secrets import (
     _shannon_entropy,
     _sniff_text,
 )
+from .ai_crypto_supplychain import (
+    AI_CRYPTO_SUPPLYCHAIN_RULE_ID,
+    AI_CRYPTO_SUPPLYCHAIN_WORKSTREAMS,
+    scan_ai_crypto_supplychain,
+)
+from .apple_silicon_dmp import (
+    APPLE_SILICON_DMP_RULE_ID,
+    APPLE_SILICON_DMP_WORKSTREAMS,
+    scan_apple_silicon_dmp_advisory,
+)
 from .pki_x509 import (
     AuditFinding,
     CertSummary,
@@ -46,6 +56,12 @@ __all__ = [
     "MESH_DB_KMS_RULE_WORKSTREAMS",
     "MESH_DB_KMS_STANDARD_FALLBACK",
     "scan_mesh_db_kms_estate",
+    "AI_CRYPTO_SUPPLYCHAIN_RULE_ID",
+    "AI_CRYPTO_SUPPLYCHAIN_WORKSTREAMS",
+    "scan_ai_crypto_supplychain",
+    "APPLE_SILICON_DMP_RULE_ID",
+    "APPLE_SILICON_DMP_WORKSTREAMS",
+    "scan_apple_silicon_dmp_advisory",
     "_MAX_BINARY_INSPECT_BYTES",
     "_shannon_entropy",
     "_detect_binary_key_container",
