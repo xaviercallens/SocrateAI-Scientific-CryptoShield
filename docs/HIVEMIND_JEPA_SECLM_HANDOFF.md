@@ -1,65 +1,65 @@
-# HiveMind `jepa-SecLM` Training Hand-Off (`v1` / `v2` / `v3`)
+# HiveMind & AgoraSwarmHermes `jepa-SecLM` Training, T4 Dispatch & CPU Inference Hand-Off (`v1`–`v4` Unified)
 
-> **Epistemic Tags:** `VERIFIED_MATH` (bounded oracle & compilation checks) / `OFFICIAL_POLICY` (`FIPS 203`, `RFC 10024`, `RFC 8784`, `NSA PP-26-4956`, `Chrome 164`). All shards contain **exclusively synthetic defensive Rust patterns** (`zero_secret_risk_score = 0`, zero PII, zero live keys, zero third-party source copies).
+> **Epistemic Tags:** `VERIFIED_MATH` (bounded deterministic oracle, `rustc` compilation, $P_0$ orthogonality & held-out bootstrap) / `OFFICIAL_POLICY` (`FIPS 203`, `RFC 10024`, `RFC 8784`, `NIST SP 800-227`, `NSA PP-26-4956`, `Chrome 164`). All shards contain **exclusively synthetic defensive Rust `#![no_std]` patterns** (`zero_secret_risk_score = 0`, zero PII, zero live keys, zero LLM-as-Judge labeling).
 
-This document hands off the SHA-256-sealed `jepa-SecLM` dataset shards exported by **SocrateAI-Scientific-CryptoShield** to **`xaviercallens/HiveMind`** (`ker(V_0)` `ThinProjectedLoRALinear`, `SIGReg` / `DAPO` training runs).
+This document connects **SocrateAI-Scientific-CryptoShield** to **`xaviercallens/AgoraSwarmHermes`** (scheduled daytime Tesla T4 GPU execution via `dream-job-6-jepa-seclm-7b-ker-v0`) and **`xaviercallens/HiveMind`** (`ker(V_0)` `ThinProjectedLoRALinear` + `DPO v4` + `Q4_K_M` GGUF CPU deployment), while also providing an immediate **zero-GPU pure-CPU inference mode** directly inside CryptoShield (`socrate-crypto jepa-sec`).
 
 ---
 
-## 1. Versioned Shard Lineage (Immutably Sealed)
+## 1. Versioned Shard Lineage & Unified Split-Isolated Export (Immutably Sealed)
 
-Earlier shards (`v1`, `v2`) are preserved bit-for-bit untouched so prior benchmarks remain reproducible. **Use `v3` as the primary training/evaluation shard.**
+Earlier shards (`v1`, `v2`, `v3`, `v4`) remain preserved bit-for-bit untouched. **Use the Unified `v3 + v4` split-isolated files (`lora_sft_seclm.jsonl`, `rl_dpo_seclm_pairs.jsonl`, `heldout_seclm_eval.json`) for Tesla T4 training and honest held-out verification.**
 
-| Shard | Path | Rows (`pass/fail`) | Splits (`train/test`) | Zero Comments | Real `rustc` Compile | `AUROC(len)` | Max Test-Train 5-gram Jaccard | File SHA-256 |
+| Artifact | Path | Rows (`pass/fail`) | Split Isolation | Zero Comments | Real `rustc` | `AUROC(len)` | Max Test-Train Jaccard | File SHA-256 |
 | :--- | :--- | :---: | :---: | :---: | :---: | :---: | :---: | :--- |
 | **`v1`** | `artifacts/jepa_seclm/pqc_rust_jepa_seclm_v1.jsonl` | `48` (`24/24`) | `6 / 6` | — | n/a | `0.5573` | `0.3046` | `5c35cb92125e681a0912bb3ec19d53b9a2af9f1293bb8b6e6b10766919e842a4` |
-| **`v2`** | `artifacts/jepa_seclm/pqc_rust_jepa_seclm_v2.jsonl` | `64` (`32/32`) | `8 / 8` | `true` (`0` hits) | n/a | `0.5654` | `0.3046` | `5cd1659056c543e5f88900e0a9823dffce855915e6fc9bb7762205d14cd8b2cd` |
-| **`v3`** | `artifacts/jepa_seclm/pqc_rust_jepa_seclm_v3.jsonl` | **`208`** (`104/104`) | **`26 / 26`** | **`true` (`0` hits)** | **`208 / 208`** (`rustc 1.100.0`) | **`0.5458`** | **`0.3902`** | `250bee6f38693e0bba38206cfed418417058e47475350cfb5d905df3f8361fa5` |
+| **`v2`** | `artifacts/jepa_seclm/pqc_rust_jepa_seclm_v2.jsonl` | `64` (`32/32`) | `8 / 8` | `true` (`0`) | n/a | `0.5654` | `0.3046` | `5cd1659056c543e5f88900e0a9823dffce855915e6fc9bb7762205d14cd8b2cd` |
+| **`v3`** | `artifacts/jepa_seclm/pqc_rust_jepa_seclm_v3.jsonl` | `208` (`104/104`) | `26 / 26` | `true` (`0`) | `208 / 208` | `0.5458` | `0.3902` | `250bee6f38693e0bba38206cfed418417058e47475350cfb5d905df3f8361fa5` |
+| **`v4`** | `artifacts/jepa_seclm/pqc_rust_jepa_seclm_v4.jsonl` | `64` (`32/32`) | `8 / 8` | `true` (`0`) | `64 / 64` | `0.4883` | `0.2850` | `pqc_rust_jepa_seclm_v4.sha256.json` |
+| **Unified `v3+v4`** | `artifacts/jepa_seclm/jepa_seclm_unified_v4.jsonl` | **`272`** (`136/136`) | **`34 / 34`** (`15` fam.) | **`true` (`0`)** | **`272 / 272`** | **`0.5273`** | **`0.5726`** | `55030a6227401531a5b453c795c55bf9a3eed2a1f6d7c184c1fa26ac64153703` |
+| **Train-only SFT** | `artifacts/jepa_seclm/lora_sft_seclm.jsonl` | `68` passing | `train` ONLY (`0` test) | `true` | `68 / 68` | n/a | n/a | `bec8d7fe6f2802da9e4ea35ec557931ee57c98385008d771a313bc9de7fc86b9` |
+| **Train-only DPO** | `artifacts/jepa_seclm/rl_dpo_seclm_pairs.jsonl` | `136` pairs | `train` ONLY (`0` test) | `true` | `136 / 136` | n/a | n/a | `101eec03b291262d5b3669b3a22d11073fdbcdbecc152f1febc6965297195f53` |
+| **Held-out Eval** | `artifacts/jepa_seclm/heldout_seclm_eval.json` | `136` (`68/68`) | `test` ONLY (`0` train) | `true` | `136 / 136` | `0.5497` | `0.5726` | `8fae92c726b24ab2357c1c184d3fdcd3ce3c4cede7292c63e711742089576f96` |
 
-`v3` `candidate_set_sha256`: `8129aed356257a81250a65314322539209c9e7ab2303c61c165d4981f5312135`
-
----
-
-## 2. `v3` Security-Family Coverage (8 Families, 52 Disjoint Tasks)
-
-| Family | Tasks (`train/test`) | Representative Standards / Invariants |
-| :--- | :---: | :--- |
-| `quantum_bounds` | `4 / 4` | `PqcQuantumResistanceBounds.lean`, Grover `key/2 >= 128`, Core-SVP `0.257*beta`, CNS collision, cat-qubit `nbar >= 4.0` |
-| `fips203` | `4 / 4` | `q = 3329` canonicalization, `ML-KEM-768/1024` `ek`/`dk`/`ct` exact lengths, `rem_euclid`, branchless implicit rejection |
-| `hybrid_kem` | `3 / 3` | RFC 10024 suite allowlist (`0x0201`/`0x0202`), RFC 8784 PPK length, envelope version pin, domain sep, MAC tag length |
-| `runux_kcore` | `4 / 4` | Anti-replay window, ring modulo cap, `max_tracked_ips`, UDP/IPv4 IHL bounds, RFC 1071 fold, checked nonce increment |
-| `ct_zeroize` | `3 / 3` | Constant-time XOR-OR equality, `ct_mux` mask, `black_box` wipe, `SeqCst` compiler fence, saturating arithmetic |
-| `pki_tls` | `3 / 3` | TLS 1.3 (`0x0304`), P-384/P-521 allowlist, Chrome 164 P-256 CA block, SHA-384/512, 398-day lifetime, AEAD-256 suites |
-| `oci_safety` | `3 / 3` | 2 MiB entry cap, 32 MiB budget, `.wh..wh..opq`, `..` traversal reject, regular-file tar typeflag, `PRIVATE KEY-----` header |
-| `policy_custody` | `2 / 2` | EIP-712 `<= 86400s` deadline, non-zero 20-byte spender, salt `>= 16B`, PBKDF2 `>= 210_000` rounds |
+- Unified `candidate_set_sha256`: `29e32aa555a0c1d4ae04eb536376fe8a834c24c7ff45c2e8487e0259fcd012a1`
+- Anti-contamination canaries (Note `000090` defense): `oracle_no_llm_judge = PASS`, `verdict_token_hits = 0`, `train_test_fn_name_overlap = []`, all `metadata_only_aurocs = 0.50`, `historical_scheme_name_auroc = 0.50`.
+- Pre-registration: [`prereg/JEPA-SECLM-T4-01.json`](../prereg/JEPA-SECLM-T4-01.json) (`tier: "proposed tier B (awaiting human review)"`, no tier self-promoted).
 
 ---
 
-## 3. Native `HiveMind` Schema & Reward Contract
+## 2. Immediate Zero-GPU CPU Inference (Integrated in CryptoShield)
 
-- Schema: `hivemind.jepa_x2.honest_auroc/1`
-- Oracle schema: `hivemind.jepa_x.seclm_pqc_oracle/3`
-- Dense partial-credit reward (`[0.0, 1.0]`):
-  - `+0.20` syntax/compilation gate (all `208/208` pass real `rustc --edition 2021 --crate-type lib` in `#![no_std]` mode)
-  - `+0.30` functional invariant preserved
-  - `+0.35` security / quantum-bound property neutralized
-  - `+0.15` static safety (`zero unsafe`, `zero secret patterns`)
-- Candidate balance: every task contributes exactly 2 passing (`reference`, `localrename`) and 2 failing (`mutant`, `wrong`) variants with **zero comments** so the encoder cannot exploit comment lexical cues or syntax errors.
+CryptoShield ships **two 0-MiB-VRAM CPU inference modes** in `src/socrate_crypto/jepa_seclm_infer.py` + CLI `socrate-crypto jepa-sec`:
 
----
-
-## 4. Verification & Reproducibility Commands
+1. **`cpu-native` (Zero Dependencies, < 20 MiB RAM, < 2 ms/function):**
+   - Pure Python stdlib $P_0 = I - v_0 v_0^T$ null-space projected DPO-margin scorer trained strictly on `split == "train"` (`136` rows / `34` tasks) and sealed at `artifacts/jepa_seclm/jepa_seclm_cpu_model_v1.json` (`artifact_sha256: 4b20a93da3e06cef928e20872db61b891415148afa5a9d2441d8374343ecb579`).
+   - **Honest Held-Out Results (`34` unseen tasks / `136` unseen candidates, zero test-set tuning):**
+     - **Held-Out AUROC:** **`0.7026`** (95% cluster bootstrap CI `[0.6168, 0.7859]`) — **H1 MET** (`>= 0.68`, **`+0.1529`** over length baseline `0.5497`).
+     - **NC2 Shuffled-Label Control:** `0.5495` (`<= 0.60`, **PASS**); **$P_0$ length orthogonality residual:** `9.32e-18`.
+     - **Honest Per-Family Limitations:** Strong on `ct_zeroize` (`0.9444`), `dec2026_concrete_bounds` (`1.0000`), `dec2026_zeroize` (`1.0000`), `policy_custody` (`1.0000`), `dec2026_multifamily` (`0.8750`), `fips203` (`0.7812`), `dec2026_fips203_edges` (`0.7500`); **weak/inversion on `hybrid_kem` (`0.4444`), `dec2026_dual_kem` (`0.5000`), `dec2026_fault_guards` (`0.5000`), and `pki_tls` (`0.5556`)** — motivating the 7B Tesla T4 `ker(V_0)` DPO run below.
+2. **`ollama-cpu` (Quantized 7B/1.5B `Q4_K_M` GGUF, `0 MiB` VRAM):**
+   - Loopback-only (`127.0.0.1:11434`, SSRF fail-closed) client targeting `hivemind-jepa-seclm:v4` (post-T4 GGUF export) or `hivemind-jepa-seclm:v2` with explicit `options.num_gpu = 0`, `temperature = 0.0`, and `keep_alive = 0`.
 
 ```bash
-# Verify v3 SHA-256 seal, balance, zero comments, Jaccard, length AUROC, and live rustc compilation
-PYTHONPATH=src python3 -W error::SyntaxWarning -m unittest tests/test_jepa_seclm_v3.py -v
+# 1. Zero-dependency pure-CPU held-out verification (0 GPU, 0 downloads)
+socrate-crypto jepa-sec --eval-heldout --backend cpu-native --format md
 
-# Regenerate deterministically (preserves v1 and v2 untouched)
-PYTHONPATH=src python3 -c "from pathlib import Path; from socrate_crypto.jepa_seclm_v3 import export_jepa_seclm_v3_artifacts; export_jepa_seclm_v3_artifacts(Path('artifacts/jepa_seclm'))"
+# 2. Scan RunuX or any Rust repository on CPU (auto -> local Ollama CPU if present, else cpu-native)
+socrate-crypto jepa-sec --dir patches/wave3/runux_kernel/src --backend auto --format md
+
+# 3. One-command local CPU launcher
+bash scripts/deploy_jepa_seclm_cpu.sh --mode auto --dir patches/wave3/runux_kernel/src
 ```
 
-### Recommended `HiveMind` Run Checklist
-1. Verify `sha256sum artifacts/jepa_seclm/pqc_rust_jepa_seclm_v3.jsonl` matches `250bee6f38693e0bba38206cfed418417058e47475350cfb5d905df3f8361fa5`.
-2. Train `ker(V_0)` `ThinProjectedLoRALinear` + `SIGReg` / `DAPO` strictly on `split == "train"` (`104` rows); hold out `split == "test"` (`104` rows) for honest AUROC evaluation.
-3. Report both **overall test AUROC** and **per-family AUROC**, plus verify length-only baseline stays near `0.5458` (confirming real security-semantic separation rather than length shortcutting).
-4. Pair with `reports/alice_bob_sdk_pqc_tests.json` (`EMU:40Q:LOGICAL_TARGET` & `EMU:6Q:PHYSICAL_CATS`) for physics-grounded prompt conditioning metadata if desired.
+---
+
+## 3. Tesla T4 GPU Training Request via `AgoraSwarmHermes`
+
+When the shared GCP NVIDIA Tesla T4 (`socreateai-agora-hermes-node1`, `15,360 MiB`, `SM 7.5`) is free during the daytime window (`07:00–16:59 UTC`, `>= 4,300 MiB` free VRAM preserved, `NF4 + FP16`, `bf16=False`, exclusive `gpu_lease.py`):
+
+- **AgoraSwarmHermes Job:** `agora-ctl t4-exec --mode execute --job seclm --require-gpu` (`dream-job-6-jepa-seclm-7b-ker-v0`) consuming:
+  - SFT: `artifacts/jepa_seclm/lora_sft_seclm.jsonl` (`68` train-only rows)
+  - RL/DPO: `artifacts/jepa_seclm/rl_dpo_seclm_pairs.jsonl` (`136` train-only pairs)
+  - Held-out evaluation (post-train, once): `artifacts/jepa_seclm/heldout_seclm_eval.json` (`136` unseen candidates)
+- **Demand Manifest:** `xaviercallens/AgoraSwarmHermes:workflows/seclm_t4_gpu_demand_manifest.yaml` (pins exact SHA-256 digests above + fail-closed `NC4` anti-silent-CPU-fallback receipt check per `LL-42-e` / `LL-43`).
+- **Post-T4 CPU Export:** Once the T4 checkpoint passes `H2` + independent V2 verification (`Producer != Verifier`), export quantized `Q4_K_M` GGUF on CPU (`CUDA_VISIBLE_DEVICES=""`, `0 MiB` VRAM) via `HiveMind/scripts/deploy_jepa_x_hivemind_inference.py` and tag `hivemind-jepa-seclm:v4` for immediate `socrate-crypto jepa-sec --backend ollama-cpu` use!
