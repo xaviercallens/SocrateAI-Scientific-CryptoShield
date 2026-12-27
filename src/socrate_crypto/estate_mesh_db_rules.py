@@ -70,6 +70,16 @@ _MYSQL_TLS_VER_LEGACY_RE = re.compile(
 
 # -- Cloud KMS / HSM policies in Terraform & Pulumi
 _TF_ROTATION_FALSE_RE = re.compile(r"^\s*enable_key_rotation\s*=\s*false\b", re.IGNORECASE)
+_TF_GCP_KMS_ROTATION_RE = re.compile(
+    r"""^\s*rotation_period\s*=\s*['"](\d+(?:\.\d+)?)s['"]""",
+    re.IGNORECASE,
+)
+_TF_GCP_KMS_PURPOSE_RE = re.compile(
+    r"""^\s*purpose\s*=\s*['"]([^'"]+)['"]""",
+    re.IGNORECASE,
+)
+_GCP_KMS_MAX_ROTATION_SECONDS = 31536000  # 365 days
+_GCP_KMS_SYMMETRIC_PURPOSES = frozenset({"ENCRYPT_DECRYPT", "RAW_ENCRYPT_DECRYPT"})
 _PULUMI_KMS_CTX_RE = re.compile(
     r"\b(?:kms\.Key|kms\.CryptoKey|keyvault\.Key|aws\.kms|gcp\.kms|azure[_-]native[.:]keyvault|@pulumi/aws|pulumi_aws|pulumi_gcp|pulumi_azure)\b",
     re.IGNORECASE,
@@ -150,13 +160,42 @@ def scan_mesh_db_kms_estate(
     current_kind = ""
     in_istio_tls_block = False
     istio_tls_ind = -1
-    # Track Terraform parameter blocks (`name = ...` / `value = ...`) and `aws_kms_key`
+    # Track Terraform parameter blocks (`name = ...` / `value = ...`), `aws_kms_key`, and `google_kms_crypto_key`
     tf_resource = ""
     pending_tf_param_name = ""
     pending_tf_param_line = 0
+    gcp_kms_block: Optional[Dict[str, object]] = None
     kms_wildcard_principal_line = 0
     kms_has_wildcard_action = False
     kms_has_allow_effect = False
+
+    def flush_gcp_kms_block() -> None:
+        nonlocal gcp_kms_block
+        if gcp_kms_block is None:
+            return
+        purpose = str(gcp_kms_block["purpose"]).upper()
+        if purpose in _GCP_KMS_SYMMETRIC_PURPOSES:
+            if not gcp_kms_block["rotation_found"]:
+                emit(
+                    "cloud-kms-hsm-policy-weak",
+                    "MEDIUM",
+                    "GCP Cloud KMS Best Practices / NIST SP 800-57",
+                    int(gcp_kms_block["start_line"]),
+                    "Terraform `google_kms_crypto_key` symmetric key omits `rotation_period` (automatic key rotation disabled; set <= 31536000s / 365d).",
+                    "tf-gcp-kms-rotation-missing",
+                )
+            else:
+                rot_secs = float(gcp_kms_block["rotation_secs"])
+                if rot_secs > _GCP_KMS_MAX_ROTATION_SECONDS:
+                    emit(
+                        "cloud-kms-hsm-policy-weak",
+                        "MEDIUM",
+                        "GCP Cloud KMS Best Practices / NIST SP 800-57",
+                        int(gcp_kms_block["rotation_line"]),
+                        f"Terraform `google_kms_crypto_key` sets `rotation_period = \"{gcp_kms_block['rotation_raw']}\"` (> 365 days / 31536000s).",
+                        "tf-gcp-kms-rotation-too-long",
+                    )
+        gcp_kms_block = None
 
     for lineno, act in active_lines:
         s = act.strip()
@@ -278,12 +317,38 @@ def scan_mesh_db_kms_estate(
                     f"mysql-tls-version-{m_my_tls.group(1).lower()}",
                 )
 
-        # -- Terraform DB parameter blocks & AWS KMS key policies
+        # -- Terraform DB parameter blocks & AWS/GCP KMS key policies
         if is_tf:
             rm = re.match(r'^\s*resource\s+"([^"]+)"', act)
             if rm:
+                flush_gcp_kms_block()
                 tf_resource = rm.group(1)
                 pending_tf_param_name = ""
+                if tf_resource == "google_kms_crypto_key":
+                    gcp_kms_block = {
+                        "start_line": lineno,
+                        "depth": act.count("{") - act.count("}"),
+                        "purpose": "ENCRYPT_DECRYPT",
+                        "rotation_found": False,
+                        "rotation_line": 0,
+                        "rotation_secs": 0.0,
+                        "rotation_raw": "",
+                    }
+                    if int(gcp_kms_block["depth"]) <= 0 and "{" in act:
+                        flush_gcp_kms_block()
+            elif gcp_kms_block is not None:
+                m_gcp_purpose = _TF_GCP_KMS_PURPOSE_RE.match(act)
+                if m_gcp_purpose:
+                    gcp_kms_block["purpose"] = m_gcp_purpose.group(1).strip().upper()
+                m_gcp_rot = _TF_GCP_KMS_ROTATION_RE.match(act)
+                if m_gcp_rot:
+                    gcp_kms_block["rotation_found"] = True
+                    gcp_kms_block["rotation_line"] = lineno
+                    gcp_kms_block["rotation_secs"] = float(m_gcp_rot.group(1))
+                    gcp_kms_block["rotation_raw"] = f"{m_gcp_rot.group(1)}s"
+                gcp_kms_block["depth"] = int(gcp_kms_block["depth"]) + act.count("{") - act.count("}")
+                if int(gcp_kms_block["depth"]) <= 0:
+                    flush_gcp_kms_block()
             pm_n = _PG_TF_PARAM_NAME_RE.match(act)
             if pm_n:
                 pending_tf_param_name = pm_n.group(1).lower()
@@ -393,6 +458,8 @@ def scan_mesh_db_kms_estate(
                     f"Pulumi KeyVault key uses `{m_pkc.group(1)}` (below CNSA 2.0 P-384 floor).",
                     f"pulumi-keyvault-{m_pkc.group(1).lower()}",
                 )
+
+    flush_gcp_kms_block()
 
     if kms_wildcard_principal_line and kms_has_wildcard_action and kms_has_allow_effect:
         emit(

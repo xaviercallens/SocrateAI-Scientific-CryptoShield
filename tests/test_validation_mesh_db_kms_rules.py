@@ -107,6 +107,20 @@ WEAK_ESTATE = [
         "MEDIUM",
     ),
     (
+        "kms/gcp_missing_rotation.tf",
+        'resource "google_kms_crypto_key" "k" {\n  name = "app-key"\n  key_ring = "projects/p/locations/global/keyRings/r"\n}\n',
+        "cloud-kms-hsm-policy-weak",
+        "tf-gcp-kms-rotation-missing",
+        "MEDIUM",
+    ),
+    (
+        "kms/gcp_long_rotation.tf",
+        'resource "google_kms_crypto_key" "k" {\n  name = "app-key"\n  key_ring = "projects/p/locations/global/keyRings/r"\n  rotation_period = "63072000s"\n}\n',
+        "cloud-kms-hsm-policy-weak",
+        "tf-gcp-kms-rotation-too-long",
+        "MEDIUM",
+    ),
+    (
         "kms/policy.json",
         '{"Statement": [{"Effect": "Allow", "Principal": {"AWS": "*"}, "Action": "kms:*", "Resource": "*"}]}\n',
         "cloud-kms-hsm-policy-weak",
@@ -150,6 +164,14 @@ HARDENED_ESTATE = [
     (
         "kms/aws_ok.tf",
         'resource "aws_kms_key" "ok" {\n  enable_key_rotation = true\n  customer_master_key_spec = "ECC_NIST_P384"\n}\n',
+    ),
+    (
+        "kms/gcp_ok.tf",
+        'resource "google_kms_crypto_key" "ok" {\n  name = "app-key"\n  key_ring = "projects/p/locations/global/keyRings/r"\n  rotation_period = "7776000s"\n}\n',
+    ),
+    (
+        "kms/gcp_asymmetric_ok.tf",
+        'resource "google_kms_crypto_key" "sign" {\n  name = "sign-key"\n  key_ring = "projects/p/locations/global/keyRings/r"\n  purpose = "ASYMMETRIC_SIGN"\n  version_template {\n    algorithm = "EC_SIGN_P384_SHA384"\n  }\n}\n',
     ),
     (
         "kms/policy_ok.json",
