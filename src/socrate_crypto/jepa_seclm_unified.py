@@ -2,7 +2,7 @@
 
 Combines the strictly disjoint, zero-comment, `rustc`-verified `#![no_std]` Rust tasks from
 `jepa_seclm_v3` (52 tasks / 208 candidates / 8 families) and `jepa_seclm_v4` (16 tasks / 64
-candidates / 6 Dec-2026 audit families) into a single **68-task, 272-candidate, 14-family**
+candidates / 7 Dec-2026 audit families) into a single **68-task, 272-candidate, 15-family**
 corpus (`34 train tasks / 136 train rows` and `34 test tasks / 136 held-out rows`).
 
 Preserves `v1`, `v2`, `v3`, and `v4` committed shards bit-for-bit untouched while emitting

@@ -2,7 +2,7 @@
 # One-command zero-GPU CPU inference launcher for SocrateAI CryptoShield JEPA-SecLM.
 #
 # Supports two 0-MiB-VRAM CPU modes:
-#   1. `--mode native` (default fallback, 0 downloads, < 20 MiB RAM): runs the pure-Python
+#   1. `--mode native` (default, starts no daemon, 0 downloads, < 20 MiB RAM): runs the pure-Python
 #      stdlib P0-projected JEPA-SecLM scorer (`socrate-crypto jepa-sec --backend cpu-native`).
 #   2. `--mode ollama` (or `--mode auto` when Ollama + GGUF model tag are present): starts
 #      Ollama strictly on loopback 127.0.0.1:11434 with `CUDA_VISIBLE_DEVICES=""` and
@@ -10,7 +10,7 @@
 #      and scores target Rust code strictly on CPU (`keep_alive: 0`, `0 MiB` GPU VRAM).
 set -euo pipefail
 
-MODE="auto"
+MODE="native"
 TARGET_DIR=""
 MODEL_TAG="hivemind-jepa-seclm:v4"
 FALLBACK_TAG="hivemind-jepa-seclm:v2"
