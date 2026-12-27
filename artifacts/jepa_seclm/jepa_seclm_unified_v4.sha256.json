@@ -1,0 +1,63 @@
+{
+  "audits": {
+    "comment_hits": 0,
+    "deanonymization_canary": {
+      "historical_scheme_name_auroc": 0.5,
+      "metadata_canary_balanced": true,
+      "metadata_only_aurocs": {
+        "cwe": 0.5,
+        "family": 0.5,
+        "standard": 0.5,
+        "task_id": 0.5,
+        "title": 0.5
+      },
+      "passed": true,
+      "train_test_fn_name_overlap": [],
+      "verdict_token_hits": 0
+    },
+    "disjoint_splits": true,
+    "dpo_contains_zero_test_rows": true,
+    "heldout_contains_zero_train_rows": true,
+    "heldout_length_auroc": 0.5497,
+    "heldout_length_deconfounded": true,
+    "length_auroc": 0.5273,
+    "length_deconfounded": true,
+    "max_test_train_jaccard": 0.5726,
+    "oracle_no_llm_judge": {
+      "passed": true,
+      "policy_id": "CRYPTOSHIELD-JEPA-V4-NO-LLM-JUDGE",
+      "violations": []
+    },
+    "rustc_compile": {
+      "all_compiled": true,
+      "compiled_ok": 272,
+      "rustc_available": true,
+      "rustc_version": "rustc 1.100.0 (0ef1bc386 2026-11-09)",
+      "stderr": "",
+      "total": 272
+    },
+    "sft_contains_zero_test_rows": true,
+    "train_test_task_overlap": [],
+    "zero_comments": true,
+    "zero_leakage_dedup_ok": true,
+    "zero_secret_risk_score": 0
+  },
+  "candidate_set_sha256": "29e32aa555a0c1d4ae04eb536376fe8a834c24c7ff45c2e8487e0259fcd012a1",
+  "counts": {
+    "dpo_train_pairs": 136,
+    "families": 15,
+    "heldout_test_rows": 136,
+    "sft_train_rows": 68,
+    "test_tasks": 34,
+    "train_tasks": 34,
+    "unified_rows": 272
+  },
+  "files_sha256": {
+    "heldout_seclm_eval.json": "8fae92c726b24ab2357c1c184d3fdcd3ce3c4cede7292c63e711742089576f96",
+    "jepa_seclm_unified_v4.jsonl": "55030a6227401531a5b453c795c55bf9a3eed2a1f6d7c184c1fa26ac64153703",
+    "lora_sft_seclm.jsonl": "bec8d7fe6f2802da9e4ea35ec557931ee57c98385008d771a313bc9de7fc86b9",
+    "rl_dpo_seclm_pairs.jsonl": "101eec03b291262d5b3669b3a22d11073fdbcdbecc152f1febc6965297195f53"
+  },
+  "oracle_schema": "hivemind.jepa_x.seclm_pqc_oracle/4-unified",
+  "schema": "socrateai.jepa_seclm_unified_seal/v1"
+}

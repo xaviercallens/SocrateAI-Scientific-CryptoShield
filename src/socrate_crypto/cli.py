@@ -471,13 +471,23 @@ def main(argv: Optional[List[str]] = None) -> int:
 
     p_jepa = sub.add_parser(
         "jepa-sec",
-        help="Open-Weights JEPA-Sec & GWAYA Edge AI (v1.4.0): Inspect lightweight models, score firewall telemetry, test bounded EMA adaptation, or export sealed open weights.",
+        help="Open-Weights JEPA-Sec & JEPA-SecLM Edge AI: Score firewall telemetry, list open-weights profiles, or run offline zero-GPU CPU code inference (`cpu-native` P0 scorer / `ollama-cpu` GGUF).",
     )
-    p_jepa.add_argument("--models", action="store_true", help="List the 4 lightweight open-weights GWAYA / JEPA-Sec model profiles.")
+    p_jepa.add_argument("--models", action="store_true", help="List the lightweight open-weights GWAYA / JEPA-Sec model profiles.")
     p_jepa.add_argument("--mode", help="Optional filter for --models (DEFENSE, ANALYSIS, ANALYSIS_AND_DEFENSE, ADAPTATION).")
     p_jepa.add_argument("--telemetry-log", type=Path, help="Path to runux-crypto-fw JSONL telemetry log to score with JEPA-Sec.")
     p_jepa.add_argument("--weights", type=Path, help="Optional custom SHA-256-sealed JEPA-Sec open-weights JSON path.")
     p_jepa.add_argument("--export-weights", type=Path, help="Write the default SHA-256-sealed open-weights JSON to a file.")
+    p_jepa.add_argument("--file", type=Path, default=None, help="Rust source file (.rs) to score per function on CPU (0 GPU VRAM).")
+    p_jepa.add_argument("--dir", type=Path, default=None, help="Directory of Rust files (.rs) to scan on CPU (0 GPU VRAM).")
+    p_jepa.add_argument("--eval-heldout", action="store_true", help="Run honest held-out evaluation on the 34 unseen test tasks (136 candidates) + NC1/NC2.")
+    p_jepa.add_argument("--backend", choices=["auto", "cpu-native", "ollama-cpu"], default="auto", help="CPU inference backend (default: auto -> local Ollama CPU if installed, else cpu-native).")
+    p_jepa.add_argument("--model", type=str, default=None, help="Optional Ollama model tag (e.g. hivemind-jepa-seclm:v4 or hivemind-jepa-seclm:v2).")
+    p_jepa.add_argument("--ollama-url", type=str, default="http://127.0.0.1:11434", help="Loopback Ollama URL (non-loopback refused fail-closed).")
+    p_jepa.add_argument("--model-json", type=Path, default=None, help="Optional path to sealed jepa_seclm_cpu_model_v1.json weights.")
+    p_jepa.add_argument("--fail-below", type=float, default=None, help="Optional CI gate threshold (0..1): exit 1 if mean_security_score (or heldout_auroc) is lower.")
+    p_jepa.add_argument("--format", choices=["json", "md"], default="json", help="Output format for code/held-out CPU inference: 'json' (default) or 'md'.")
+    p_jepa.add_argument("--out", type=Path, default=None, help="Optional output file path (refuses symlinks fail-closed).")
 
     p_crowd = sub.add_parser(
         "crowd-report",
@@ -1133,6 +1143,56 @@ def main(argv: Optional[List[str]] = None) -> int:
 
     if args.command == "jepa-sec":
         try:
+            if args.eval_heldout or args.file is not None or args.dir is not None:
+                from .jepa_seclm_infer import (
+                    evaluate_cpu_model_heldout,
+                    load_cpu_native_model,
+                    render_jepa_sec_markdown,
+                    scan_rust_paths_cpu,
+                )
+                from .jepa_seclm_unified import build_jepa_seclm_unified_corpus
+
+                if args.out is not None:
+                    reject_symlink_components(args.out)
+                if args.model_json is not None:
+                    reject_symlink_components(args.model_json)
+
+                if args.eval_heldout:
+                    corpus = build_jepa_seclm_unified_corpus(verify_rustc=False)
+                    model = load_cpu_native_model(args.model_json)
+                    train_rows = [r for r in corpus["rows"] if r["split"] == "train"]
+                    rep = evaluate_cpu_model_heldout(model, corpus["heldout_rows"], train_rows_for_nc2=train_rows)
+                    metric_val = float(rep["heldout_auroc"])
+                else:
+                    targets: List[Path] = []
+                    if args.file is not None:
+                        reject_symlink_components(args.file)
+                        targets.append(args.file)
+                    if args.dir is not None:
+                        reject_symlink_components(args.dir)
+                        targets.append(args.dir)
+                    rep = scan_rust_paths_cpu(
+                        targets,
+                        backend=args.backend,
+                        model_path=args.model_json,
+                        ollama_url=args.ollama_url,
+                        ollama_model=args.model,
+                    )
+                    metric_val = float(rep["mean_security_score"])
+
+                out_text = (
+                    render_jepa_sec_markdown(rep)
+                    if args.format == "md"
+                    else (json.dumps(rep, indent=2, allow_nan=False) + "\n")
+                )
+                if args.out is not None:
+                    atomic_write_text(args.out, out_text)
+                else:
+                    print(out_text, end="")
+
+                if args.fail_below is not None and metric_val < float(args.fail_below):
+                    return 1
+                return 0
             if args.export_weights is not None:
                 wdoc = build_default_jepa_sec_weights()
                 atomic_write_json(args.export_weights, wdoc)
@@ -1153,7 +1213,7 @@ def main(argv: Optional[List[str]] = None) -> int:
             print(json.dumps(score, indent=2))
             return 0 if score["verdict"] == "NORMAL_LATENT_MANIFOLD" else 1
         except (OSError, ValueError, UnicodeDecodeError, RecursionError, json.JSONDecodeError) as exc:
-            print(json.dumps({"engine": "JEPA-Sec", "error": str(exc)}, indent=2))
+            print(json.dumps({"engine": "JEPA-Sec", "error": sanitize_doctor_text(str(exc))}, indent=2))
             return 2
 
     if args.command == "crowd-report":
