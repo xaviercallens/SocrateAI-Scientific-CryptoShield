@@ -2,7 +2,7 @@
 
 > **Epistemic Tags:** `VERIFIED_MATH` (bounded deterministic oracle, `rustc` compilation, $P_0$ orthogonality & held-out bootstrap) / `OFFICIAL_POLICY` (`FIPS 203`, `RFC 10024`, `RFC 8784`, `NIST SP 800-227`, `NSA PP-26-4956`, `Chrome 164`). All shards contain **exclusively synthetic defensive Rust `#![no_std]` patterns** (`zero_secret_risk_score = 0`, zero PII, zero live keys, zero LLM-as-Judge labeling).
 
-This document connects **SocrateAI-Scientific-CryptoShield** to **`xaviercallens/AgoraSwarmHermes`** (scheduled daytime Tesla T4 GPU execution via `dream-job-6-jepa-seclm-7b-ker-v0`) and **`xaviercallens/HiveMind`** (`ker(V_0)` `ThinProjectedLoRALinear` + `DPO v4` + `Q4_K_M` GGUF CPU deployment), while also providing an immediate **zero-GPU pure-CPU inference mode** directly inside CryptoShield (`socrate-crypto jepa-sec`).
+This document connects **SocrateAI-Scientific-CryptoShield** to **`xaviercallens/AgoraSwarmHermes`** (daytime Tesla T4 job `dream-job-6-jepa-seclm-p0-proxy-ker-v0`, a small proxy step and not a 7B training: see section 3) and **`xaviercallens/HiveMind`** (`ker(V_0)` `ThinProjectedLoRALinear` + `DPO v4` + `Q4_K_M` GGUF CPU deployment), while also providing an immediate **zero-GPU pure-CPU inference mode** directly inside CryptoShield (`socrate-crypto jepa-sec`).
 
 ---
 
@@ -48,7 +48,8 @@ socrate-crypto jepa-sec --eval-heldout --backend cpu-native --format md
 socrate-crypto jepa-sec --dir patches/wave3/runux_kernel/src --backend auto --format md
 
 # 3. One-command local CPU launcher
-bash scripts/deploy_jepa_seclm_cpu.sh --mode auto --dir patches/wave3/runux_kernel/src
+#    (native mode by default, starts no daemon; `--mode auto` or `--mode ollama` may start `ollama serve`)
+bash scripts/deploy_jepa_seclm_cpu.sh --dir patches/wave3/runux_kernel/src
 ```
 
 ---
@@ -57,7 +58,12 @@ bash scripts/deploy_jepa_seclm_cpu.sh --mode auto --dir patches/wave3/runux_kern
 
 When the shared GCP NVIDIA Tesla T4 (`socreateai-agora-hermes-node1`, `15,360 MiB`, `SM 7.5`) is free during the daytime window (`07:00–16:59 UTC`, `>= 4,300 MiB` free VRAM preserved, `NF4 + FP16`, `bf16=False`, exclusive `gpu_lease.py`):
 
-- **AgoraSwarmHermes Job:** `agora-ctl t4-exec --mode execute --job seclm --require-gpu` (`dream-job-6-jepa-seclm-7b-ker-v0`) consuming:
+> **Correction, 27 December 2026.** The job that exists today does not train a 7B model. `agora-ctl t4-exec --mode execute --job seclm`
+> (`dream-job-6-jepa-seclm-p0-proxy-ker-v0`) is a proxy step: it trains a 2,048-parameter adapter on hashed features, loads no base model and evaluates nothing.
+> It needs CUDA by default, so there is no `--require-gpu` option. The 7B adapter of hypothesis H2 and its CPU export (H3) remain to be built and run.
+> `jepa_seclm_unified.py` still gives the earlier job name `dream-job-6-jepa-seclm-7b-ker-v0`.
+
+- **AgoraSwarmHermes Job:** `agora-ctl t4-exec --mode execute --job seclm` reads the first two files below; the held-out file is for a later evaluation:
   - SFT: `artifacts/jepa_seclm/lora_sft_seclm.jsonl` (`68` train-only rows)
   - RL/DPO: `artifacts/jepa_seclm/rl_dpo_seclm_pairs.jsonl` (`136` train-only pairs)
   - Held-out evaluation (post-train, once): `artifacts/jepa_seclm/heldout_seclm_eval.json` (`136` unseen candidates)
