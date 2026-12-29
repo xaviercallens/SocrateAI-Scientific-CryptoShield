@@ -406,7 +406,7 @@ def _audit_single_entry(entry: Any, index: int) -> Dict[str, Any]:
             "pubkey_exposed_on_chain": True,
             "risk_level": "HIGH",
             "rule_id": "eth-malformed-address-fail-closed",
-            "summary": f"Ethereum address is malformed, contains whitespace/control chars, or is the zero address; fail-closed HIGH classification.",
+            "summary": f"Ethereum address is malformed, contains whitespace/control chars, or is the zero address; fail-closed HIGH classification. (address={address})",
             "remediation": "Provide a valid non-zero 20-byte 0x-prefixed Ethereum address before certifying custody safety.",
         }
     commit_reveal = _parse_strict_bool(entry.get("commit_reveal_enabled"), "commit_reveal_enabled", False)
